@@ -201,5 +201,13 @@ locals, and o0..o7 were wrong.  host_handler now moves the rebuilt window back t
 (memmove 24 words; wtop = w0) before the retry.  Asynchronous delivery at POLL points
 was already correct because POLL reloads `w` from C->w.
 The crash ring dump also records native depth, armed contexts and a native backtrace.
-Measured with a crash-rate harness: before the fix, 2 of 6 boots failed; after it, see
-the commit log.
+That fix was real but not the main cause: the harness still saw 4 failures in 11 boots.
+The main cause was in sigsuspend(2).  PCR's idle thread waits in sigsuspend.  When its
+SIGALRM/SIGUSR1 handler switched to another thread, by setcontext() of that thread's
+armed context, rt_deliver_signals returned that thread's pc with the CPU already holding
+its registers.  sol_sigsuspend ignored this and returned EINTR.  The sigsuspend stub
+then put -1 into the *other* thread's %o0 and `retl`ed through its %o7.  The thread
+resumed at o7+8 with o0 = -1, which is exactly every crash signature: `select` at adccfc
+(o7 adccf4), XR_SetThreadReady at 6e7d8 (o7 6e7d0), and so on.  sigsuspend now
+continues at the redirected pc and leaves the signal mask as the resumed context
+restored it.  Crash-rate harness, 12 boots each: before 4 failures in 11, after 0 in 12.
