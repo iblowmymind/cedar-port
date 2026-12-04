@@ -30,6 +30,17 @@ void rt_precall(CPU *C);
 /* native host programs (e.g. xnskernel) define this to run instead of a guest image */
 extern void rt_native_main(CPU *C, int argc, char **argv) __attribute__((weak));
 void rt_add_import(uint32_t pc, rt_thunk_fn fn);
+/* rt_xnsdev.c: XNS STREAMS devices served by xnskernel */
+const char *rt_xns_devname(const char *path);
+int rt_xns_open(const char *dev, int oflag);
+int rt_xns_is(int fd);
+void rt_xns_forget(int fd);
+int rt_xns_pending(int fd);
+int rt_xns_getmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flagsp, uint32_t bandp);
+int rt_xns_putmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flags, uint32_t band);
+ssize_t rt_xns_read(int fd, uint8_t *buf, size_t n);
+ssize_t rt_xns_write(int fd, const uint8_t *buf, size_t n);
+int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res);
 uint32_t rt_gmalloc(uint32_t n);
 void rt_gfree(uint32_t p);
 int rt_module_register_image(const uint8_t *img, size_t n, const uint32_t *bases, const uint32_t *sizes,

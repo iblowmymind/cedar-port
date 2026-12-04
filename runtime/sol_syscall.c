@@ -377,9 +377,19 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         if (p == 0) { rt_sig_after_fork(); r0 = getppid(); r1 = 1; goto ok2; }
         r0 = p; r1 = 0; goto ok2;
     }
-    case 3: CHK(read(SA(0), G2H(A(1)), A(2)));
-    case 4: CHK(write(SA(0), G2H(A(1)), A(2)));
+    case 3:
+        if (rt_xns_is(SA(0))) { ssize_t xr = rt_xns_read(SA(0), G2H(A(1)), A(2)); if (xr < 0) { errno = -xr; goto err; } RET(xr); }
+        CHK(read(SA(0), G2H(A(1)), A(2)));
+    case 4:
+        if (rt_xns_is(SA(0))) { ssize_t xr = rt_xns_write(SA(0), G2H(A(1)), A(2)); if (xr < 0) { errno = -xr; goto err; } RET(xr); }
+        CHK(write(SA(0), G2H(A(1)), A(2)));
     case 5: case 225: {
+        const char *xdev = rt_xns_devname(gstr(A(0)));
+        if (xdev) {   /* XNS STREAMS device: served by the xnskernel host */
+            int xr = rt_xns_open(xdev, A(1));
+            if (xr < 0) { errno = -xr; goto err; }
+            RET(xr);
+        }
         const char *p = PATH(0);
         int fl = sol2linux_oflags(A(1));
         long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
@@ -391,6 +401,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 6:
         if (SA(0) >= RT_RESERVED_FD) RET(0);
         fd_clear(SA(0));
+        rt_xns_forget(SA(0));
         CHK(close(SA(0)));
     case 7: {   /* wait */
         int st;
@@ -607,6 +618,13 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 54: {  /* ioctl */
         int fd = SA(0);
         uint32_t req = A(1), arg = A(2);
+        if ((req >> 8) == 0x53 && rt_xns_is(fd)) {   /* STREAMS ioctls on an XNS stream */
+            int32_t xres;
+            if (rt_xns_ioctl(fd, req, arg, &xres)) {
+                if (xres < 0) { errno = -xres; goto err; }
+                RET(xres);
+            }
+        }
         switch (req) {
         case 0x540d: case 0x5401: {   /* TCGETS / TCGETA */
             struct termios t;
@@ -726,6 +744,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             int rfd;
             memcpy(&rfd, CMSG_DATA(c), sizeof(int));
             ST32(arg, rfd); ST32(arg + 4, getuid()); ST32(arg + 8, getgid());
+            rt_xns_forget(rfd);
             if (rt_trace & TR_FILES) rt_log("I_RECVFD got fd %d over %d", rfd, fd);
             RET(0);
         }
@@ -789,7 +808,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             if (lf & O_ASYNC) fcntl(fd, F_SETOWN, getpid());
             CHK(fcntl(fd, F_SETFL, lf));
         }
-        case 9: { int r = dup2(fd, SA(2)); if (r < 0) goto err; fd_copy(fd, r); RET(r); }   /* F_DUP2FD */
+        case 9: { rt_xns_forget(SA(2)); int r = dup2(fd, SA(2)); if (r < 0) goto err; fd_copy(fd, r); RET(r); }   /* F_DUP2FD */
         case 23: CHK(fcntl(fd, F_GETOWN));
         case 24: CHK(fcntl(fd, F_SETOWN, SA(2)));
         case 10: case 11: case 27: case 28: {
@@ -864,9 +883,27 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         }
         RET(used);
     }
-    case 85: case 86:
-        rt_log("STREAMS %s on fd %d not supported", n == 85 ? "getmsg" : "putmsg", SA(0));
-        errno = ENOSYS; goto err;
+    case 85: case 86: case 132: case 133: {
+        /* getmsg(fd, ctl, data, flagsp) / putmsg(fd, ctl, data, flags)
+           getpmsg(fd, ctl, data, bandp, flagsp) / putpmsg(fd, ctl, data, band, flags) */
+        if (!rt_xns_is(SA(0))) {
+            rt_log("STREAMS %s on fd %d (not a STREAMS device) not supported", scname(n), SA(0));
+            errno = ENOSTR; goto err;
+        }
+        int xr;
+        if (n == 85) xr = rt_xns_getmsg(SA(0), A(1), A(2), A(3), 0);
+        else if (n == 132) {
+            /* MSG_HIPRI 1, MSG_ANY 2, MSG_BAND 4 */
+            uint32_t fl = A(4) ? LD32(A(4)) : 2, tmp = rt_gmalloc(4);
+            ST32(tmp, fl & 1);
+            xr = rt_xns_getmsg(SA(0), A(1), A(2), tmp, A(3));
+            if (xr >= 0 && A(4)) ST32(A(4), LD32(tmp) ? 1 : 2);
+            rt_gfree(tmp);
+        } else if (n == 86) xr = rt_xns_putmsg(SA(0), A(1), A(2), A(3), 0);
+        else xr = rt_xns_putmsg(SA(0), A(1), A(2), A(4) & 1, A(3));
+        if (xr < 0) { errno = -xr; goto err; }
+        RET(xr);
+    }
     case 87: {  /* poll(fds, n, timeout) */
         int nf = SA(1);
         struct pollfd pf[1024];
@@ -876,8 +913,18 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             pf[i].events = sol_poll_to_linux((short)LDU16(A(0) + 8 * i + 4));
             pf[i].revents = 0;
         }
-        int r = poll(pf, nf, SA(2));
+        /* XNS streams may hold messages already read from the host connection */
+        int buffered = 0;
+        for (int i = 0; i < nf; i++) if (rt_xns_pending(pf[i].fd)) buffered = 1;
+        int r = poll(pf, nf, buffered ? 0 : SA(2));
         if (r < 0) goto err;
+        if (buffered) {
+            r = 0;
+            for (int i = 0; i < nf; i++) {
+                if (rt_xns_pending(pf[i].fd)) pf[i].revents |= pf[i].events & (POLLIN | POLLRDNORM | POLLPRI);
+                if (pf[i].revents) r++;
+            }
+        }
         for (int i = 0; i < nf; i++) ST16(A(0) + 8 * i + 6, linux_poll_to_sol(pf[i].revents));
         RET(r);
     }

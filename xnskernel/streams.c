@@ -650,7 +650,23 @@ K(mutex_enter) { RETURN(0); }
 K(mutex_exit) { RETURN(0); }
 K(splstr) { RETURN(0); }
 K(splx) { RETURN(0); }
-K(threadp) { static uint32_t thr; if (!thr) thr = kmalloc(0x100); RETURN(thr); }
+/* curthread: kthread_t (t_procp at 0xa0) -> proc_t (p_lock 0x1c, p_cred 0x24, p_pidp 0x60)
+   describing the process whose request is being handled (kern_set_curproc) */
+static uint32_t cur_thr, cur_proc, cur_cred, cur_pid;
+void kern_set_curproc(uint32_t uid, uint32_t gid, uint32_t pid)
+{
+    if (!cur_thr) {
+        cur_thr = kmalloc(0x200); cur_proc = kmalloc(0x400); cur_cred = kmalloc(0x60); cur_pid = kmalloc(0x20);
+        ST32(cur_thr + 0xa0, cur_proc);
+        ST32(cur_proc + 0x24, cur_cred);
+        ST32(cur_proc + 0x60, cur_pid);
+        ST16(cur_cred, 1);
+    }
+    ST32(cur_cred + 4, uid); ST32(cur_cred + 8, gid); ST32(cur_cred + 12, uid); ST32(cur_cred + 16, gid);
+    ST32(cur_cred + 20, uid); ST32(cur_cred + 24, gid);
+    ST32(cur_pid + 4, pid);
+}
+K(threadp) { if (!cur_thr) kern_set_curproc(0, 0, getpid()); RETURN(cur_thr); }
 K(getminor) { RETURN(A(0) & MAXMIN); }
 K(geteminor) { RETURN(A(0) & MAXMIN); }
 K(getemajor) { RETURN(A(0) >> NMINORBITS); }

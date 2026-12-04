@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /*
  * main.c - xnskernel: the STREAMS "kernel" for GVX's XNS networking.
  *
@@ -60,6 +61,7 @@ static void load_autopush(const char *path)
 /* ------------------------------------------------------------------ streams */
 struct kstream {
     int used, id, sock;
+    uint32_t peer_uid, peer_gid, peer_pid;
     uint32_t head;                 /* head queue pair (read queue address) */
     uint32_t drvq;                 /* driver queue pair (read queue) */
     uint32_t dev, cred;
@@ -683,6 +685,8 @@ void rt_native_main(CPU *C, int argc, char **argv)
         kern_install_module(m);
     }
     le_install();
+    extern void timod_install(void);
+    timod_install();
     /* /dev names: every driver by name, plus the devlink.tab aliases XIST adds */
     add_devname("xecho", "xecho_xr");
     add_devname("xpe", "xpe_xr");
@@ -730,7 +734,14 @@ void rt_native_main(CPU *C, int argc, char **argv)
             int c = accept(ls, NULL, NULL);
             if (c >= 0) {
                 struct kstream *s = new_stream();
-                if (s) s->sock = c; else close(c);
+                if (s) {
+                    s->sock = c;
+                    struct ucred uc;
+                    socklen_t ul = sizeof uc;
+                    if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &uc, &ul) == 0) {
+                        s->peer_uid = uc.uid; s->peer_gid = uc.gid; s->peer_pid = uc.pid;
+                    }
+                } else close(c);
             }
         }
         for (int k = 1; k < np; k++) {
@@ -744,6 +755,7 @@ void rt_native_main(CPU *C, int argc, char **argv)
                 if (!s->linked) destroy_stream(s);
                 continue;
             }
+            kern_set_curproc(s->peer_uid, s->peer_gid, s->peer_pid);
             handle_packet(s, pkt, n);
             kern_run_queues();
         }

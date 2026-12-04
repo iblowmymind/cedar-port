@@ -155,6 +155,7 @@ uint32_t kern_ticks(void);
 void kern_tick_update(void);
 int kern_run_timers(void);            /* returns ms until the next timer (or -1) */
 void kern_run_queues(void);
+void kern_set_curproc(uint32_t uid, uint32_t gid, uint32_t pid);
 void kern_set_next(uint32_t q, uint32_t next);
 void kern_forget_queue(uint32_t q);
 uint32_t k_allocb(uint32_t size, uint32_t type);

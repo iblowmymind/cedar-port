@@ -1,0 +1,288 @@
+/*
+ * rt_xnsdev.c - Solaris XNS STREAMS devices (/dev/courmux, /dev/xr, /dev/xpe, /dev/xs, ...)
+ * for translated programs.  The drivers run in the xnskernel host (xnskernel/); each open
+ * is a SOCK_SEQPACKET connection to it, and this file gives the connection the semantics
+ * of a Solaris stream head: getmsg/putmsg, read/write, STREAMS ioctls and poll.
+ */
+#include "rt.h"
+#include "xnsproto.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#define MAXFD 1024
+struct xpkt { struct xpkt *next; struct xmsg h; uint32_t coff, doff; uint8_t *ctl, *data; };
+static struct { int8_t known; int id; struct xpkt *pb, *pbtail; } xs[MAXFD];
+
+static const char *const xns_devs[] = {"courmux", "xr", "pexti", "pextim", "pextim_xpe", "xpe", "xpe_xr", "xs",
+                                       "xs_xr", "xecho", "xecho_xr", "nulls", "le", NULL};
+
+const char *rt_xns_devname(const char *path)
+{
+    if (strncmp(path, "/dev/", 5)) return NULL;
+    for (int i = 0; xns_devs[i]; i++) if (!strcmp(path + 5, xns_devs[i])) return xns_devs[i];
+    return NULL;
+}
+
+static int is_xns_socket(int fd)
+{
+    struct sockaddr_un sa;
+    socklen_t l = sizeof sa;
+    if (getpeername(fd, (struct sockaddr *)&sa, &l) < 0 || sa.sun_family != AF_UNIX) return 0;
+    return !strcmp(sa.sun_path, XNSK_SOCKET);
+}
+
+int rt_xns_is(int fd)
+{
+    if (fd < 0 || fd >= MAXFD) return 0;
+    if (!xs[fd].known) xs[fd].known = is_xns_socket(fd) ? 1 : -1;
+    return xs[fd].known > 0;
+}
+
+/* forget cached state when a descriptor number is reused */
+void rt_xns_forget(int fd)
+{
+    if (fd < 0 || fd >= MAXFD) return;
+    for (struct xpkt *p = xs[fd].pb; p;) { struct xpkt *n = p->next; free(p->ctl); free(p->data); free(p); p = n; }
+    memset(&xs[fd], 0, sizeof xs[fd]);
+}
+
+/* descriptors inherited across exec are probed lazily (rt_xns_is) */
+
+static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+                    const void *ctl, uint32_t cl, const void *data, uint32_t dl)
+{
+    struct xmsg h = {op, a, b, c, d, cl, dl};
+    struct iovec iov[3] = {{&h, sizeof h}, {(void *)ctl, cl}, {(void *)data, dl}};
+    struct msghdr mh = {.msg_iov = iov, .msg_iovlen = 3};
+    ssize_t r;
+    do r = sendmsg(fd, &mh, MSG_NOSIGNAL); while (r < 0 && errno == EINTR);
+    return r < 0 ? -errno : 0;
+}
+
+/* receive one packet from the host (blocking unless nonblock) */
+static struct xpkt *recv_pkt(int fd, int nonblock)
+{
+    static uint8_t buf[sizeof(struct xmsg) + 2 * XNS_MAXPKT];
+    ssize_t n;
+    do n = recv(fd, buf, sizeof buf, nonblock ? MSG_DONTWAIT : 0); while (n < 0 && errno == EINTR);
+    if (n == 0) { errno = ENXIO; return NULL; }     /* host gone: like a hung-up stream */
+    if (n < (ssize_t)sizeof(struct xmsg)) return NULL;
+    struct xpkt *p = calloc(1, sizeof *p);
+    memcpy(&p->h, buf, sizeof p->h);
+    p->ctl = malloc(p->h.ctl_len + 1);
+    p->data = malloc(p->h.data_len + 1);
+    memcpy(p->ctl, buf + sizeof p->h, p->h.ctl_len);
+    memcpy(p->data, buf + sizeof p->h + p->h.ctl_len, p->h.data_len);
+    return p;
+}
+static void push_back(int fd, struct xpkt *p)
+{
+    p->next = NULL;
+    if (xs[fd].pbtail) xs[fd].pbtail->next = p; else xs[fd].pb = p;
+    xs[fd].pbtail = p;
+}
+/* next stream message (X_MSG / X_ERROR), from the pushback list or the socket */
+static struct xpkt *next_msg(int fd, int nonblock)
+{
+    if (xs[fd].pb) {
+        struct xpkt *p = xs[fd].pb;
+        xs[fd].pb = p->next;
+        if (!xs[fd].pb) xs[fd].pbtail = NULL;
+        return p;
+    }
+    for (;;) {
+        struct xpkt *p = recv_pkt(fd, nonblock);
+        if (!p) return NULL;
+        if (p->h.op == X_MSG || p->h.op == X_ERROR) return p;
+        free(p->ctl); free(p->data); free(p);   /* stray reply */
+    }
+}
+static void unget(int fd, struct xpkt *p)
+{
+    p->next = xs[fd].pb;
+    xs[fd].pb = p;
+    if (!xs[fd].pbtail) xs[fd].pbtail = p;
+}
+/* wait for the reply to a request, keeping stream messages that arrive meanwhile */
+static struct xpkt *wait_reply(int fd, uint32_t op)
+{
+    for (;;) {
+        struct xpkt *p = recv_pkt(fd, 0);
+        if (!p) return NULL;
+        if (p->h.op == op) return p;
+        if (p->h.op == X_MSG || p->h.op == X_ERROR) push_back(fd, p);
+        else { free(p->ctl); free(p->data); free(p); }
+    }
+}
+static void free_pkt(struct xpkt *p) { if (p) { free(p->ctl); free(p->data); free(p); } }
+
+/* open(): returns a host descriptor or -errno */
+int rt_xns_open(const char *dev, int oflag)
+{
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    if (fd < 0) return -errno;
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", XNSK_SOCKET);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) {
+        close(fd);
+        if (rt_trace & TR_FILES) rt_log("open(/dev/%s): XNS host not running", dev);
+        return -ENOENT;
+    }
+    if (fd < MAXFD) rt_xns_forget(fd);
+    send_req(fd, X_OPEN, oflag & 3, getuid(), getgid(), 0, NULL, 0, dev, strlen(dev));
+    struct xpkt *p = wait_reply(fd, X_OPENED);
+    int err = p ? (int)p->h.a : EIO, id = p ? (int)p->h.b : 0;
+    free_pkt(p);
+    if (err) { close(fd); return -err; }
+    if (fd < MAXFD) { xs[fd].known = 1; xs[fd].id = id; }
+    if (rt_trace & TR_FILES) rt_log("open(/dev/%s): XNS stream %d on fd %d", dev, id, fd);
+    return fd;
+}
+
+int rt_xns_pending(int fd) { return fd >= 0 && fd < MAXFD && xs[fd].pb != NULL; }
+
+static int nonblocking(int fd) { int fl = fcntl(fd, F_GETFL); return fl >= 0 && (fl & O_NONBLOCK); }
+
+/* getmsg(fd, ctl, data, flagsp): strbuf = {int maxlen; int len; char *buf} */
+int rt_xns_getmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flagsp, uint32_t bandp)
+{
+    int hipri_only = flagsp && (LD32(flagsp) & 1);
+    struct xpkt *p;
+    for (;;) {
+        p = next_msg(fd, nonblocking(fd));
+        if (!p) return -(errno == EAGAIN || errno == EWOULDBLOCK ? EAGAIN : errno ? errno : EIO);
+        if (p->h.op == X_ERROR) { int e = p->h.a; free_pkt(p); return -(e ? e : EPROTO); }
+        if (!hipri_only || p->h.a == 2) break;
+        push_back(fd, p);     /* only a high-priority message would do; none is queued */
+        return -EAGAIN;
+    }
+    int more = 0;
+    uint32_t cl = p->h.ctl_len - p->coff, dl = p->h.data_len - p->doff;
+    int has_ctl = p->h.a != 0, has_data = p->h.data_len > 0 || p->h.a == 0;
+    if (ctlp && (int32_t)LD32(ctlp) >= 0) {
+        uint32_t max = LD32(ctlp), n = cl < max ? cl : max;
+        if (n) memcpy(G2H(LD32(ctlp + 8)), p->ctl + p->coff, n);
+        ST32(ctlp + 4, has_ctl ? n : (uint32_t)-1);
+        p->coff += n;
+        if (p->coff < p->h.ctl_len) more |= 1;   /* MORECTL */
+    } else if (has_ctl && cl) more |= 1;
+    if (datap && (int32_t)LD32(datap) >= 0) {
+        uint32_t max = LD32(datap), n = dl < max ? dl : max;
+        if (n) memcpy(G2H(LD32(datap + 8)), p->data + p->doff, n);
+        ST32(datap + 4, has_data ? n : (uint32_t)-1);
+        p->doff += n;
+        if (p->doff < p->h.data_len) more |= 2;  /* MOREDATA */
+    } else if (dl) more |= 2;
+    if (flagsp) ST32(flagsp, p->h.a == 2 ? 1 : 0);
+    if (bandp) ST32(bandp, p->h.b);
+    if (more) unget(fd, p); else free_pkt(p);
+    return more;
+}
+
+int rt_xns_putmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flags, uint32_t band)
+{
+    int32_t cl = ctlp ? (int32_t)LD32(ctlp + 4) : -1, dl = datap ? (int32_t)LD32(datap + 4) : -1;
+    if (cl < 0 && dl < 0) return 0;
+    if ((flags & 1) && cl < 0) return -EINVAL;
+    return send_req(fd, X_PUTMSG, (flags & 1) && cl >= 0, band, 0, 0,
+                    cl > 0 ? G2H(LD32(ctlp + 8)) : NULL, cl > 0 ? cl : 0,
+                    dl > 0 ? G2H(LD32(datap + 8)) : NULL, dl > 0 ? dl : 0);
+}
+
+ssize_t rt_xns_read(int fd, uint8_t *buf, size_t n)
+{
+    struct xpkt *p = next_msg(fd, nonblocking(fd));
+    if (!p) return -(errno ? errno : EIO);
+    if (p->h.op == X_ERROR) { int e = p->h.a; free_pkt(p); return -(e ? e : EPROTO); }
+    if (p->h.a != 0 && p->coff < p->h.ctl_len) { unget(fd, p); return -EBADMSG; }   /* RNORM */
+    uint32_t avail = p->h.data_len - p->doff, k = avail < n ? avail : (uint32_t)n;
+    memcpy(buf, p->data + p->doff, k);
+    p->doff += k;
+    if (p->doff < p->h.data_len) unget(fd, p); else free_pkt(p);
+    return k;
+}
+
+ssize_t rt_xns_write(int fd, const uint8_t *buf, size_t n)
+{
+    int r = send_req(fd, X_WRITE, 0, 0, 0, 0, NULL, 0, buf, n);
+    return r < 0 ? r : (ssize_t)n;
+}
+
+static int stream_id(int fd)
+{
+    if (fd >= 0 && fd < MAXFD && xs[fd].id) return xs[fd].id;
+    if (send_req(fd, X_IOCTL, 0x58494400, 0, 0, 0, NULL, 0, NULL, 0) < 0) return 0;
+    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
+    int id = p && !p->h.b ? (int)p->h.a : 0;
+    free_pkt(p);
+    if (fd >= 0 && fd < MAXFD) xs[fd].id = id;
+    return id;
+}
+
+/* STREAMS ioctls on XNS streams; returns 1 if handled (result in *res, -errno on error) */
+int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
+{
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    const void *out = NULL;
+    uint32_t outl = 0;
+    char name[16];
+    switch (cmd) {
+    case 0x5308: {   /* I_STR: struct strioctl {int ic_cmd, ic_timout, ic_len; char *ic_dp} */
+        a = cmd; c = LD32(arg); d = LD32(arg + 4);
+        int32_t len = (int32_t)LD32(arg + 8);
+        if (len > 0) { out = G2H(LD32(arg + 12)); outl = len; }
+        break;
+    }
+    case 0x5302: case 0x530b:   /* I_PUSH, I_FIND (module name) */
+        snprintf(name, sizeof name, "%s", (const char *)G2H(arg));
+        a = cmd; out = name; outl = strlen(name);
+        break;
+    case 0x530c: case 0x5316: { /* I_LINK, I_PLINK (lower stream descriptor) */
+        int lid = rt_xns_is((int)arg) ? stream_id((int)arg) : 0;
+        if (!lid) { *res = -EINVAL; return 1; }
+        a = cmd; b = lid;
+        break;
+    }
+    case 0x530d: case 0x5317: case 0x5305: case 0x5306:   /* I_UNLINK, I_PUNLINK, I_FLUSH, I_SRDOPT */
+    case 0x5303: case 0x5304: case 0x5307: case 0x5322:   /* I_POP, I_LOOK, I_GRDOPT, I_CANPUT */
+        a = cmd; b = arg;
+        break;
+    case 0x5301: {   /* I_NREAD: messages queued, size of the first data part */
+        struct xpkt *p = next_msg(fd, 1);
+        if (!p) { ST32(arg, 0); *res = 0; return 1; }
+        ST32(arg, p->h.data_len - p->doff);
+        unget(fd, p);
+        *res = 1;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+    int r = send_req(fd, X_IOCTL, a, b, c, d, NULL, 0, out, outl);
+    if (r < 0) { *res = r; return 1; }
+    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
+    if (!p) { *res = -EIO; return 1; }
+    if (p->h.b) { *res = -(int)p->h.b; free_pkt(p); return 1; }
+    switch (cmd) {
+    case 0x5308: {
+        uint32_t n = p->h.data_len, max = (int32_t)LD32(arg + 8) > 0 ? LD32(arg + 8) : 0;
+        /* the reply may be larger than the request (ic_len is in/out); the caller's
+           buffer must hold it, as on Solaris */
+        if (n && LD32(arg + 12)) memcpy(G2H(LD32(arg + 12)), p->data, n);
+        ST32(arg + 8, n);
+        (void)max;
+        break;
+    }
+    case 0x5304: if (p->h.data_len) memcpy(G2H(arg), p->data, p->h.data_len); break;
+    case 0x5307: ST32(arg, p->h.a); *res = 0; free_pkt(p); return 1;
+    }
+    *res = (int32_t)p->h.a;
+    free_pkt(p);
+    return 1;
+}
