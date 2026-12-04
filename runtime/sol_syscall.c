@@ -870,6 +870,99 @@ int rt_rewrite_cmd(const char *in, char *out, size_t n)
     return strcmp(in, out) != 0;
 }
 
+#if RT_FILE_SHM
+/* SysV shared memory on macOS (RT_FILE_SHM).  PCR shares its heap between its VP processes through SysV
+   segments of up to 32 MB; macOS's SysV limits are a few MB in all, and its shmat() cannot
+   map into the guest window.  Segments are files instead ($TMPDIR/.gvx-shm.<uid>/<id>),
+   mapped MAP_SHARED at the guest address: IPC_RMID unlinks the file and attached mappings
+   (including those fork() copies) live on, as SysV segments do. */
+#include <sys/ipc.h>
+static char shm_dir[512];
+static struct { uint32_t addr, len; } shm_att[64];
+static const char *shm_path(int id, char *b, size_t n)
+{
+    if (!shm_dir[0]) {
+        const char *t = getenv("TMPDIR");
+        snprintf(shm_dir, sizeof shm_dir, "%s/.gvx-shm.%u", t && *t ? t : "/tmp", (unsigned)getuid());
+        mkdir(shm_dir, 0700);
+    }
+    snprintf(b, n, "%s/%d", shm_dir, id);
+    return b;
+}
+static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    char p[600];
+    switch (op) {
+    case 3: {   /* shmget(key, size, flg) */
+        int key = (int)a1, flg = (int)a3, id, fd;
+        size_t size = a2;
+        shm_path(0, p, sizeof p);
+        if (key != 0) {                       /* a named segment: id from the key */
+            id = 0x40000000 | (key & 0x3fffffff);
+            int ofl = O_RDWR | ((flg & 01000) ? O_CREAT : 0) | ((flg & 02000) ? O_EXCL : 0);
+            fd = open(shm_path(id, p, sizeof p), ofl, 0600);
+            if (fd < 0) return -1;
+        } else {                              /* IPC_PRIVATE: a new id */
+            static unsigned seq;
+            for (;;) {
+                id = (int)(((unsigned)getpid() & 0x7fff) << 12 | (++seq & 0xfff));
+                fd = open(shm_path(id, p, sizeof p), O_RDWR | O_CREAT | O_EXCL, 0600);
+                if (fd >= 0 || errno != EEXIST) break;
+            }
+            if (fd < 0) return -1;
+        }
+        struct stat st;
+        if (fstat(fd, &st) == 0 && (size_t)st.st_size < size && ftruncate(fd, (off_t)size) < 0) { close(fd); return -1; }
+        close(fd);
+        if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#zx) = %d (file)", key, size, id);
+        return id;
+    }
+    case 0: {   /* shmat(id, addr, flg) */
+        int fd = open(shm_path((int)a1, p, sizeof p), (a3 & 010000) ? O_RDONLY : O_RDWR);
+        if (fd < 0) { errno = EINVAL; return -1; }
+        struct stat st;
+        fstat(fd, &st);
+        uint32_t len = ((uint32_t)st.st_size + 0xfff) & ~0xfffu, addr = a2;
+        if (!addr) addr = rt_find_free(len, 0xef000000u, 1 << 16);
+        if (a3 & 020000 /*SHM_RND*/) addr &= ~(uint32_t)0xffff;
+        void *h = mmap(G2H(addr), len, PROT_READ | ((a3 & 010000) ? 0 : PROT_WRITE), MAP_SHARED | MAP_FIXED, fd, 0);
+        close(fd);
+        if (h == MAP_FAILED) return -1;
+        rt_mark(addr, len, 1);
+        for (int k = 0; k < 64; k++) if (!shm_att[k].len) { shm_att[k].addr = addr; shm_att[k].len = len; break; }
+        if (rt_trace & TR_MMAP) rt_log("shmat(%u) at %08x len %#x (file)", a1, addr, len);
+        return addr;
+    }
+    case 2: {   /* shmdt(addr) */
+        for (int k = 0; k < 64; k++)
+            if (shm_att[k].len && shm_att[k].addr == a1) {
+                mmap(G2H(a1), shm_att[k].len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+                rt_mark(a1, shm_att[k].len, 0);
+                shm_att[k].len = 0;
+                return 0;
+            }
+        errno = EINVAL; return -1;
+    }
+    case 1: {   /* shmctl(id, cmd, buf) */
+        int cmd = (int)a2;
+        shm_path((int)a1, p, sizeof p);
+        struct stat st;
+        if (stat(p, &st) < 0) { errno = EINVAL; return -1; }
+        if (cmd == 10) return unlink(p);                       /* IPC_RMID */
+        if (cmd == 12) {                                       /* IPC_STAT */
+            memset(G2H(a3), 0, 112);
+            ST32(a3 + 0, st.st_uid); ST32(a3 + 4, st.st_gid); ST32(a3 + 8, st.st_uid);
+            ST32(a3 + 12, st.st_gid); ST32(a3 + 16, st.st_mode & 0777); ST32(a3 + 44, (uint32_t)st.st_size);
+            ST32(a3 + 60, (uint32_t)getpid()); ST32(a3 + 64, 1);
+            return 0;
+        }
+        return 0;                                              /* IPC_SET, SHM_LOCK/UNLOCK */
+    }
+    }
+    errno = EINVAL; return -1;
+}
+#endif
+
 uint32_t sol_syscall(CPU *C, uint32_t pc)
 {
     uint32_t n = C->g[1], r0 = 0, r1 = C->w[1];
@@ -1051,6 +1144,12 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     }
     case 44: RET(0);    /* profil */
     case 52: {  /* shmsys */
+#if RT_FILE_SHM
+        {   long mr = mac_shmsys(A(0), A(1), A(2), A(3));
+            if (mr < 0) goto err;
+            RET((uint32_t)mr);
+        }
+#endif
         switch (A(0)) {
         case 0: {   /* shmat(id, addr, flg) */
             uint32_t addr = A(2);
@@ -1059,7 +1158,11 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             uint32_t len = (ds.shm_segsz + 0xfff) & ~0xfffu;
             if (!addr) addr = rt_find_free(len, 0xef000000u, 1 << 16);
             if (A(3) & 020000 /*SHM_RND*/) addr &= ~(uint32_t)0xffff;
+#ifdef SHM_REMAP
             void *h = shmat(SA(1), G2H(addr), SHM_REMAP | ((A(3) & 010000) ? SHM_RDONLY : 0));
+#else
+            void *h = shmat(SA(1), G2H(addr), (A(3) & 010000) ? SHM_RDONLY : 0);
+#endif
             if (h == (void *)-1) goto err;
             rt_mark(addr, len, 1);
             if (rt_trace & TR_MMAP) rt_log("shmat(%d) at %08x len %#x", SA(1), addr, len);
@@ -1067,7 +1170,11 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         }
         case 1: {   /* shmctl(id, cmd, buf) */
             int cmd = SA(2);
+#ifdef SHM_LOCK
             int lc = cmd == 10 ? IPC_RMID : cmd == 11 ? IPC_SET : cmd == 12 ? IPC_STAT : cmd == 3 ? SHM_LOCK : cmd == 4 ? SHM_UNLOCK : -1;
+#else
+            int lc = cmd == 10 ? IPC_RMID : cmd == 11 ? IPC_SET : cmd == 12 ? IPC_STAT : -1;
+#endif
             if (lc == IPC_STAT) {
                 struct shmid_ds ds;
                 if (shmctl(SA(1), IPC_STAT, &ds) < 0) goto err;
@@ -1075,7 +1182,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
                 memset(G2H(b), 0, 112);
                 ST32(b + 0, ds.shm_perm.uid); ST32(b + 4, ds.shm_perm.gid); ST32(b + 8, ds.shm_perm.cuid);
                 ST32(b + 12, ds.shm_perm.cgid); ST32(b + 16, ds.shm_perm.mode);
-                ST32(b + 24, ds.shm_perm.__key);
+                ST32(b + 24, HOST_IPC_KEY(ds.shm_perm));
                 ST32(b + 44, (uint32_t)ds.shm_segsz);
                 ST32(b + 56, ds.shm_lpid); ST32(b + 60, ds.shm_cpid); ST32(b + 64, (uint32_t)ds.shm_nattch);
                 RET(0);
@@ -1128,7 +1235,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
                 uint32_t b = A(4);
                 memset(G2H(b), 0, 80);
                 ST32(b, ds.sem_perm.uid); ST32(b + 4, ds.sem_perm.gid); ST32(b + 8, ds.sem_perm.cuid);
-                ST32(b + 12, ds.sem_perm.cgid); ST32(b + 16, ds.sem_perm.mode); ST32(b + 24, ds.sem_perm.__key);
+                ST32(b + 12, ds.sem_perm.cgid); ST32(b + 16, ds.sem_perm.mode); ST32(b + 24, HOST_IPC_KEY(ds.sem_perm));
                 ST16(b + 48, ds.sem_nsems);
                 RET(0);
             }
@@ -1734,7 +1841,16 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         case 6: s = "sparc"; break;
         case 7: { snprintf(tmp, sizeof tmp, "%u", (unsigned)(gethostid() & 0x7fffffff)); s = tmp; break; }
         case 8: s = "Sun_Microsystems"; break;
-        case 9: s = u.domainname[0] && strcmp(u.domainname, "(none)") ? u.domainname : ""; break;
+        case 9: {
+#if HOST_MACOS
+            char dn[256] = "";
+            getdomainname(dn, sizeof dn);
+            snprintf(tmp, sizeof tmp, "%s", dn); s = tmp;
+#else
+            s = u.domainname[0] && strcmp(u.domainname, "(none)") ? u.domainname : "";
+#endif
+            break;
+        }
         case 513: s = "SUNW,Ultra-1"; break;
         case 514: s = "sparcv8plus sparcv8 sparcv8-fsmuld sparcv7 sparc"; break;
         default: errno = EINVAL; goto err;

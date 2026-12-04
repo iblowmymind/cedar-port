@@ -21,6 +21,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#if HOST_MACOS
+#include <sys/ucred.h>
+#endif
 
 /* ------------------------------------------------------------------ configuration */
 struct devname { char name[32]; char driver[32]; };
@@ -857,11 +860,17 @@ void rt_native_main(CPU *C, int argc, char **argv)
                 struct kstream *s = new_stream();
                 if (s) {
                     s->sock = c;
+#if HOST_MACOS
+                    uid_t pu; gid_t pg; pid_t pp = 0; socklen_t pl = sizeof pp;
+                    if (getpeereid(c, &pu, &pg) == 0) { s->peer_uid = pu; s->peer_gid = pg; }
+                    if (getsockopt(c, SOL_LOCAL, LOCAL_PEERPID, &pp, &pl) == 0) s->peer_pid = pp;
+#else
                     struct ucred uc;
                     socklen_t ul = sizeof uc;
                     if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &uc, &ul) == 0) {
                         s->peer_uid = uc.uid; s->peer_gid = uc.gid; s->peer_pid = uc.pid;
                     }
+#endif
                 } else close(c);
             }
         }

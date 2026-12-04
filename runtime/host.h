@@ -33,6 +33,7 @@
 
 #if defined(__APPLE__)
 #define HOST_MACOS 1
+#define RT_FILE_SHM 1           /* SysV shared memory as mapped files (sol_syscall.c) */
 #include <sys/param.h>
 #include <sys/mount.h>          /* statfs, getmntinfo */
 #include <mach-o/dyld.h>        /* _NSGetExecutablePath */
@@ -78,6 +79,13 @@ static inline int memfd_create(const char *name, unsigned flags)
 #define HOST_LINUX 1
 #include <sys/statfs.h>
 #include <sys/sysmacros.h>
+#endif
+
+/* the key of a SysV IPC object (struct ipc_perm) */
+#if defined(__APPLE__)
+#define HOST_IPC_KEY(perm) ((perm)._key)
+#else
+#define HOST_IPC_KEY(perm) ((perm).__key)
 #endif
 
 /* the path of the running executable */

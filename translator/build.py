@@ -46,7 +46,7 @@ def main():
     srcs = sorted(os.path.join(gen, f) for f in os.listdir(gen) if f.endswith('.c') or f.endswith('.S'))
     srcs += [os.path.join(RT, f) for f in RT_SRC]
     cflags = [a.opt, '-g0', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', gen,
-              '-fno-stack-protector', '-fomit-frame-pointer'] + hostcc.x11_cflags()
+              '-fno-stack-protector', '-fomit-frame-pointer'] + hostcc.x11_cflags() + os.environ.get('GVX_CFLAGS', '').split()
 
     def comp(src):
         o = os.path.join(obj, os.path.basename(src).replace('/', '_') + '.o')
