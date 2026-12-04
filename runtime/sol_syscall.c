@@ -33,6 +33,7 @@
 #include <sys/utsname.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <linux/falloc.h>
 #include <grp.h>
 
 uint32_t sol_sigaction(CPU *C, int s, uint32_t act, uint32_t oact);
@@ -718,6 +719,33 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         case 9: { int r = dup2(fd, SA(2)); if (r < 0) goto err; fd_copy(fd, r); RET(r); }   /* F_DUP2FD */
         case 23: CHK(fcntl(fd, F_GETOWN));
         case 24: CHK(fcntl(fd, F_SETOWN, SA(2)));
+        case 10: case 11: case 27: case 28: {
+            /* F_ALLOCSP / F_FREESP (and 64-bit forms): set or free file space.  Solaris
+             * ftruncate() is F_FREESP with l_len == 0 at the new size. */
+            uint32_t a = A(2);
+            int whence = (short)LDU16(a + 2);
+            int64_t start, len;
+            if (cmd == 27 || cmd == 28) {   /* flock64: type, whence, pad, start64, len64 */
+                start = (int64_t)(((uint64_t)LD32(a + 4) << 32) | LD32(a + 8));
+                len = (int64_t)(((uint64_t)LD32(a + 12) << 32) | LD32(a + 16));
+            } else {
+                start = (int32_t)LD32(a + 4);
+                len = (int32_t)LD32(a + 8);
+            }
+            struct stat st;
+            if (fstat(fd, &st) < 0) goto err;
+            if (whence == SEEK_CUR) start += lseek(fd, 0, SEEK_CUR);
+            else if (whence == SEEK_END) start += st.st_size;
+            int freesp = (cmd == 11 || cmd == 27);
+            if (rt_trace & TR_FILES) rt_log("fcntl(%d, %s, start %lld, len %lld) size %lld", fd, freesp ? "F_FREESP" : "F_ALLOCSP",
+                                            (long long)start, (long long)len, (long long)st.st_size);
+            if (len == 0 || start + len >= st.st_size) {
+                if (freesp || start + len > st.st_size) CHK(ftruncate(fd, freesp ? start : start + len));
+                RET(0);
+            }
+            if (freesp) CHK(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, start, len));
+            RET(0);
+        }
         case 6: case 7: case 14: {
             uint32_t a = A(2);
             struct flock fl;
