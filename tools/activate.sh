@@ -158,6 +158,7 @@ if [ -f "$REPO/x8proxy/x8proxy.c" ] && { [ ! -x "$NATIVE/x8proxy" ] || [ "$REPO/
     ${CC:-cc} -O2 -o "$NATIVE/x8proxy" "$REPO/x8proxy/x8proxy.c" -lXau || echo "warning: x8proxy did not build (needs a C compiler and libXau)"
 fi
 cp "$REPO/tools/gvx-display.sh" "$NATIVE/gvx-display.sh"
+cp "$REPO/tools/gvx-printd.py" "$REPO/tools/pcl2pdf.py" "$NATIVE/"
 if [ -f "$GVXW" ] && grep -q 'gvx-port: display' "$GVXW" && ! grep -q 'gvx-display.sh' "$GVXW"; then
     # an older inline display block: replace it
     tmpw=$(mktemp)

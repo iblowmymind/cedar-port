@@ -12,6 +12,7 @@
 #   GVX_DISPLAY_MODE=xephyr a nested 8-bit Xephyr screen with mwm (GVX_GEOMETRY sets its size)
 #   GVX_DISPLAY_MODE=no     use $DISPLAY as it is (GVX_NESTED=no means the same)
 gvx_native=/opt/XSoft/GVX/native
+gvx_updpy=$DISPLAY
 case " $* " in *" -cleanup "*) gvx_mode=no;; *) gvx_mode=${GVX_DISPLAY_MODE:-proxy};; esac
 [ "$GVX_NESTED" = no ] && gvx_mode=no
 if [ "$gvx_mode" != no ]; then
@@ -60,4 +61,15 @@ xephyr)
     echo "GVX: running on a nested 8-bit display ($DISPLAY)"
     ;;
 esac
-unset gvx_mode gvx_dpy gvx_state gvx_native n up i
+
+# The virtual LaserJet behind Local Printing (tools/gvx-printd.py): the HP LaserJet III print
+# manager's PCL is turned into a PDF at the job's paper size and offered to the host's print
+# dialog (or saved to the Desktop).  GVX_PRINTER=no leaves it off.
+if [ "${GVX_PRINTER:-yes}" != no ] && [ -f $gvx_native/gvx-printd.py ] && command -v python3 >/dev/null 2>&1; then
+    gvx_pid=/tmp/.gvx-printd.`id -u`.pid
+    if ! { [ -f $gvx_pid ] && kill -0 `cat $gvx_pid` 2>/dev/null; }; then
+        (DISPLAY=$gvx_updpy nohup python3 $gvx_native/gvx-printd.py </dev/null >>/tmp/.gvx-printd.`id -u`.log 2>&1 & echo $! > $gvx_pid)
+        echo "GVX: virtual printer started (log /tmp/.gvx-printd.`id -u`.log)"
+    fi
+fi
+unset gvx_mode gvx_dpy gvx_state gvx_native gvx_pid gvx_updpy n up i

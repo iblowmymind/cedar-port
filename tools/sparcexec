@@ -16,6 +16,9 @@ log=$cache/exec-build.log   # shared by every user GlobalView runs programs as
 { [ -w "$log" ] || { [ ! -e "$log" ] && [ -w "$cache" ]; }; } || log=/dev/null
 # a translation linked with an older runtime is rebuilt (the runtime is where fixes land)
 stale() { [ ! -x "$exe" ] || [ -n "$(find "$REPO/runtime" -newer "$exe" -name '*.[ch]' 2>/dev/null | head -1)" ]; }
+# the cache directory is sticky: a stale translation owned by another user (GlobalView runs
+# programs as xwssysu, activation as root) cannot be replaced, so build a private one
+if stale && [ -e "$exe" ] && [ ! -O "$exe" ]; then exe=$exe.$(id -u); fi
 if stale; then
     (
         flock 9

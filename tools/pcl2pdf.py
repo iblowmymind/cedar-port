@@ -259,6 +259,14 @@ class PCL:
             self.eject(); self.paper = iv
         elif key == '&lo':
             self.eject(); self.orient = iv
+        elif key == '&lh':      # paper source; 0 ejects the current page
+            if iv == 0:
+                self.eject()
+        elif key == '&ag':      # duplex page side: 1 front, 2 back (both start a new page)
+            if iv:
+                self.eject()
+        elif key == '&le':      # top margin in lines
+            self.top_margin = iv * self.vmi
         elif key in ('*tr', '&ud'):
             if key == '*tr':
                 self.res = iv or 75
