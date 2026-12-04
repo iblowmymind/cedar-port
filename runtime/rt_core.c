@@ -20,7 +20,9 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-#include <pthread.h>
+#include <ucontext.h>
+#include <time.h>
+#include <fcntl.h>
 
 extern const uint32_t rt_ntab;
 extern const struct rt_entry rt_tab[];
@@ -33,7 +35,7 @@ CPU rt_cpu;
 unsigned rt_trace;
 FILE *rt_logf;
 const char *rt_progname = "gvx";
-uint32_t rt_brk_start, rt_brk_cur;
+uint32_t rt_brk_start, rt_brk_cur, rt_brk_mapped;
 
 /* ------------------------------------------------------------------ logging */
 void rt_log(const char *fmt, ...)
@@ -165,7 +167,9 @@ static void load_image(void)
         uint32_t type = be32(ph), off = be32(ph + 4), va = be32(ph + 8), fsz = be32(ph + 16), msz = be32(ph + 20),
                  flg = be32(ph + 24);
         if (type != 1) continue;
-        uint32_t start = va & ~0xfffu, end = (va + msz + 0xfff) & ~0xfffu;
+        /* Solaris sun4u uses 8 KB pages: segments extend to 8 KB boundaries */
+        uint32_t start = va & ~0x1fffu, end = (va + msz + 0x1fff) & ~0x1fffu;
+        if (rt_is_mapped(start, 1)) start += 0x2000;   /* shared page with previous segment */
         if (rt_map_fixed(start, end - start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
             rt_fatal(NULL, "cannot map segment %08x", va);
         memcpy(G2H(va), e + off, fsz);
@@ -174,6 +178,7 @@ static void load_image(void)
         if (va + msz > maxend) maxend = va + msz;
     }
     rt_brk_start = rt_brk_cur = (maxend + 7) & ~7u;
+    rt_brk_mapped = (maxend + 0x1fff) & ~0x1fffu;
 }
 
 /* ------------------------------------------------------------------ dispatch */
@@ -293,6 +298,16 @@ static inline void spill(uint32_t *b)
 
 void rt_flush_windows(CPU *C)
 {
+    if (rt_trace & TR_WINDOWS) {
+        char buf[512]; int n = 0;
+        for (uint32_t *b = C->w + 16; b <= C->wtop && n < 480; b += 16) n += snprintf(buf + n, sizeof buf - n, " %08x", b[6]);
+        rt_log("flush at pc %08x (o7 %08x sp %08x fp %08x): w=%ld wtop=%ld spill sp:%s", C->pc, C->w[7], C->w[6], C->w[22], (long)(C->w - C->rbase), (long)(C->wtop - C->rbase), n ? buf : " (none)");
+    }
+    /* ST_FLUSH_WINDOWS: on SPARC V8 the trap itself rotates CWP, so the user's *current*
+     * window is flushed as well (PCR's XR_longjmp relies on this when entered through a
+     * `call XR_longjmp; restore` tail call). */
+    uint32_t csp = C->w[6];
+    if (!(csp & 7) && rt_is_mapped(csp, 64)) spill(C->w);
     for (uint32_t *b = C->w + 16; b <= C->wtop; b += 16) spill(b);
     C->wtop = C->w;
 }
@@ -317,6 +332,7 @@ uint32_t *rt_fill(CPU *C, uint32_t *w)
     }
     uint32_t sp = w[6];
     for (int i = 0; i < 16; i++) w[8 + i] = LD32(sp + 4 * i);
+    if (rt_trace & TR_WINDOWS) rt_log("fill at pc %08x from sp %08x: fp=%08x i7=%08x", C->pc, sp, w[22], w[23]);
     C->wtop = w;
     return w;
 }
@@ -511,11 +527,15 @@ static void parse_trace(void)
     if (strstr(t, "mmap")) rt_trace |= TR_MMAP;
     if (strstr(t, "thunks")) rt_trace |= TR_THUNKS;
     if (strstr(t, "files")) rt_trace |= TR_FILES;
+    if (strstr(t, "windows")) rt_trace |= TR_WINDOWS;
     if (strstr(t, "all")) rt_trace = ~0u;
 }
 
 static int g_argc;
 static char **g_argv, **g_envp;
+
+static void *guest_main(void *unused);
+static void guest_main_uc(void) { guest_main(NULL); }
 
 static void *guest_main(void *unused)
 {
@@ -561,7 +581,15 @@ static void *guest_main(void *unused)
 int main(int argc, char **argv, char **envp)
 {
     const char *lf = getenv("GVX_LOG");
-    if (lf) rt_logf = fopen(lf, "a");
+    if (lf) {
+        /* keep the runtime's log on a descriptor the guest cannot see or close */
+        int fd = open(lf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            int hi = fcntl(fd, F_DUPFD_CLOEXEC, RT_RESERVED_FD);
+            close(fd);
+            if (hi >= 0) rt_logf = fdopen(hi, "a");
+        }
+    }
     const char *pn = strrchr(argv[0], '/');
     rt_progname = pn ? pn + 1 : argv[0];
     parse_trace();
@@ -569,12 +597,17 @@ int main(int argc, char **argv, char **envp)
     load_image();
     g_argc = argc; g_argv = argv; g_envp = envp;
     rt_host_init(argc, argv);
-    /* run the guest on a thread with a large native stack (translated calls nest) */
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, (size_t)1 << 30);
-    pthread_t th;
-    if (pthread_create(&th, &at, guest_main, NULL)) { perror("pthread_create"); return 127; }
-    pthread_join(th, NULL);
+    /* Run the guest on a large native stack (translated calls nest deeply) in the main
+     * thread itself: a single host thread keeps Unix signal and fork() semantics exact. */
+    size_t ssz = (size_t)1 << 30;
+    void *stk = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (stk == MAP_FAILED) { perror("guest stack"); return 127; }
+    static ucontext_t host_uc, guest_uc;
+    getcontext(&guest_uc);
+    guest_uc.uc_stack.ss_sp = stk;
+    guest_uc.uc_stack.ss_size = ssz;
+    guest_uc.uc_link = &host_uc;
+    makecontext(&guest_uc, (void (*)(void))guest_main_uc, 0);
+    swapcontext(&host_uc, &guest_uc);
     return 0;
 }

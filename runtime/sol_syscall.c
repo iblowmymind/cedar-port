@@ -83,6 +83,41 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
 
 #define PATH(i) rt_path(A(i), pbuf##i, sizeof pbuf##i)
 
+/* The guest's own executable is the original SPARC ELF (embedded in this binary):
+ * PCR's incremental loader reads its symbol table from argv[0]. */
+extern const uint8_t rt_image[], rt_image_end[];
+static int is_self_exe(const char *p)
+{
+    static char self[4096];
+    static struct stat sst;
+    if (!self[0]) {
+        ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+        if (n <= 0) return 0;
+        self[n] = 0;
+        stat(self, &sst);
+    }
+    struct stat st;
+    return stat(p, &st) == 0 && st.st_ino == sst.st_ino && st.st_dev == sst.st_dev;
+}
+static int open_self_image(void)
+{
+    int fd = memfd_create("guest-image", 0);
+    if (fd < 0) return -1;
+    size_t n = rt_image_end - rt_image, o = 0;
+    while (o < n) { ssize_t w = write(fd, rt_image + o, n - o); if (w <= 0) break; o += w; }
+    lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+/* ------------------------------------------------------------------ per-fd state */
+/* Solaris pipes are bidirectional STREAMS that can carry descriptors (I_SENDFD); they
+ * are implemented as AF_UNIX socket pairs and reported as FIFOs. */
+#define MAXFD 1024
+static uint8_t fd_is_pipe[MAXFD];
+static uint32_t fd_sockflags[MAXFD];   /* Solaris private SOL_SOCKET 0x2000 state */
+static void fd_copy(int from, int to) { if (from >= 0 && from < MAXFD && to >= 0 && to < MAXFD) { fd_is_pipe[to] = fd_is_pipe[from]; fd_sockflags[to] = fd_sockflags[from]; } }
+static void fd_clear(int fd) { if (fd >= 0 && fd < MAXFD) { fd_is_pipe[fd] = 0; fd_sockflags[fd] = 0; } }
+
 /* ------------------------------------------------------------------ helpers */
 static int sol2linux_oflags(uint32_t f)
 {
@@ -97,6 +132,7 @@ static int sol2linux_oflags(uint32_t f)
     if (f & 0x400) l |= O_EXCL;
     if (f & 0x800) l |= O_NOCTTY;
     if (f & 0x2000) l |= O_LARGEFILE;
+    if (f & 0x1000) l |= O_ASYNC;
     return l;
 }
 static uint32_t linux2sol_oflags(int l)
@@ -106,6 +142,7 @@ static uint32_t linux2sol_oflags(int l)
     if (l & O_SYNC) f |= 0x10;
     if (l & O_NONBLOCK) f |= 0x80;
     if (l & O_LARGEFILE) f |= 0x2000;
+    if (l & O_ASYNC) f |= 0x1000;
     return f;
 }
 
@@ -251,11 +288,14 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 5: case 225: {
         const char *p = PATH(0);
         int fl = sol2linux_oflags(A(1));
-        long r = open(p, fl, A(2));
+        long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image() : open(p, fl, A(2));
         if (rt_trace & TR_FILES) rt_log("open(\"%s\", %#x) = %ld", p, A(1), r < 0 ? -(long)errno : r);
         CHK(r);
     }
-    case 6: CHK(close(SA(0)));
+    case 6:
+        if (SA(0) >= RT_RESERVED_FD) RET(0);
+        fd_clear(SA(0));
+        CHK(close(SA(0)));
     case 7: {   /* wait */
         int st;
         pid_t p = wait(&st);
@@ -273,11 +313,14 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 17: {  /* brk */
         uint32_t nb = A(0);
         if (nb < rt_brk_start) RET(0);
-        uint32_t oldp = (rt_brk_cur + 0xfff) & ~0xfffu, newp = (nb + 0xfff) & ~0xfffu;
-        if (newp > oldp) {
-            if (rt_map_fixed(oldp, newp - oldp, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) {
+        uint32_t newp = (nb + 0x1fff) & ~0x1fffu;
+        if (newp > rt_brk_mapped) {
+            for (uint32_t q = rt_brk_mapped; q < newp; q += 4096)
+                if (rt_is_mapped(q, 1)) { errno = ENOMEM; goto err; }
+            if (rt_map_fixed(rt_brk_mapped, newp - rt_brk_mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) {
                 errno = ENOMEM; goto err;
             }
+            rt_brk_mapped = newp;
         }
         rt_brk_cur = nb;
         RET(0);
@@ -285,15 +328,19 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 18: case 88: case 28: {
         struct stat st;
         int r = n == 28 ? fstat(SA(0), &st) : n == 18 ? stat(PATH(0), &st) : lstat(PATH(0), &st);
+        if (r == 0 && n != 28 && S_ISREG(st.st_mode) && is_self_exe(PATH(0))) st.st_size = rt_image_end - rt_image;
         if (rt_trace & TR_FILES && n != 28) rt_log("%sstat(\"%s\") = %d", n == 88 ? "l" : "", gstr(A(0)), r < 0 ? -errno : r);
         if (r < 0) goto err;
+        if (n == 28 && SA(0) >= 0 && SA(0) < MAXFD && fd_is_pipe[SA(0)]) st.st_mode = (st.st_mode & ~S_IFMT) | S_IFIFO;
         put_stat(A(1), &st);
         RET(0);
     }
     case 215: case 216: case 217: {
         struct stat st;
         int r = n == 217 ? fstat(SA(0), &st) : n == 215 ? stat(PATH(0), &st) : lstat(PATH(0), &st);
+        if (r == 0 && n != 217 && S_ISREG(st.st_mode) && is_self_exe(PATH(0))) st.st_size = rt_image_end - rt_image;
         if (r < 0) goto err;
+        if (n == 217 && SA(0) >= 0 && SA(0) < MAXFD && fd_is_pipe[SA(0)]) st.st_mode = (st.st_mode & ~S_IFMT) | S_IFIFO;
         put_stat64(A(1), &st);
         RET(0);
     }
@@ -335,10 +382,13 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         case 5: CHK(setpgid(SA(1), SA(2)));
         }
         errno = EINVAL; goto err;
-    case 41: CHK(dup(SA(0)));
+    case 41: { int r = dup(SA(0)); if (r < 0) goto err; fd_copy(SA(0), r); RET(r); }
     case 42: {
         int fds[2];
-        if (pipe(fds) < 0) goto err;
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0) goto err;
+        fd_clear(fds[0]); fd_clear(fds[1]);
+        if (fds[0] < MAXFD) fd_is_pipe[fds[0]] = 1;
+        if (fds[1] < MAXFD) fd_is_pipe[fds[1]] = 1;
         r0 = fds[0]; r1 = fds[1]; goto ok2;
     }
     case 43: {
@@ -520,6 +570,45 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             if (ioctl(fd, FIONREAD, &v) < 0) goto err;
             ST32(arg, v); RET(v > 0 ? 1 : 0);
         }
+        case 0x5311: {  /* I_SENDFD: pass descriptor `arg` to the other end of a pipe */
+            char b = 0;
+            struct iovec iv = {&b, 1};
+            char cbuf[CMSG_SPACE(sizeof(int))];
+            struct msghdr m = {.msg_iov = &iv, .msg_iovlen = 1, .msg_control = cbuf, .msg_controllen = sizeof cbuf};
+            struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+            c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
+            int sfd = (int)arg;
+            memcpy(CMSG_DATA(c), &sfd, sizeof(int));
+            if (rt_trace & TR_FILES) rt_log("I_SENDFD fd %d over %d", sfd, fd);
+            CHK(sendmsg(fd, &m, MSG_NOSIGNAL) < 0 ? -1 : 0);
+        }
+        case 0x530e: {  /* I_RECVFD -> struct strrecvfd {fd, uid, gid, fill[8]} */
+            char b;
+            struct iovec iv = {&b, 1};
+            char cbuf[CMSG_SPACE(sizeof(int))];
+            struct msghdr m = {.msg_iov = &iv, .msg_iovlen = 1, .msg_control = cbuf, .msg_controllen = sizeof cbuf};
+            long r = recvmsg(fd, &m, 0);
+            if (r < 0) goto err;
+            struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+            if (!c || c->cmsg_type != SCM_RIGHTS) { errno = EBADMSG; goto err; }
+            int rfd;
+            memcpy(&rfd, CMSG_DATA(c), sizeof(int));
+            ST32(arg, rfd); ST32(arg + 4, getuid()); ST32(arg + 8, getgid());
+            if (rt_trace & TR_FILES) rt_log("I_RECVFD got fd %d over %d", rfd, fd);
+            RET(0);
+        }
+        case 0x5307: {  /* I_STR: struct strioctl {cmd, timeout, len, dp} */
+            uint32_t icmd = LD32(arg), dp = LD32(arg + 12);
+            if (rt_trace & TR_FILES) rt_log("I_STR(%d) cmd %#x len %d", fd, icmd, LD32(arg + 8));
+            if (icmd == 0x540d || icmd == 0x5401 || icmd == 0x5468) {
+                C->w[1] = icmd; C->w[2] = dp;
+                uint32_t rr = sol_syscall(C, pc);   /* reissue as a plain ioctl */
+                if (icc_flags(C) & 1) return rr;
+                ST32(arg + 8, icmd == 0x5468 ? 8 : 36);
+                return rr;
+            }
+            errno = EINVAL; goto err;
+        }
         case 0x5308: case 0x530b: case 0x5302: case 0x5303:   /* I_FLUSH, I_FIND, I_PUSH, I_POP */
             if (req == 0x530b) RET(1);
             RET(0);
@@ -546,12 +635,16 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 62: {  /* fcntl */
         int fd = SA(0), cmd = SA(1);
         switch (cmd) {
-        case 0: CHK(fcntl(fd, F_DUPFD, SA(2)));
+        case 0: { int r = fcntl(fd, F_DUPFD, SA(2)); if (r < 0) goto err; fd_copy(fd, r); RET(r); }
         case 1: CHK(fcntl(fd, F_GETFD));
         case 2: CHK(fcntl(fd, F_SETFD, SA(2)));
         case 3: { int r = fcntl(fd, F_GETFL); if (r < 0) goto err; RET(linux2sol_oflags(r)); }
-        case 4: CHK(fcntl(fd, F_SETFL, sol2linux_oflags(A(2))));
-        case 9: CHK(dup2(fd, SA(2)));   /* F_DUP2FD */
+        case 4: {
+            int lf = sol2linux_oflags(A(2));
+            if (lf & O_ASYNC) fcntl(fd, F_SETOWN, getpid());
+            CHK(fcntl(fd, F_SETFL, lf));
+        }
+        case 9: { int r = dup2(fd, SA(2)); if (r < 0) goto err; fd_copy(fd, r); RET(r); }   /* F_DUP2FD */
         case 23: CHK(fcntl(fd, F_GETOWN));
         case 24: CHK(fcntl(fd, F_SETOWN, SA(2)));
         case 6: case 7: case 14: {
@@ -740,6 +833,8 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         static const int res[] = {RLIMIT_CPU, RLIMIT_FSIZE, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_CORE, RLIMIT_NOFILE, RLIMIT_AS};
         if (A(0) > 6) { errno = EINVAL; goto err; }
         struct rlimit rl;
+        if (n == 129 && A(0) == 5) { ST32(A(1), SOL_NOFILE_CUR); ST32(A(1) + 4, SOL_NOFILE_MAX); RET(0); }
+        if (n == 128 && A(0) == 5) RET(0);
         if (n == 129) {
             if (getrlimit(res[A(0)], &rl) < 0) goto err;
             ST32(A(1), rl.rlim_cur > 0x7fffffff ? 0x7fffffffu : (uint32_t)rl.rlim_cur);
@@ -852,8 +947,22 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         RET(0);
     }
     case 190: CHK(kill(SA(0), sol2linux_sig(SA(1))));
-    case 245: case 246: {   /* so_getsockopt / so_setsockopt are handled by libxnet thunks */
-        errno = ENOSYS; goto err;
+    case 245: case 246: {   /* so_getsockopt(fd, lvl, opt, val, lenp) / so_setsockopt(fd, lvl, opt, val, len) */
+        int fd = SA(0), lvl = SA(1), opt = SA(2);
+        struct stat st;
+        if (fstat(fd, &st) < 0) goto err;
+        if (!S_ISSOCK(st.st_mode) || (fd < MAXFD && fd_is_pipe[fd])) { errno = ENOTSOCK; goto err; }
+        if (lvl == 0xffff && opt == 0x2000) {   /* private socket-state flags (0x100 = async) */
+            if (fd >= MAXFD) { errno = EBADF; goto err; }
+            if (n == 245) { ST32(A(3), fd_sockflags[fd]); ST32(A(4), 4); RET(0); }
+            uint32_t v = LD32(A(3));
+            fd_sockflags[fd] = v;
+            int fl = fcntl(fd, F_GETFL);
+            if (v & 0x100) { fcntl(fd, F_SETOWN, getpid()); fcntl(fd, F_SETFL, fl | O_ASYNC); }
+            else fcntl(fd, F_SETFL, fl & ~O_ASYNC);
+            RET(0);
+        }
+        errno = ENOPROTOOPT; goto err;
     }
     }
     rt_log("unimplemented Solaris syscall %u (%s) args %#x %#x %#x %#x at pc %08x", n, scname(n), A(0), A(1), A(2), A(3), pc);

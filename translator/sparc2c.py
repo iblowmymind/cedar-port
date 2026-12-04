@@ -28,6 +28,16 @@ def hx(v):
     return f'0x{v & 0xffffffff:x}u'
 
 
+def write_if_changed(path, text):
+    try:
+        if open(path).read() == text:
+            return
+    except FileNotFoundError:
+        pass
+    with open(path, 'w') as f:
+        f.write(text)
+
+
 class Image:
     """Code/data view of an executable ELF for analysis."""
 
@@ -141,7 +151,11 @@ class Translator:
         e = self.img.elf
         n = 0
         for s in e.sections:
-            if not s.addr or not (s.flags & SHF_ALLOC) or (s.flags & SHF_EXEC) or s.type == SHT_NOBITS:
+            # .text is included: Sun cc / Mesa-generated switch tables live inline after the jmp
+            # (their words decode as unimp/bn because code addresses have a zero top byte)
+            if not s.addr or not (s.flags & SHF_ALLOC) or s.type == SHT_NOBITS:
+                continue
+            if s.name == '.plt':
                 continue
             d = s.data
             cnt = len(d) // 4
@@ -313,6 +327,8 @@ class Translator:
         a = self.R(x.rs1)
         b = self.op2(x)
         rd = x.rd
+        if x.kind == 'nop':
+            return
         if x.kind == 'sethi':
             if n != 'nop':
                 o.append(self.set_r(rd, hx(x.imm)))
@@ -654,9 +670,7 @@ class Translator:
             if not buf:
                 return
             p = os.path.join(outdir, f'f{fno:04d}.c')
-            with open(p, 'w') as f:
-                f.write('#include "cpu.h"\n#include "decls.h"\n\n')
-                f.write('\n'.join(buf))
+            write_if_changed(p, '#include "cpu.h"\n#include "decls.h"\n\n' + '\n'.join(buf))
             files.append(p)
             buf, cnt = [], 0
             fno += 1
@@ -670,11 +684,11 @@ class Translator:
             if cnt >= max_per_file:
                 flush()
         flush()
-        with open(os.path.join(outdir, 'decls.h'), 'w') as f:
-            for d in decls:
-                f.write(f'uint32_t {d}(CPU *C, uint32_t ep);\n')
+        write_if_changed(os.path.join(outdir, 'decls.h'), ''.join(f'uint32_t {d}(CPU *C, uint32_t ep);\n' for d in decls))
         # entry table (sorted by address) for runtime dispatch
-        with open(os.path.join(outdir, 'table.c'), 'w') as f:
+        import io
+        f = io.StringIO()
+        if True:
             f.write('#include "cpu.h"\n#include "decls.h"\n')
             ents = sorted((e, r) for r in regions for e in self.entries[r])
             f.write(f'const uint32_t rt_ntab = {len(ents)};\n')
@@ -712,6 +726,7 @@ class Translator:
             for v, n in syms:
                 f.write(f'  {{{hx(v)}, {json.dumps(n)}}},\n')
             f.write('};\n')
+        write_if_changed(os.path.join(outdir, 'table.c'), f.getvalue())
         self.log(f'  emitted {total} instructions in {len(regions)} regions across {len(files)} C files')
         if self.warnings:
             self.log(f'  warnings: {dict(self.warnings)}')

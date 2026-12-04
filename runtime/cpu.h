@@ -67,13 +67,17 @@ static inline uint32_t SWAP32(uint32_t a, uint32_t v) {
 /* ---------------------------------------------------------------- windows */
 uint32_t *rt_save_slow(CPU *C, uint32_t *w);
 uint32_t *rt_fill(CPU *C, uint32_t *w);
+/* C->w is kept exact at every save/restore so that a synchronous fault taken anywhere in
+ * translated code (e.g. a GC write-protection fault) sees the true current window. */
 static inline uint32_t *rt_save(CPU *C, uint32_t *w) {
     if (__builtin_expect(w - 16 < C->rbase, 0)) w = rt_save_slow(C, w);
+    C->w = w - 16;
     return w - 16;
 }
 static inline uint32_t *rt_restore(CPU *C, uint32_t *w) {
     w += 16;
     if (__builtin_expect(w > C->wtop, 0)) w = rt_fill(C, w);
+    C->w = w;
     return w;
 }
 void rt_flush_windows(CPU *C);

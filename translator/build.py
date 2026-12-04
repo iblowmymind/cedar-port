@@ -49,8 +49,11 @@ def main():
 
     def comp(src):
         o = os.path.join(obj, os.path.basename(src).replace('/', '_') + '.o')
-        if os.path.exists(o) and os.path.getmtime(o) > os.path.getmtime(src) and \
-                all(os.path.getmtime(o) > os.path.getmtime(os.path.join(RT, h)) for h in ('cpu.h', 'rt.h')):
+        hdrs = ('cpu.h',) if not src.startswith(RT) else ('cpu.h', 'rt.h')
+        deps = [src] + [os.path.join(RT, h) for h in hdrs]
+        if not src.startswith(RT) and os.path.exists(os.path.join(gen, 'decls.h')):
+            deps.append(os.path.join(gen, 'decls.h'))
+        if os.path.exists(o) and all(os.path.getmtime(o) > os.path.getmtime(d) for d in deps):
             return o
         opt = cflags if not src.startswith(RT) else [x if x != a.opt else '-O2' for x in cflags] + ['-Wall', '-Wno-unused']
         run([a.cc] + opt + ['-c', src, '-o', o])

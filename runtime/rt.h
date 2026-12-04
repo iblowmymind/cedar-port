@@ -5,10 +5,10 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-enum { TR_CALLS = 1, TR_SYSCALLS = 2, TR_SIGNALS = 4, TR_MMAP = 8, TR_THUNKS = 16, TR_FILES = 32 };
+enum { TR_CALLS = 1, TR_SYSCALLS = 2, TR_SIGNALS = 4, TR_MMAP = 8, TR_THUNKS = 16, TR_FILES = 32, TR_WINDOWS = 64 };
 extern unsigned rt_trace;
 extern CPU rt_cpu;
-extern uint32_t rt_brk_start, rt_brk_cur, rt_entry_pc;
+extern uint32_t rt_brk_start, rt_brk_cur, rt_brk_mapped, rt_entry_pc;
 extern const char *rt_guest_execname;
 extern const char *rt_progname;
 
@@ -55,6 +55,12 @@ int rt_push_jb(sigjmp_buf *jb);
 void rt_set_jb_level(int l);
 uint32_t rt_jb_target(void);
 uint32_t rt_sigreturn_sentinel(CPU *C);
+
+/* descriptors >= RT_RESERVED_FD belong to the runtime (logs); guests see a Solaris
+ * RLIMIT_NOFILE well below it */
+#define RT_RESERVED_FD 1000
+#define SOL_NOFILE_CUR 256
+#define SOL_NOFILE_MAX 1024
 
 /* file system path mapping */
 const char *rt_path(uint32_t guest_ptr, char *buf, size_t n);

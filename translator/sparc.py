@@ -68,6 +68,11 @@ class Insn:
                 self.target = (pc + (sext(w & 0x3fffff, 22) << 2)) & 0xffffffff
                 self.name = ('b' if op2 == 2 else 'fb') + (BICC if op2 == 2 else FBCC)[self.cond]
                 self.cti = True
+                if self.cond == 0 and not self.annul:
+                    # bn / fbn without annul: the delay slot executes and flow continues at
+                    # pc+8, i.e. exactly a no-op (also how data words in .text decode)
+                    self.kind = 'nop'
+                    self.cti = False
             elif op2 == 0:
                 self.kind = 'unimp'
                 self.name = 'unimp'
