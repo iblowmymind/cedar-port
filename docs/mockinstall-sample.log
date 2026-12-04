@@ -1,0 +1,752 @@
+05:00:52 ######## GVX 2.1 (media 2.1j) full installation ########
+05:00:52 == XIST session: family=GVX installdir=/home/user/dl/cd21/installdir.Solaris
+05:00:52    config.dat  toplevel:/opt/XSoft/GVX
+05:00:52    config.dat  appls:/opt/XSoft/GVX/newAppls
+05:00:52    config.dat  desktops:/opt/XSoft/GVX/desktops
+05:00:52    config.dat  bin:/opt/XSoft/GVX/system/bin
+05:00:52    config.dat  xnsloc:/opt/XSoft/Comm
+05:00:52    config.dat  language:language1
+05:00:52    config.dat  timezone:PacificStd
+05:00:52    config.dat  fontsize:12Cell
+05:00:52    config.dat  xns:noCell
+05:00:52    config.dat  domain: 
+05:00:52    config.dat  organ: 
+05:00:52    config.dat  lsdatdir:/root/.claude/uploads/b5df8399-2eb1-5cfa-bec4-8b16215e9e6d/25dae326-license.dat
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_4213_Laser_Jet_IIID
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_HP_Laser_Jet_IIISi
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_HP_Laser_Jet_IIISi_Long-edge_Feed
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_Newsprinter_20
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_SparcPrinter
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_XES_Printer
+05:00:52   dependency expansion: 335 tags -> 310 install.list lines, 69757 KB
+05:00:52   gvconfig.common
+05:00:52   addids.solaris: groupadd -g 26784 xwssysg
+05:00:52   addids.solaris: useradd -u 26784 -c GVX_User -s /bin/csh -G xwssysg xwssysu
+05:00:52   timezone.common: localTimeZone=PacificStd
+05:00:52   dependency expansion: 382 tags -> 351 install.list lines, 86959 KB
+05:00:52   createdir.common -install GVX (xsofttop=/opt/XSoft)
+05:00:52   ln -s /opt/XSoft /XSoft
+05:00:52   install -d /XSoft/bin
+05:00:52   install -d /XSoft/lib
+05:00:52   install -d /XSoft/man
+05:00:52   install -d /XSoft/License
+05:00:52   ln -s /opt/XSoft/License /xws/license
+05:00:52   install -d /XSoft/GVX/system
+05:00:52   install -d /opt/XSoft/GVX/system/bin
+05:00:52   install -d /XSoft/GVX/system/bwsdata
+05:00:52   install -d /XSoft/GVX/system/messages
+05:00:52   install -d /XSoft/GVX/system/printing
+05:00:52   install -d /opt/XSoft/GVX/newAppls
+05:00:52   install -d /opt/XSoft/GVX/desktops
+05:00:52   install -d /XSoft/GVX/desktops/A
+05:00:52   install -d /XSoft/GVX/bin
+05:00:52   install -d /XSoft/GVX/man
+05:00:52   install -d /XSoft/GVX/msfilters
+05:00:52   ln -s /opt/XSoft/GVX/msfilters /wfw
+05:00:52   install -d /XSoft/GVX/dbcs
+05:00:52   ran translated SPARC binary XIST/test.o (from /home/user/dl/cd21/installdir.Solaris/XIST/test.o): rc=1
+05:00:52   tstamp /XSoft/GVX/system/timestamp.tmp = 1748829809
+05:00:52   install -d /opt/XSoft/Comm
+05:00:52   install -d /XSoft/Comm/bin
+05:00:52   install -d /XSoft/Comm/misc
+05:00:52   ln -s /opt/XSoft/GVX/bin/gvx /XSoft/bin/gvx
+05:00:52   ln -s /opt/XSoft/Comm/bin/xnstime /XSoft/bin/xnstime
+05:00:52   [gvxworkspace] tag-Document_Viewer: Document:_Viewer -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 60 KB)
+05:00:52   [gvxworkspace] tag-Cusp: Cusp -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Field_Content: Field:_Content -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Font_Manager: Font:_Manager -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 984 KB)
+05:00:52   [gvxworkspace] tag-Hyphenation_Common_Software: Hyphenation:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Interscript_Converter: Interscript:_Converter -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Keyboards: Keyboards -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 456 KB)
+05:00:52   [gvxworkspace] tag-Workstation_Keyboards: Workstation:_Keyboards -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Multilingual_SimpleText: Multilingual:_SimpleText -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 54 KB)
+05:00:52   [gvxworkspace] tag-Simple_Text_Printing_Common_Software: Simple:_Text:_Printing:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-PDLEmission: PDLEmission -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Imaging_Common_Software: Imaging:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Xerox_Colors: Xerox:_Colors -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_12_Point: VP:_Xerox:_Modern:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxworkspace] tag-Window_to_UNIX_File_System: Window:_to:_UNIX:_File:_System -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 280 KB)
+05:00:52   [gvxworkspace] tag-CUSP_Buttons: CUSP:_Buttons -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 94 KB)
+05:00:52   [gvxdsa] tag-Cover_Sheet_Mail_Agent: Cover:_Sheet:_Mail:_Agent -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 56 KB)
+05:00:52   [gvxworkspace] tag-Container_List_Tool: Container:_List:_Tool -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 90 KB)
+05:00:52   [gvxworkspace] tag-GVX_Write: GV:_Write -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 60 KB)
+05:00:52   [gvxworkspace] tag-Extract_Rules: Extract:_Rules -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxworkspace] tag-Document_Common_Software: Document:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Interpress: Interpress -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 59 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_860_Documents: File:_Conversion:_of:_860:_Documents -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxworkspace] tag-Conversion_Common_Software: Conversion:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_CGM_Documents: File:_Conversion:_of:_CGM:_Documents -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 632 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_ODA_Documents: File:_Conversion:_of:_ODA:_Documents -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 912 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_Raster_Graphics: File:_Conversion:_of:_Raster:_Graphics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 464 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_XIF_Documents: File:_Conversion:_of:_XIF:_Documents -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 15 KB)
+05:00:52   [gvxworkspace] tag-XIF_Basics: XIF:_Basics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 2016 KB)
+05:00:52   [gvxworkspace] tag-Floppy_Tool: Floppy:_Tool -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 480 KB)
+05:00:52   [gvxworkspace] tag-Footnotes: Footnotes -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 11 KB)
+05:00:52   [gvxworkspace] tag-Illustrator_Basics: Illustrator:_Basics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1544 KB)
+05:00:52   [gvxworkspace] tag-Illustrator_from_HPGL_Converter: Illustrator:_from:_HPGL:_Converter -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 176 KB)
+05:00:52   [gvxworkspace] tag-Keyboard_Accelerators: Keyboard:_Accelerators -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 200 KB)
+05:00:52   [gvxworkspace] tag-Link_To_Mastersoft_Word_For_Word=K: Link:_To:_Mastersoft:_Word:_For:_Word=K -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 192 KB)
+05:00:52   [msfilters] tag-WFWAutoRec: WFWAutoRec -> /XSoft/GVX/msfilters (775 xwssysu:xwssysg, 78 KB)
+05:00:52     script ../XIST/install_scripts/install_msfilters.csh
+05:00:52   [gvxworkspace] tag-Local_Printing: Local:_Printing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 552 KB)
+05:00:52   [gvxworkspace] tag-Printing_Common_Software: Printing:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 376 KB)
+05:00:52   [gvxworkspace] tag-Printer_File_Manager: Printer:_File:_Manager -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 93 KB)
+05:00:52   [gvxworkspace] tag-Printer_Font_Options: Printer:_Font:_Options -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 15 KB)
+05:00:52   [gvxworkspace] tag-Printing_Core_Software: Printing:_Core:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 376 KB)
+05:00:52   [gvxworkspace] tag-Imaging_Basics: Imaging:_Basics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1168 KB)
+05:00:52   [gvxworkspace] tag-Object_Linker: Object:_Linker -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 57 KB)
+05:00:52   [gvxworkspace] tag-Open_Doc_Print: Open:_Doc:_Print -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 33 KB)
+05:00:52   [gvxillustrator] tag-Pro_Illustrator_Conversion_of_GVX_Draw: Pro:_Illustrator:_Conversion:_of:_GV:_Draw -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 95 KB)
+05:00:52   [gvxillustrator] tag-Pro_Illustrator_from_IGES_Converter: Pro:_Illustrator:_from:_IGES:_Converter -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxoffice] tag-Sun_Raster_Converter: Sun:_Raster:_Converter -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 33 KB)
+05:00:52   [gvxoffice] tag-GVX_Paint: GV:_Paint -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 712 KB)
+05:00:52   [gvxoffice] tag-Raster_Core: Raster:_Core -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 392 KB)
+05:00:52   [gvxworkspace] tag-Sort_Menu: Sort:_Menu -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 13 KB)
+05:00:52   [gvxworkspace] tag-Thesaurus: Thesaurus -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 208 KB)
+05:00:52   [gvxworkspace] tag-UNIX_Printing: UNIX:_Printing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 136 KB)
+05:00:52   [gvxworkspace] tag-UNIX_Printing_for_the_Xerox_4700: UNIX:_Printing:_for:_the:_Xerox:_4700 -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 152 KB)
+05:00:52   [gvxworkspace] tag-UNIX_Printing_for_the_Xerox_4213: UNIX:_Printing:_for:_the:_Xerox:_4213 -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 160 KB)
+05:00:52   [gvxworkspace] tag-Vertical_Writing: Vertical:_Writing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 200 KB)
+05:00:52   [gvxworkspace] tag-Xerox_Highlight_Printer_Colors: Xerox:_Highlight:_Printer:_Colors -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 30 KB)
+05:00:52   [gvxworkspace] tag-GVX_Draw: GV:_Draw -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 12 KB)
+05:00:52   [gvxoffice] tag-GVX_Chart: GV:_Chart -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 11 KB)
+05:00:52   [gvxworkspace] tag-GVX_Equations: GV:_Equations -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1464 KB)
+05:00:52   [gvxworkspace] tag-Index_Generator: Index:_Generator -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 352 KB)
+05:00:52   [gvxworkspace] tag-Spelling_Checker: Spelling:_Checker -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 144 KB)
+05:00:52   [gvxworkspace] tag-Table_of_Contents_Generator: Table:_of:_Contents:_Generator -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 41 KB)
+05:00:52   [gvxworkspace] tag-US_English_Hyphenation: U.S.:_English:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxworkspace] tag-US_English_Lexicons: U.S.:_English:_Lexicons -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 336 KB)
+05:00:52   [gvxoffice] tag-File_Conversion_of_Lotus_1e2e3_Spreadsheets: File:_Conversion:_of:_Lotus:_1:e2:e3:_Spreadsheets -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 288 KB)
+05:00:52   [gvxoffice] tag-GVX_Calc: GV:_Calc -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 864 KB)
+05:00:52   [gvxoffice] tag-GVX_Data_Capture: GV:_Data:_Capture -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 160 KB)
+05:00:52   [gvxoffice] tag-GVX_List: GV:_List -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1408 KB)
+05:00:52   [gvxoffice] tag-GVX_ViewCards: GV:_ViewCards -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 4072 KB)
+05:00:52   [gvxoffice] tag-ViewCards_Conversion_of_GVX_Write: ViewCards:_Conversion:_of:_GV:_Write -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 160 KB)
+05:00:52   [gvxoffice] tag-ViewCards_Fontgrader: ViewCards:_Fontgrader -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 30 KB)
+05:00:52   [gvxoffice] tag-ViewCards_Graphics_Option: ViewCards:_Graphics:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1088 KB)
+05:00:52   [gvxoffice] tag-ViewCards_TableCard_Option: ViewCards:_TableCard:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 424 KB)
+05:00:52   [gvxoffice] tag-ViewCards_Upgrader: ViewCards:_Upgrader -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 304 KB)
+05:00:52   [gvxillustrator] tag-GVX_Pro_Illustrator: GV:_Pro:_Illustrator -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 896 KB)
+05:00:52   [gvxillustrator] tag-GVX_Chemical_Illustrator: GV:_Chemical:_Illustrator -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1232 KB)
+05:00:52   [gvxdatabaseaccess] tag-GVX_Database_Access: GV:_Database:_Access -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 600 KB)
+05:00:52   [gvxdatabaseaccess] tag-Database_Common_Software: Database:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 78 KB)
+05:00:52   [gvxdatabaseaccess] tag-isoxerox.tbl: isoxerox.tbl -> /XSoft/GVX/dbcs (777 xwssysu:xwssysg, 3 KB)
+05:00:52   [gvxdatabaseaccess] tag-xeroxiso.tbl: xeroxiso.tbl -> /XSoft/GVX/dbcs (777 xwssysu:xwssysg, 4 KB)
+05:00:52   [gvxdatabaseaccess] tag-dbcs_ora: dbcs_ora -> /XSoft/GVX/dbcs (777 xwssysu:xwssysg, 2272 KB)
+05:00:52   [gvxdatabaseaccess] tag-dbcs_ing: dbcs_ing -> /XSoft/GVX/dbcs (777 xwssysu:xwssysg, 624 KB)
+05:00:52   [gvxdsa] tag-Asynchronous_Terminal_Basic_Software: Asynchronous:_Terminal:_Basic:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 424 KB)
+05:00:52   [gvxdsa] tag-Terminal_Emulation_Common_Software: Terminal:_Emulation:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 152 KB)
+05:00:52   [gvxdsa] tag-GVX_Network_Access: GV:_Network:_Access -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 87 KB)
+05:00:52   [gvxdsa] tag-GVX_Shared_Books: GV:_Shared:_Books -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 616 KB)
+05:00:52   [gvxdsa] tag-Job_Assistant: Job:_Assistant -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 584 KB)
+05:00:52   [gvxdsa] tag-Mail: Mail -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1192 KB)
+05:00:52   [gvxdsa] tag-Object_Conversion_Utility: Object:_Conversion:_Utility -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxdsa] tag-Reference_Icons: Reference:_Icons -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 192 KB)
+05:00:52   [gvxdsa] tag-Remote_Printing: Remote:_Printing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 208 KB)
+05:00:52   [gvxdsa] tag-Remote_System_Administration: Remote:_System:_Administration -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 136 KB)
+05:00:52   [gvxdsa] tag-SE_Executive: SE:_Executive -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 392 KB)
+05:00:52   [mideastlang] tag-GVX_Arabic_Text_Package: GV:_Arabic:_Text:_Package -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 232 KB)
+05:00:52   [mideastlang] tag-GVX_Hebrew_Text_Package: GV:_Hebrew:_Text:_Package -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 59 KB)
+05:00:52   [mideastlang] tag-VP_Arabic_Classic_Fonts: VP:_Arabic:_Classic:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 136 KB)
+05:00:52   [mideastlang] tag-VP_Arabic_Modern_Fonts: VP:_Arabic:_Modern:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 160 KB)
+05:00:52   [mideastlang] tag-VP_Hebrew_Classic_Fonts: VP:_Hebrew:_Classic:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [mideastlang] tag-VP_Hebrew_Modern_Fonts: VP:_Hebrew:_Modern:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 41 KB)
+05:00:52   [pacrimlang] tag-Extended_Language_Option: Extended:_Language:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1096 KB)
+05:00:52   [pacrimlang] tag-GVX_Chinese_Text_Capability: GV:_Chinese:_Text:_Capability -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 3320 KB)
+05:00:52   [pacrimlang] tag-GVX_Japanese_Text_Capability: GV:_Japanese:_Text:_Capability -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 2288 KB)
+05:00:52   [pacrimlang] tag-VP_Chinese_Classic_Fonts: VP:_Chinese:_Classic:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 808 KB)
+05:00:52   [pacrimlang] tag-VP_Chinese_Modern_Fonts: VP:_Chinese:_Modern:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 808 KB)
+05:00:52   [pacrimlang] tag-VP_Japanese_Classic_Fonts: VP:_Japanese:_Classic:_Fonts -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1736 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Century_Schoolbook_Fonts_Widths: VP:_CG:eCS:_Century:_Schoolbook:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Courier_Fonts_08_Point: VP:_CG:eCS:_Courier:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 65 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Courier_Fonts_10_Point: VP:_CG:eCS:_Courier:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 69 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Courier_Fonts_12_Point: VP:_CG:eCS:_Courier:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 72 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Courier_Fonts_Widths: VP:_CG:eCS:_Courier:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 77 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Letter_Gothic_Fonts_Widths: VP:_CG:eCS:_Letter:_Gothic:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 77 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Omega_Fonts_Widths: VP:_CG:eCS:_Omega:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Palacio_Fonts_Widths: VP:_CG:eCS:_Palacio:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_09_Point: VP:_CG:eCS:_Symbol:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 21 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_10_Point: VP:_CG:eCS:_Symbol:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_11_Point: VP:_CG:eCS:_Symbol:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_12_Point: VP:_CG:eCS:_Symbol:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_14_Point: VP:_CG:eCS:_Symbol:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 23 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_18_Point: VP:_CG:eCS:_Symbol:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 25 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_24_Point: VP:_CG:eCS:_Symbol:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 29 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_30_Point: VP:_CG:eCS:_Symbol:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 33 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_36_Point: VP:_CG:eCS:_Symbol:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 39 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Symbol_Fonts_Widths: VP:_CG:eCS:_Symbol:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 59 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_06_Point: VP:_CG:eCS:_Times:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 64 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_07_Point: VP:_CG:eCS:_Times:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 65 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_08_Point: VP:_CG:eCS:_Times:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 66 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_09_Point: VP:_CG:eCS:_Times:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 68 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_10_Point: VP:_CG:eCS:_Times:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 69 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_11_Point: VP:_CG:eCS:_Times:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 71 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_12_Point: VP:_CG:eCS:_Times:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 73 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_14_Point: VP:_CG:eCS:_Times:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 77 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_18_Point: VP:_CG:eCS:_Times:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 86 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_24_Point: VP:_CG:eCS:_Times:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_30_Point: VP:_CG:eCS:_Times:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 144 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_36_Point: VP:_CG:eCS:_Times:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 176 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Times_Fonts_Widths: VP:_CG:eCS:_Times:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_06_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 64 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_07_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 64 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_08_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 65 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_09_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 67 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_10_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 69 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_11_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 70 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_12_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 72 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_14_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 76 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_18_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 88 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_24_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_30_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 144 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_36_Point: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 176 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Condensed_Fonts_Widths: VP:_CG:eCS:_Triumvirate:_Condensed:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_06_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 64 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_07_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 65 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_08_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 66 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_09_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 68 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_10_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 70 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_11_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 71 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_12_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 74 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_14_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 78 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_18_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 91 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_24_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_30_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 152 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_36_Point: VP:_CG:eCS:_Triumvirate:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 192 KB)
+05:00:52   [gvxscreenfonts] tag-VP_CGeCS_Triumvirate_Fonts_Widths: VP:_CG:eCS:_Triumvirate:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Helvetica_300_Fonts_Widths: VP:_Helvetica:_300:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxscreenfonts] tag-VP_LTeHelvetica_Fonts_Widths: VP:_LT:eHelvetica:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_LTeUnivers_Fonts_Widths: VP:_LT:eUnivers:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 304 KB)
+05:00:52   [gvxscreenfonts] tag-VP_MTeMonotype_Bodoni_Fonts_Widths: VP:_MT:eMonotype:_Bodoni:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_06_Point: VP:_Optima:_300:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 59 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_07_Point: VP:_Optima:_300:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 59 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_08_Point: VP:_Optima:_300:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 60 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_09_Point: VP:_Optima:_300:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 62 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_10_Point: VP:_Optima:_300:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 63 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_11_Point: VP:_Optima:_300:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 65 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_12_Point: VP:_Optima:_300:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 68 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_14_Point: VP:_Optima:_300:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 71 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_18_Point: VP:_Optima:_300:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 83 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_24_Point: VP:_Optima:_300:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Optima_300_Fonts_Widths: VP:_Optima:_300:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxscreenfonts] tag-VP_PC_Emulation_Fonts: VP:_PC:_Emulation:_Fonts -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 39 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Printwheel_Fonts: VP:_Printwheel:_Fonts -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 368 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Terminal_Fonts: VP:_Terminal:_Fonts -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 83 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Times_300_Fonts_Widths: VP:_Times:_300:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Avant_Garde_Gothic_Fonts_Widths: VP:_URW:eITC:_Avant:_Garde:_Gothic:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Bookman_Fonts_Widths: VP:_URW:eITC:_Bookman:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Garamond_Fonts_Widths: VP:_URW:eITC:_Garamond:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_New_Baskerville_Fonts_Widths: VP:_URW:eITC:_New:_Baskerville:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_06_Point: VP:_URW:eITC:_Souvenir:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 64 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_07_Point: VP:_URW:eITC:_Souvenir:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 65 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_08_Point: VP:_URW:eITC:_Souvenir:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 67 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_09_Point: VP:_URW:eITC:_Souvenir:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 69 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_10_Point: VP:_URW:eITC:_Souvenir:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 70 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_11_Point: VP:_URW:eITC:_Souvenir:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 72 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_12_Point: VP:_URW:eITC:_Souvenir:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 74 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_14_Point: VP:_URW:eITC:_Souvenir:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 79 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_18_Point: VP:_URW:eITC:_Souvenir:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 92 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_24_Point: VP:_URW:eITC:_Souvenir:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 128 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_30_Point: VP:_URW:eITC:_Souvenir:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 160 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_36_Point: VP:_URW:eITC:_Souvenir:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 200 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Souvenir_Fonts_Widths: VP:_URW:eITC:_Souvenir:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_06_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 21 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_07_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 21 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_08_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_09_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_10_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 22 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_11_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 23 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_12_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 23 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_14_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 24 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_18_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 26 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_24_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 32 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_30_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 38 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_36_Point: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 46 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Chancery_Fonts_Widths: VP:_URW:eITC:_Zapf:_Chancery:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 77 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_09_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 19 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_10_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 19 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_11_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 19 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_12_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 20 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_14_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 21 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_18_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 23 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_24_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 27 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_30_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 32 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_36_Point: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 39 KB)
+05:00:52   [gvxscreenfonts] tag-VP_URWeITC_Zapf_Dingbats_Fonts_Widths: VP:_URW:eITC:_Zapf:_Dingbats:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 50 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Univers_300_Fonts_Widths: VP:_Univers:_300:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_06_Point: VP:_Xerox:_Classic:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 87 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_07_Point: VP:_Xerox:_Classic:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 88 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_08_Point: VP:_Xerox:_Classic:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 93 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_09_Point: VP:_Xerox:_Classic:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 96 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_10_Point: VP:_Xerox:_Classic:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 112 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_11_Point: VP:_Xerox:_Classic:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 112 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_12_Point: VP:_Xerox:_Classic:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 120 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_14_Point: VP:_Xerox:_Classic:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 136 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_18_Point: VP:_Xerox:_Classic:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 168 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_24_Point: VP:_Xerox:_Classic:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_30_Point: VP:_Xerox:_Classic:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 320 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_36_Point: VP:_Xerox:_Classic:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 416 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Fonts_Metrics: VP:_Xerox:_Classic:_Fonts:_Metrics -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 30 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Classic_Thin_Fonts: VP:_Xerox:_Classic:_Thin:_Fonts -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 39 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Equation_Fonts: VP:_Xerox:_Equation:_Fonts -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 1056 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Equation_Fonts_Widths: VP:_Xerox:_Equation:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 320 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_06_Point: VP:_Xerox:_Modern:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 85 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_07_Point: VP:_Xerox:_Modern:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 87 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_08_Point: VP:_Xerox:_Modern:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 91 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_09_Point: VP:_Xerox:_Modern:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 93 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_10_Point: VP:_Xerox:_Modern:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 112 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_11_Point: VP:_Xerox:_Modern:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 112 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_14_Point: VP:_Xerox:_Modern:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 136 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_18_Point: VP:_Xerox:_Modern:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 168 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_24_Point: VP:_Xerox:_Modern:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 224 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_30_Point: VP:_Xerox:_Modern:_Fonts:_30:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 296 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_36_Point: VP:_Xerox:_Modern:_Fonts:_36:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 392 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Modern_Fonts_Metrics: VP:_Xerox:_Modern:_Fonts:_Metrics -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 30 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_06_Point: VP:_Xerox:_Quartz:_Fonts:_06:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 64 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_07_Point: VP:_Xerox:_Quartz:_Fonts:_07:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 66 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_08_Point: VP:_Xerox:_Quartz:_Fonts:_08:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 68 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_09_Point: VP:_Xerox:_Quartz:_Fonts:_09:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 69 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_10_Point: VP:_Xerox:_Quartz:_Fonts:_10:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 73 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_11_Point: VP:_Xerox:_Quartz:_Fonts:_11:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 79 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_12_Point: VP:_Xerox:_Quartz:_Fonts:_12:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 77 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_14_Point: VP:_Xerox:_Quartz:_Fonts:_14:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 87 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_18_Point: VP:_Xerox:_Quartz:_Fonts:_18:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 112 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_24_Point: VP:_Xerox:_Quartz:_Fonts:_24:_Point -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 136 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Xerox_Quartz_Fonts_Widths: VP:_Xerox:_Quartz:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 248 KB)
+05:00:52   [gvxworkspace] tag-HP_Laser_Jet_III_Option: HP:_Laser:_Jet:_III:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 768 KB)
+05:00:52   [intldocoptions] tag-Danish_Hyphenation: Danish:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 64 KB)
+05:00:52   [intldocoptions] tag-Danish_Lexicon: Danish:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 320 KB)
+05:00:52   [intldocoptions] tag-Dutch_Hyphenation: Dutch:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 66 KB)
+05:00:52   [intldocoptions] tag-Dutch_Lexicon: Dutch:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 400 KB)
+05:00:52   [intldocoptions] tag-Finnish_Hyphenation: Finnish:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 120 KB)
+05:00:52   [intldocoptions] tag-French_Hyphenation: French:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 47 KB)
+05:00:52   [intldocoptions] tag-French_Lexicon: French:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 224 KB)
+05:00:52   [intldocoptions] tag-German_Hyphenation: German:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 72 KB)
+05:00:52   [intldocoptions] tag-German_Lexicon: German:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 416 KB)
+05:00:52   [intldocoptions] tag-Italian_Hyphenation: Italian:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 45 KB)
+05:00:52   [intldocoptions] tag-Italian_Lexicon: Italian:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 296 KB)
+05:00:52   [intldocoptions] tag-Norwegian_Hyphenation: Norwegian:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 62 KB)
+05:00:52   [intldocoptions] tag-Portuguese_Hyphenation: Portuguese:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 48 KB)
+05:00:52   [intldocoptions] tag-Portuguese_Lexicon: Portuguese:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 168 KB)
+05:00:52   [intldocoptions] tag-Spanish_Hyphenation: Spanish:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 46 KB)
+05:00:52   [intldocoptions] tag-Spanish_Lexicon: Spanish:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 328 KB)
+05:00:52   [intldocoptions] tag-Swedish_Hyphenation: Swedish:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 69 KB)
+05:00:52   [intldocoptions] tag-Swedish_Lexicon: Swedish:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 424 KB)
+05:00:52   [intldocoptions] tag-UK_English_Hyphenation: UK:_English:_Hyphenation -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 54 KB)
+05:00:52   [intldocoptions] tag-UK_English_Lexicon: UK:_English:_Lexicon -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 200 KB)
+05:00:52   [intldocoptions] tag-VP_Albanian_Keyboard: VP:_Albanian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Azerbaijani_Keyboard: VP:_Azerbaijani:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Brazilian_Keyboard: VP:_Brazilian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Bulgarian_Keyboard: VP:_Bulgarian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Czech_Keyboard: VP:_Czech:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Estonian_Keyboard: VP:_Estonian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_European_II_Keyboard: VP:_European:_II:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Hausa_Keyboard: VP:_Hausa:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Hungarian_Keyboard: VP:_Hungarian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Indonesian_Keyboard: VP:_Indonesian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Latvian_Keyboard: VP:_Latvian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Lithuanian_Keyboard: VP:_Lithuanian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Polish_Keyboard: VP:_Polish:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Portuguese_Keyboard: VP:_Portuguese:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Romanian_Keyboard: VP:_Romanian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Russian_Keyboard: VP:_Russian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_SerboeCroatian_Keyboard: VP:_Serbo:eCroatian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Slovak_Keyboard: VP:_Slovak:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Slovene_Keyboard: VP:_Slovene:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Turkish_Keyboard: VP:_Turkish:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_US_Turkish_Keyboard: VP:_U.S.:_Turkish:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Ukrainian_Keyboard: VP:_Ukrainian:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Uzbek_Keyboard: VP:_Uzbek:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [intldocoptions] tag-VP_Vietnamese_Keyboard: VP:_Vietnamese:_Keyboard -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 38 KB)
+05:00:52   [gvxworkspace] tag-Registration_Tool: Registration:_Tool -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 192 KB)
+05:00:52   [gvxworkspace] tag-Disk_Space_Warning: Disk:_Space:_Warning -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [bwsdata] tag-BWS.Colors: BWS.Colors -> /XSoft/GVX/system/bwsdata (0775 xwssysu:xwssysg, 2 KB)
+05:00:52     script ../XIST/install_scripts/install_bwsdata.csh
+05:00:52   [messages] tag-BWSLoader.messages: BWSLoader.messages -> /XSoft/GVX/system/messages (0775 xwssysu:xwssysg, 4 KB)
+05:00:52     script ../XIST/install_scripts/install_messages.csh
+05:00:52   [etcxns] tag-courmux: courmux -> /kernel/drv (0444 root:staff, 320 KB)
+05:00:52   [etcxns] tag-nulls: nulls -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xr: xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-pexti: pexti -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-pextim_xpe: pextim_xpe -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-spcp_tcp: spcp_tcp -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xecho_xr: xecho_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xpe_xr: xpe_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xs_xr: xs_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-courmux.conf: courmux.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-nulls.conf: nulls.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xr.conf: xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-pexti.conf: pexti.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-pextim_xpe.conf: pextim_xpe.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-spcp_tcp.conf: spcp_tcp.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xecho_xr.conf: xecho_xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xpe_xr.conf: xpe_xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xs_xr.conf: xs_xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xnsstart: xnsstart -> /XSoft/Comm/bin (0755 root:staff, 43 KB)
+05:00:52     script ./installComm.csh
+05:00:52       add_drv XNS STREAMS drivers (recorded in /etc/name_to_major, devlink.tab)
+05:00:52   [etcxns] tag-tihelper: tihelper -> /XSoft/Comm/bin (0775 root:staff, 208 KB)
+05:00:52   [etcxns] tag-install.ap: install.ap -> /XSoft/Comm/bin (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-tihelper.strings: tihelper.strings -> /XSoft/Comm/misc (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-S90xns: S90xns -> /etc/rc3.d (0755 root:staff, 2 KB)
+05:00:52     script ./sharedmem
+05:00:52   [sharedxws] tag-GVXPackage: GVXPackage -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 16112 KB)
+05:00:52   [sharedxws] tag-XWSCleanup: XWSCleanup -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 3 KB)
+05:00:52   [sharedxws] tag-XWSScript: XWSScript -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 4 KB)
+05:00:52     script gvfilelist-pre
+05:00:52   [sharedxws] tag-gvfilelist: gvfilelist -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 1 KB)
+05:00:52     script gvfilelist-post
+05:00:52   [sharedxws] tag-systemversion: systemversion -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 1 KB)
+05:00:52   [gvxbase] tag-gvx: gvx -> /XSoft/GVX/bin (6555 root:staff, 344 KB)
+05:00:52   [gvxbase] tag-startGVX: startgvx -> /XSoft/GVX/bin (755 root:staff, 3 KB)
+05:00:52     script ./lnstartgvx
+05:00:52   ln -s /opt/XSoft/GVX/bin/startgvx /opt/XSoft/bin/startgvx
+05:00:52   [gvxbase] tag-backstop_window: backstop_window -> /XSoft/GVX/bin (755 xwssysu:xwssysg, 24 KB)
+05:00:52   [gvxbase] tag-checkenv: checkenv -> /XSoft/GVX/bin (755 xwssysu:xwssysg, 7 KB)
+05:00:52   [gvxbase] tag-gethost: gethost -> /XSoft/GVX/bin (1755 bin:bin, 8 KB)
+05:00:52   [gvxbase] tag-gethostbyname: gethostbyname -> /XSoft/GVX/bin (1755 bin:bin, 6 KB)
+05:00:52   [gvxbase] tag-localTimeParameters: localTimeParameters -> /XSoft/GVX/misc (0644 xwssysu:staff, 1 KB)
+05:00:52   [gvxbase] tag-timezoneinput.csh: timezoneinput.csh -> /XSoft/GVX/misc (0755 root:staff, 5 KB)
+05:00:52   [usrxns] tag-xnstime: xnstime -> /XSoft/Comm/bin (0755 root:staff, 23 KB)
+05:00:52   [usrxns] tag-xnsup.awk: xnsup.awk -> /XSoft/Comm/bin (0775 root:staff, 2 KB)
+05:00:52   [usrxns] tag-xnssetup.csh: xnssetup.csh -> /XSoft/Comm/bin (0775 root:staff, 4 KB)
+05:00:52     script ./xnsupsetup.csh
+05:00:52   ln -s /opt/XSoft/GVX/msfilters /wfw
+05:00:52   installdriver: 349 files installed for family GVX
+05:00:52   copylicensefile.csh /root/.claude/uploads/b5df8399-2eb1-5cfa-bec4-8b16215e9e6d/25dae326-license.dat -> /XSoft/License/license.dat
+05:00:52   Pacific Rim option selected: WorkstationProfile <- USELWorkstationProfile
+05:00:52   standalone configuration: DefaultStartupSW.data = Otu}U
+05:00:52 == XIST install of family GVX complete
+05:00:52 == XIST session: family=LicenseServer installdir=/home/user/dl/cd21/installdir.Solaris
+05:00:52    config.dat  toplevel:/opt/XSoft/License
+05:00:52    config.dat  lsdatdir:/root/.claude/uploads/b5df8399-2eb1-5cfa-bec4-8b16215e9e6d/25dae326-license.dat
+05:00:52   dependency expansion: 8 tags -> 6 install.list lines, 752 KB
+05:00:52   createdir.common -install LicenseServer (xsofttop=/opt/XSoft)
+05:00:52   [LicenseServer] tag-lmdown: lmdown -> /XSoft/License (0555 root:staff, 90 KB)
+05:00:52   [LicenseServer] tag-lmgrd: lmgrd -> /XSoft/License (0555 root:staff, 152 KB)
+05:00:52   [LicenseServer] tag-lmhostid: lmhostid -> /XSoft/License (0555 root:staff, 90 KB)
+05:00:52   [LicenseServer] tag-lmreread: lmreread -> /XSoft/License (0555 root:staff, 90 KB)
+05:00:52   [LicenseServer] tag-lmstat: lmstat -> /XSoft/License (0555 root:staff, 90 KB)
+05:00:52   [LicenseServer] tag-xsoft_lmd: xsoft_lmd -> /XSoft/License (0555 root:staff, 240 KB)
+05:00:52   installdriver: 6 files installed for family LicenseServer
+05:00:52 == XIST install of family LicenseServer complete
+05:00:52 == XIST session: family=OnlineHelp installdir=/home/user/dl/cd21/installdir.Solaris
+05:00:52    config.dat  config:gvxCell sdsCell
+05:00:52    config.dat  gvxEntry:/opt/XSoft/online
+05:00:52    config.dat  sdsEntry:/opt/XSoft/nal
+05:00:52   dependency expansion: 4 tags -> 2 install.list lines, 2 KB
+05:00:52   createdir.common -install OnlineHelp (xsofttop=/opt/XSoft)
+05:00:52   install -d /opt/XSoft/online
+05:00:52   ln -s /opt/XSoft/online /online
+05:00:52   install -d /opt/XSoft/nal
+05:00:52   ln -s /opt/XSoft/nal /nal
+05:00:52   install -d /nal/data
+05:00:52     script ../XIST/install_scripts/install_gvxonlinehelp.csh
+05:00:52   ln -s /online/data/KRSM /usr/lib/X11/app-defaults/KRSM
+05:00:52       osf bindings appended to /usr/lib/X11/XKeysymDB
+05:00:52   [GVXOnlineHelp] tag-gvx-online: online -> /opt/XSoft/online (555 xwssysu:xwssysg, 1 KB)
+05:00:52     script ../XIST/install_scripts/install_sdsnal.csh
+05:00:52   ln -s /nal/data/KRSM /usr/lib/X11/app-defaults/KRSM
+05:00:52   [SDSNAL] tag-sds-nal: nal -> /opt/XSoft/nal (555 xwssysu:xwssysg, 1 KB)
+05:00:52   installdriver: 2 files installed for family OnlineHelp
+05:00:52 == XIST install of family OnlineHelp complete
+05:00:52 == XIST session: family=SDS installdir=/home/user/dl/cd21/installdir.Solaris
+05:00:52    config.dat  config:gvdsCell
+05:00:52    config.dat  sdsloc:/opt/XSoft/SDS
+05:00:52    config.dat  scsxroot:/export/scsx/scsx
+05:00:52    config.dat  fsvol:/export/XNSfileServers
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_4213_Laser_Jet_IIID
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_HP_Laser_Jet_IIISi
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_HP_Laser_Jet_IIISi_Long-edge_Feed
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_Newsprinter_20
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_SparcPrinter
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_XES_Printer
+05:00:52   dsscripts/setSDSResources.csh
+05:00:52     3 GVDS services: gvx -> wrapper (XWS_PCRARGS="-striop 5 -thread 130"), binary kept as gvx.initiator
+05:00:52   dependency expansion: 55 tags -> 50 install.list lines, 7937 KB
+05:00:52   createdir.common -install SDS (xsofttop=/opt/XSoft)
+05:00:52   install -d /opt/XSoft/SDS
+05:00:52   install -d /XSoft/SDS/bin
+05:00:52   install -d /XSoft/SDS/system
+05:00:52   install -d /XSoft/SDS/system/MCH
+05:00:52   [docsvs] tag-GVDS_Clearinghouse_Service: GVDS:_Clearinghouse:_Service -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 952 KB)
+05:00:52   [docsvs] tag-GVDS_Distributed_Services_Common_Software: GVDS:_Distributed:_Services:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1480 KB)
+05:00:52   [docsvs] tag-GVDS_SE_Core: GVDS:_SE:_Core -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 440 KB)
+05:00:52   [docsvs] tag-GVDS_Time_Service: GVDS:_Time:_Service -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 70 KB)
+05:00:52   [docsvs] tag-p32.v1: p32.v1 -> /XSoft/Comm/bin (0755 root:staff, 88 KB)
+05:00:52   [docsvs] tag-p2552.v1: p2552.v1 -> /XSoft/Comm/bin (0755 root:staff, 37 KB)
+05:00:52   [docsvs] tag-setty: setty -> /XSoft/SDS/bin (0755 root:staff, 272 KB)
+05:00:52   [docsvs] tag-setty.messages: setty.messages -> /XSoft/SDS/system (0775 root:staff, 14 KB)
+05:00:52   [gvxdsa] tag-SE_Executive: SE:_Executive -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 392 KB)
+05:00:52   [docsvs] tag-GVDS_Network_Initialization_Utility: GVDS:_Network:_Initialization:_Utility -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 60 KB)
+05:00:52   [docsvs] tag-GVDS_Mail_Service: GVDS:_Mail:_Service -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 11 KB)
+05:00:52   [docsvs] tag-GVDS_Print_Service: GVDS:_Print:_Service -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 520 KB)
+05:00:52   [gvxworkspace] tag-Printer_File_Manager: Printer:_File:_Manager -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 93 KB)
+05:00:52   [gvxworkspace] tag-Printer_Font_Options: Printer:_Font:_Options -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 15 KB)
+05:00:52   [gvxworkspace] tag-Printing_Core_Software: Printing:_Core:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 376 KB)
+05:00:52   [gvxworkspace] tag-Imaging_Basics: Imaging:_Basics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1168 KB)
+05:00:52   [gvxworkspace] tag-Imaging_Common_Software: Imaging:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-HP_Laser_Jet_III_Option: HP:_Laser:_Jet:_III:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 768 KB)
+05:00:52   [gvxworkspace] tag-Printing_Common_Software: Printing:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 376 KB)
+05:00:52   [gvxworkspace] tag-Interpress: Interpress -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 59 KB)
+05:00:52   [gvxworkspace] tag-PDLEmission: PDLEmission -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [docsvs] tag-GVDS_Time_Service_Adjust_Time_Tool: GVDS:_Time:_Service:_Adjust:_Time:_Tool -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 30 KB)
+05:00:52   [etcxns] tag-courmux: courmux -> /kernel/drv (0444 root:staff, 320 KB)
+05:00:52   [etcxns] tag-nulls: nulls -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xr: xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-pexti: pexti -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-pextim_xpe: pextim_xpe -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-spcp_tcp: spcp_tcp -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xecho_xr: xecho_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xpe_xr: xpe_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xs_xr: xs_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-courmux.conf: courmux.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-nulls.conf: nulls.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xr.conf: xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-pexti.conf: pexti.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-pextim_xpe.conf: pextim_xpe.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-spcp_tcp.conf: spcp_tcp.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xecho_xr.conf: xecho_xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xpe_xr.conf: xpe_xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xs_xr.conf: xs_xr.conf -> /kernel/drv (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-xnsstart: xnsstart -> /XSoft/Comm/bin (0755 root:staff, 43 KB)
+05:00:52     script ./installComm.csh
+05:00:52       add_drv XNS STREAMS drivers (recorded in /etc/name_to_major, devlink.tab)
+05:00:52   [etcxns] tag-tihelper: tihelper -> /XSoft/Comm/bin (0775 root:staff, 208 KB)
+05:00:52   [etcxns] tag-install.ap: install.ap -> /XSoft/Comm/bin (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-tihelper.strings: tihelper.strings -> /XSoft/Comm/misc (0775 root:staff, 1 KB)
+05:00:52   [etcxns] tag-S90xns: S90xns -> /etc/rc3.d (0755 root:staff, 2 KB)
+05:00:52     script ./sharedmem
+05:00:52   [sdsbase] tag-init_genesis: init_genesis -> /XSoft/SDS/bin (6755 root:bin, 28 KB)
+05:00:52   [sdsbase] tag-S99sdsgenesis: S99sdsgenesis -> /etc/rc3.d (0755 root:staff, 1 KB)
+05:00:52   [usrxns] tag-xnstime: xnstime -> /XSoft/Comm/bin (0755 root:staff, 23 KB)
+05:00:52   [usrxns] tag-xnsup.awk: xnsup.awk -> /XSoft/Comm/bin (0775 root:staff, 2 KB)
+05:00:52   [usrxns] tag-xnssetup.csh: xnssetup.csh -> /XSoft/Comm/bin (0775 root:staff, 4 KB)
+05:00:52     script ./xnsupsetup.csh
+05:00:52   installdriver: 50 files installed for family SDS
+05:00:52 == XIST install of family SDS complete
+05:00:52 ######## GVX 2.3.3 upgrade (media 2.3, CD 19990422) ########
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/timezone.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/addids.solaris
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/timezone.solaris
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/cleanupOldXWS.solaris
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/addids.ibm
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/AddSwap.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/addids.awk
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/cleanupOldXWS.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/cleanupOldXWS.sun
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/timezone.common
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/84hz
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/addids.sun
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/addids.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/gvscripts/findspace.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/sdscleanup.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/timezoneinput.edit
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.local.csh.save
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.local.services.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.init_genesis
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAbldInstallLst.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.local.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAdeinstallFS.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/setSDSResources.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.local.pex2500
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAresetSDSResources.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.local.xerox
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/xnssetup.edit
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/rc.local.services.xerox
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAdeinstallSE.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/cleanup_usrxns.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAdeinstallSDS-init.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/fscleanup.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAdeleteApplSDS.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/cleanup_etcxns.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/SAdeinstallSDS.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/dsscripts/xnsupfile.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/Doc/XIST.Doc.2.x
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/Doc/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/Doc/XIST.Doc.1.0.5
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/kernlconfig.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/SAcleanup2warning.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/xgetpart.cf
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/saconfig.cf
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/ipmain.cf
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/ipconfig.cf
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/license_server.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/lbf.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/networkInterface.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/installcleanup1.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/SAcleanup1warning.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/copyxlibs.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/profile.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/xinstall.cf
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/xist.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/desktopcleanup.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/xist_reminder.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/xist.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/deinstSDSResources.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/scsxend.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/swap.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/kernlbuilderr.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/info.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/notGVXKernel.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/enterBindir.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/gvxmail.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/panic.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/gvx_info.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/support.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/servercleanup.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/WFW_not_installed.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/installcleanup2.mesg
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/system/xist.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/system/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/system/OI/O.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/system/OI/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/messages/system/OI/M.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/system/xist.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/system/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/system/OI/O.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/system/OI/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/system/OI/M.hp
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/pre_install_messages.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/install_messages.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/preinstall_gvxonlinehelp.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/YMTRANS.TBL
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/install_bwsdata.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/preinstall_sdsnal.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/install_gvxonlinehelp.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/install_msfilters.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/install_sdsnal.csh
+05:00:52   restored truncated 2.3.3 file from 2.3.2: XIST/install_scripts/install_lang2.csh
+05:00:52 == XIST session: family=GVX installdir=/home/user/gvx233-installdir
+05:00:52    config.dat  toplevel:/opt/XSoft/GVX
+05:00:52    config.dat  appls:/opt/XSoft/GVX/newAppls
+05:00:52    config.dat  desktops:/opt/XSoft/GVX/desktops
+05:00:52    config.dat  bin:/opt/XSoft/GVX/system/bin
+05:00:52    config.dat  xnsloc:/opt/XSoft/Comm
+05:00:52    config.dat  language:language1
+05:00:52    config.dat  timezone:PacificStd
+05:00:52    config.dat  fontsize:12Cell
+05:00:52    config.dat  xns:noCell
+05:00:52    config.dat  domain: 
+05:00:52    config.dat  organ: 
+05:00:52    config.dat  lsdatdir:/root/.claude/uploads/b5df8399-2eb1-5cfa-bec4-8b16215e9e6d/25dae326-license.dat
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_4213_Laser_Jet_IIID
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_HP_Laser_Jet_IIISi
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_HP_Laser_Jet_IIISi_Long-edge_Feed
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_Newsprinter_20
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_SparcPrinter
+05:00:52    (exclusive choice) not selecting *tag-Local_Printing_with_XES_Printer
+05:00:52   upgrading from installed minor version 1j
+05:00:52   dependency expansion: 63 tags -> 49 install.list lines, 14433 KB
+05:00:52   createdir.common -upgrade GVX (xsofttop=/opt/XSoft)
+05:00:52   [gvxworkspace] tag-UNIX_Printing: UNIX:_Printing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 144 KB)
+05:00:52   [gvxworkspace] tag-Link_To_Mastersoft_Word_For_Word=K: Link:_To:_Mastersoft:_Word:_For:_Word=K -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 200 KB)
+05:00:52   [msfilters] tag-WFWDataFile.data: WFWDataFile.data -> /XSoft/GVX/msfilters (775 xwssysu:xwssysg, 17 KB)
+05:00:52     script ../XIST/install_scripts/install_msfilters.csh
+05:00:52   [gvxworkspace] tag-XIF_Basics: XIF:_Basics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 2016 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_CGM_Documents: File:_Conversion:_of:_CGM:_Documents -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 632 KB)
+05:00:52   [gvxworkspace] tag-File_Conversion_of_Raster_Graphics: File:_Conversion:_of:_Raster:_Graphics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 424 KB)
+05:00:52   [gvxworkspace] tag-Floppy_Tool: Floppy:_Tool -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 480 KB)
+05:00:52   [gvxworkspace] tag-Illustrator_Basics: Illustrator:_Basics -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1544 KB)
+05:00:52   [gvxworkspace] tag-Open_Doc_Print: Open:_Doc:_Print -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 33 KB)
+05:00:52   [gvxillustrator] tag-Pro_Illustrator_Conversion_of_GVX_Draw: Pro:_Illustrator:_Conversion:_of:_GV:_Draw -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 96 KB)
+05:00:52   [gvxillustrator] tag-Pro_Illustrator_from_IGES_Converter: Pro:_Illustrator:_from:_IGES:_Converter -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 232 KB)
+05:00:52   [gvxworkspace] tag-Vertical_Writing: Vertical:_Writing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 200 KB)
+05:00:52   [gvxworkspace] tag-Extended_Language_Option: Extended:_Language:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1096 KB)
+05:00:52   [gvxworkspace] tag-GVX_Write: GV:_Write -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 91 KB)
+05:00:52   [gvxworkspace] tag-Conversion_Common_Software: Conversion:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Font_Manager: Font:_Manager -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 984 KB)
+05:00:52   [gvxworkspace] tag-Cusp: Cusp -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Document_Common_Software: Document:_Common:_Software -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxworkspace] tag-Field_Content: Field:_Content -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 5 KB)
+05:00:52   [gvxillustrator] tag-GVX_Chemical_Illustrator: GV:_Chemical:_Illustrator -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1232 KB)
+05:00:52   [gvxworkspace] tag-HP_Laser_Jet_III_Option: HP:_Laser:_Jet:_III:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 768 KB)
+05:00:52   [gvxdsa] tag-GVX_Shared_Books: GV:_Shared:_Books -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 624 KB)
+05:00:52   [gvxdsa] tag-Job_Assistant: Job:_Assistant -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 584 KB)
+05:00:52   [gvxdsa] tag-Mail: Mail -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 1192 KB)
+05:00:52   [gvxdsa] tag-Remote_Printing: Remote:_Printing -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 208 KB)
+05:00:52   [gvxscreenfonts] tag-VP_Helvetica_300_Fonts_Widths: VP:_Helvetica:_300:_Fonts:_Widths -> /XSoft/GVX/newAppls (0777 xwssysu:xwssysg, 232 KB)
+05:00:52   [etcxnsS26] tag-courmux2.6: courmux -> /kernel/drv (0444 root:staff, 320 KB)
+05:00:52     script ./cdeinstall
+05:00:52       cdeinstall: 0 CDE Dtwm resource files updated
+05:00:52   [etcxnsS26] tag-nulls2.6: nulls -> /kernel/drv (0444 root:staff, 7 KB)
+05:00:52   [etcxnsS26] tag-xr2.6: xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxnsS26] tag-pexti2.6: pexti -> /kernel/drv (0444 root:staff, 7 KB)
+05:00:52   [etcxnsS26] tag-pextim_xpe2.6: pextim_xpe -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxnsS26] tag-spcp_tcp2.6: spcp_tcp -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxnsS26] tag-xecho_xr2.6: xecho_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxnsS26] tag-xpe_xr2.6: xpe_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxnsS26] tag-xs_xr2.6: xs_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxnsS26] tag-tihelper2.6: tihelper -> /XSoft/Comm/bin (0775 root:staff, 208 KB)
+05:00:52   [etcxnsS26] tag-xnsstart2.6: xnsstart -> /XSoft/Comm/bin (0755 root:staff, 45 KB)
+05:00:52     script ./installComm.csh
+05:00:52       add_drv XNS STREAMS drivers (recorded in /etc/name_to_major, devlink.tab)
+05:00:52   [gvxworkspace] tag-Registration_Tool: Registration:_Tool -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 144 KB)
+05:00:52   [bwsdata] tag-FileFormatList.data: FileFormatList.data -> /XSoft/GVX/system/bwsdata (0775 xwssysu:xwssysg, 9 KB)
+05:00:52     script ../XIST/install_scripts/install_bwsdata.csh
+05:00:52     script ../XIST/install_scripts/pre_install_messages.csh
+05:00:52       rm old message file Folder.messages
+05:00:52       rm old message file UnixPrinting.2.0aS.US.messages
+05:00:52       rm old message file CvCGM.4.1c.US.messages
+05:00:52       rm old message file Document.7.1c.US.messages
+05:00:52       rm old message file YMTRANS.TBL
+05:00:52       rm old message file CuspMessageConfig.4.0c.US.messages
+05:00:52       rm old message file CvIllus.4.0a.US.messages
+05:00:52       rm old message file FieldContentMessagesImpl.2.0b.US.messages
+05:00:52       rm old message file LogonMessagesImpl.messages
+05:00:52       rm old message file XComSoft.messages
+05:00:52   [messages] tag-UnixPrinting.2.1aS.US.messages: UnixPrinting.2.1aS.US.messages -> /XSoft/GVX/system/messages (0775 xwssysu:xwssysg, 3 KB)
+05:00:52     script ../XIST/install_scripts/install_messages.csh
+05:00:52     script gvfilelist-pre
+05:00:52   [sharedxwsS26] tag-gvfilelist2.6: gvfilelist -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 1 KB)
+05:00:52     script gvfilelist-post
+05:00:52   [sharedxwsS26] tag-systemversion2.6: systemversion -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 1 KB)
+05:00:52   [sharedxwsS26] tag-GVXPackage2.6: GVXPackage -> /XSoft/GVX/system/bin (775 xwssysu:xwssysg, 0 KB)
+05:00:52   [gvxbase] tag-localTimeParameters: localTimeParameters -> /XSoft/GVX/misc (0644 xwssysu:staff, 1 KB)
+05:00:52   [gvxbase] tag-gvx2.6: gvx2.6 -> /XSoft/GVX/bin (6555 root:staff, 208 KB)
+05:00:52   [gvxbase] tag-gvx: gvx -> /XSoft/GVX/bin (6555 root:staff, 344 KB)
+05:00:52     script ./rngvx
+05:00:52   [usrxns] tag-xnstime: xnstime -> /XSoft/Comm/bin (0755 root:staff, 32 KB)
+05:00:52   [usrxns] tag-xnsup.awk: xnsup.awk -> /XSoft/Comm/bin (0755 root:staff, 2 KB)
+05:00:52   [usrxns] tag-xnssetup.csh: xnssetup.csh -> /XSoft/Comm/bin (0775 root:staff, 4 KB)
+05:00:52     script ./xnsupsetup.csh
+05:00:52   ln -s /opt/XSoft/GVX/msfilters /wfw
+05:00:52   installdriver: 49 files installed for family GVX
+05:00:52   Pacific Rim option selected: WorkstationProfile <- USELWorkstationProfile
+05:00:52 == XIST upgrade of family GVX complete
+05:00:52 == XIST session: family=SDS installdir=/home/user/gvx233-installdir
+05:00:52    config.dat  config:gvdsCell
+05:00:52    config.dat  sdsloc:/opt/XSoft/SDS
+05:00:52    config.dat  scsxroot:/export/scsx/scsx
+05:00:52    config.dat  fsvol:/export/XNSfileServers
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_4213_Laser_Jet_IIID
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_HP_Laser_Jet_IIISi
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_HP_Laser_Jet_IIISi_Long-edge_Feed
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_Newsprinter_20
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_SparcPrinter
+05:00:52    (exclusive choice) not selecting *tag-GVDS_Print_Service_with_XES_Printer
+05:00:52   dsscripts/setSDSResources.csh
+05:00:52     1 GVDS services: gvx -> wrapper (XWS_PCRARGS="-striop 5 -thread 105"), binary kept as gvx.initiator
+05:00:52   dependency expansion: 19 tags -> 14 install.list lines, 1398 KB
+05:00:52   createdir.common -install SDS (xsofttop=/opt/XSoft)
+05:00:52   [gvxworkspace] tag-HP_Laser_Jet_III_Option: HP:_Laser:_Jet:_III:_Option -> /XSoft/GVX/newAppls (777 xwssysu:xwssysg, 768 KB)
+05:00:52   [etcxns] tag-courmux: courmux -> /kernel/drv (0444 root:staff, 320 KB)
+05:00:52   [etcxns] tag-nulls: nulls -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xr: xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-pexti: pexti -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-pextim_xpe: pextim_xpe -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-spcp_tcp: spcp_tcp -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xecho_xr: xecho_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xpe_xr: xpe_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-xs_xr: xs_xr -> /kernel/drv (0444 root:staff, 8 KB)
+05:00:52   [etcxns] tag-tihelper: tihelper -> /XSoft/Comm/bin (0775 root:staff, 208 KB)
+05:00:52   [usrxns] tag-xnstime: xnstime -> /XSoft/Comm/bin (0755 root:staff, 32 KB)
+05:00:52   [usrxns] tag-xnsup.awk: xnsup.awk -> /XSoft/Comm/bin (0755 root:staff, 2 KB)
+05:00:52   [usrxns] tag-xnssetup.csh: xnssetup.csh -> /XSoft/Comm/bin (0775 root:staff, 4 KB)
+05:00:52     script ./xnsupsetup.csh
+05:00:52   installdriver: 14 files installed for family SDS
+05:00:52 == XIST install of family SDS complete
+05:00:52 mock installation finished

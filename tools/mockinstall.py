@@ -303,21 +303,23 @@ class Installer:
                       ('xwssysu', 'xwssysg', '775', 'dir', '/nal/data', '-')]
         elif family == 'SDS':
             mch = '/xws/svc/MCH' if self.exists('/xws/svc/MCH') else '-'
-            sds = self.read_cfg('sdsloc'); scsxroot = self.read_cfg('scsxroot')
-            xnsroot = self.read_cfg('fsvol'); scsxxns = os.path.dirname(scsxroot)
+            sds = self.read_cfg('sdsloc'); scsxroot = self.read_cfg('scsxroot') or '/scsx'
+            xnsroot = self.read_cfg('fsvol') or '/XNSfileServers'; scsxxns = os.path.dirname(scsxroot)
             params = [('root', 'staff', '775', 'dir', X + '/SDS', sds),
                       ('root', 'staff', '775', 'dir', X + '/SDS/bin', '-'),
                       ('xwssysu', 'xwssysg', '775', 'dir', X + '/SDS/system', '-'),
-                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/SDS/system/MCH', mch),
+                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/SDS/system/MCH', mch)]
+            if 'fsCell' in (self.read_cfg('config') or ''):
+              params += [
                       ('root', '-', '755', 'dir', X + '/SDS/scsx', scsxroot),
                       ('root', '-', '755', 'dir', '/scsx', scsxroot)]
-            for sub in ['bs5800', 'bs5800/adm', 'bs5800/adm/perm']:
+              for sub in ['bs5800', 'bs5800/adm', 'bs5800/adm/perm']:
                 params.append(('root', '-', '755', 'dir', '/scsx/' + sub, '-'))
-            params.append(('root', '-', '755', 'dir', '/etc/perms', '/scsx/bs5800/adm/perm'))
-            for sub in ['adm/cmds', 'adm/cmds/INST', 'adm/cmds/ROOT', 'adm/tabs', 'adm/tabsboot',
-                        'bin', 'etc', 'tmp', 'tmp/trace', 'vcs']:
+              params.append(('root', '-', '755', 'dir', '/etc/perms', '/scsx/bs5800/adm/perm'))
+              for sub in ['adm/cmds', 'adm/cmds/INST', 'adm/cmds/ROOT', 'adm/tabs', 'adm/tabsboot',
+                          'bin', 'etc', 'tmp', 'tmp/trace', 'vcs']:
                 params.append(('root', '-', '755', 'dir', '/scsx/bs5800/' + sub, '-'))
-            params += [('root', '-', '755', 'dir', X + '/SDS/XNSfileServers', xnsroot),
+              params += [('root', '-', '755', 'dir', X + '/SDS/XNSfileServers', xnsroot),
                        ('root', '-', '755', 'dir', '/XNSfileServers', xnsroot),
                        ('root', '-', '7755', 'dir', '/scsx/bs5800/FS', '-'),
                        ('root', '-', '755', 'dir', scsxxns + '/xns', '-'),
@@ -497,6 +499,39 @@ class Installer:
                     hp = self.H(f)
                     body = open(hp, encoding='latin1').read().replace(old, new, 1)
                     open(hp, 'w', encoding='latin1').write(body); os.chmod(hp, 0o755)
+        elif name in ('install_gvxonlinehelp.csh', 'install_sdsnal.csh'):
+            src = 'GVXOnlineHelp' if 'gvx' in name else 'SDSNAL'
+            dest = '/online' if 'gvx' in name else '/nal'
+            if not self.exists(dest):
+                raise SystemExit(f"Can't find directory '{dest}'")
+            self.cp_rp_contents(os.path.join(self.installdir, src), dest)
+            for dp, dns, fns in os.walk(self.H(dest)):
+                for n in dns + fns:
+                    os.chown(os.path.join(dp, n), UIDS['xwssysu'], GIDS['xwssysg'], follow_symlinks=False)
+            x11 = '/usr/lib/X11'
+            os.makedirs(self.r(x11 + '/app-defaults'), exist_ok=True)
+            krsm = self.r(x11 + '/app-defaults/KRSM')
+            if os.path.lexists(krsm):
+                os.unlink(krsm)
+            self.symlink(dest + '/data/KRSM', x11 + '/app-defaults/KRSM')
+            sym = os.path.join(self.installdir, src, 'bin/sun_bind.sym')
+            kdb = self.r(x11 + '/XKeysymDB')
+            have = open(kdb, encoding='latin1').read() if os.path.exists(kdb) else ''
+            binds = [l.split(':')[0] for l in open(sym, encoding='latin1') if l.strip()]
+            if not all(b in have for b in binds):
+                with open(kdb, 'a', encoding='latin1') as f:
+                    f.write(open(sym, encoding='latin1').read())
+                self.log(f'      osf bindings appended to {x11}/XKeysymDB')
+        elif name == 'cdeinstall':
+            n = 0
+            for dp, dns, fns in os.walk(self.r('/usr/dt/app-defaults')):
+                for fn in fns:
+                    if fn == 'Dtwm':
+                        f = os.path.join(dp, fn)
+                        if 'startupKeyFocus:\tFalse' not in open(f, encoding='latin1').read():
+                            open(f, 'a').write('Dtwm*startupKeyFocus:\tFalse\n')
+                            n += 1
+            self.log(f'      cdeinstall: {n} CDE Dtwm resource files updated')
         elif name in ('cpnamefs', 'fslogin-post', 'scsxpost', 'cpcatprints'):
             src = os.path.join(self.installdir, package, name)
             self.log(f'      SDS file-service post script {name}:')
@@ -506,6 +541,38 @@ class Installer:
             self.sds_post(name)
         else:
             raise SystemExit(f'unhandled installer script {script}')
+
+    def set_sds_resources(self):
+        """dsscripts/setSDSResources.csh: give PCR more I/O processes and threads when this
+        workstation hosts GVDS services, by wrapping the gvx initiator in a shell script."""
+        self.log('  dsscripts/setSDSResources.csh')
+        dat = open(os.path.join(self.tmp, 'install.dat')).read().splitlines()
+        inst = '/opt/XSoft/SDS/system/installSDS.dat'
+        if self.exists(inst):
+            svc = sum(1 for l in open(self.H(inst)) if re.search('tag-GVDS_(Clearinghouse|Mail|Print)_Service', l) and 'with' not in l)
+        else:
+            svc = sum(1 for l in dat if 'GVDS' in l and 'Time' not in l and 'Service' in l)
+        gvx = '/opt/XSoft/GVX/bin/gvx'
+        if not self.exists(gvx):
+            self.log('    gvx not installed: PCR resources not increased')
+            return
+        threads = 105 if svc == 1 else 130
+        body = open(self.H(gvx), 'rb').read()
+        if body[:4] == b'\x7fELF':
+            shutil.copy2(self.H(gvx), self.H('/opt/XSoft/GVX/bin') + '/gvx.initiator')
+            with open(self.H(gvx), 'w') as f:
+                f.write('#! /bin/sh\n')
+                f.write(f'XWS_PCRARGS="-striop 5 -thread {threads}"\n')
+                f.write('export XWS_PCRARGS\n')
+                f.write('exec /opt/XSoft/GVX/bin/gvx.initiator $*\n')
+            os.chmod(self.H(gvx), 0o755)
+            self.log(f'    {svc} GVDS services: gvx -> wrapper (XWS_PCRARGS="-striop 5 -thread {threads}"), '
+                     f'binary kept as gvx.initiator')
+        else:
+            txt = body.decode('latin1')
+            txt = re.sub(r'^XWS_PCRARGS=.*$', f'XWS_PCRARGS="-striop 5 -thread {threads}"', txt, flags=re.M)
+            open(self.H(gvx), 'w', encoding='latin1').write(txt)
+            self.log(f'    gvx wrapper already present: XWS_PCRARGS set to -striop 5 -thread {threads}')
 
     def sds_post(self, name):
         if name == 'cpnamefs':
@@ -597,18 +664,34 @@ class Installer:
                         self.add_install_dat('package gvxbase')
                         self.add_install_dat('package usrxns')
         elif fam == 'SDS':
-            for p in ('etcxns', 'sdsbase', 'usrxns', 'etcxns', 'usrxns', 'scsx', 'fileservice', 'gapbase'):
-                self.add_install_dat('package ' + p)
-            for tag in ('tag-fsconfig', 'tag-fsXNSusers'):
-                for line in open(os.path.join(self.cf, 'moduleparams')):
-                    f = line.split()
-                    if len(f) > 4 and f[2] == tag and not self.exists(f[3] + '/' + f[4]):
-                        self.add_install_dat('package ' + f[1])
+            cfg = self.read_cfg('config') or ''
+            if 'gvdsCell' in cfg:
+                self.set_sds_resources()
+                for p in ('etcxns', 'sdsbase', 'usrxns'):
+                    self.add_install_dat('package ' + p)
+            if 'fsCell' in cfg:
+                for p in ('etcxns', 'usrxns', 'scsx', 'fileservice', 'gapbase'):
+                    self.add_install_dat('package ' + p)
+                for tag in ('tag-fsconfig', 'tag-fsXNSusers'):
+                    for line in open(os.path.join(self.cf, 'moduleparams')):
+                        f = line.split()
+                        if len(f) > 4 and f[2] == tag and not self.exists(f[3] + '/' + f[4]):
+                            self.add_install_dat('package ' + f[1])
         elif fam == 'LicenseServer':
             self.add_install_dat('package LicenseServer')
         elif fam == 'OnlineHelp':
             self.add_install_dat('package GVXOnlineHelp')
             self.add_install_dat('package SDSNAL')
+            # preinstall_gvxonlinehelp.csh / preinstall_sdsnal.csh: remove old help trees
+            for old in ('/online', '/nal'):
+                if os.path.lexists(self.r(old)):
+                    if os.path.islink(self.r(old)):
+                        tgt = self.resolve(old)
+                        shutil.rmtree(self.r(tgt), ignore_errors=True)
+                        os.unlink(self.r(old))
+                    else:
+                        shutil.rmtree(self.r(old), ignore_errors=True)
+                    self.log(f'  preinstall: removed old {old}')
 
         self.expand_and_lookup()
         self.installdriver(itype if fam == 'GVX' else 'install')
@@ -713,8 +796,10 @@ def main():
         ins.begin_session(a.cd21, 'OnlineHelp', ['config:gvxCell sdsCell', 'gvxEntry:/opt/XSoft/online',
                                                  'sdsEntry:/opt/XSoft/nal'])
         ins.ipinstall('install', [])
-        # family SDS (document services + file service)
-        ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
+        # family SDS: GVDS document services hosted in GVX.  The SunOS-only XNS File Service
+        # (fsCell, Siemens bs5800) cannot be installed on Solaris: its scsxpost script requires
+        # /usr/5bin (SunOS System V utilities) and aborts the installation.
+        ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
                                           'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
         ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/SDS.menu'), ins.log))
 
@@ -742,7 +827,7 @@ def main():
         open(os.path.join(ins.tmp, 'installtype'), 'w').write('setenv INSTALLTYPE upgrade\n')
         open(os.path.join(ins.tmp, 'tmpconfig.dat'), 'w').write('')
         ins.ipinstall('upgrade', menu_selection(os.path.join(cd233, 'controlfiles/GVX.menu'), ins.log))
-        ins.begin_session(cd233, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
+        ins.begin_session(cd233, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
                                          'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
         ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
     ins.log('mock installation finished')
