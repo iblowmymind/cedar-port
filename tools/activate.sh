@@ -110,6 +110,26 @@ exec python3 $REPO/tools/modport.py one "\$@"
 MODEOF
 chmod 755 "$ROOT/opt/XSoft/GVX/native/modport"
 
+# Keyboard: GVX's keyboard files bind Star keys to vendor X keycodes (Sun, IBM AIX, SGI);
+# X.Org uses evdev keycodes.  Generate a PC-101 description for evdev from the IBM one and
+# make the gvx wrapper select it (GVX's XR_KEYBOARD) when the server's Return key is the
+# evdev keycode 36.  Other servers keep GVX's own detection.
+BWS="$ROOT/opt/XSoft/GVX/system/bwsdata"
+if [ -f "$BWS/IBMUS101Keyboard.data" ] && [ ! -f "$BWS/LinuxPC101Keyboard.data" ]; then
+    python3 "$REPO/tools/mkkeyboard.py" "$BWS/IBMUS101Keyboard.data" 'ibm(rs6k-101)' "$BWS/LinuxPC101Keyboard.data" &&
+        chown --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data" &&
+        chmod --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data"
+fi
+GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
+if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: keyboard' "$GVXW"; then
+    tmpw=$(mktemp)
+    awk '/^exec /{print "# gvx-port: keyboard - X.Org evdev servers need the generated PC-101 keyboard file";
+                  print "if [ -z \"$XR_KEYBOARD\" ] && xmodmap -pke 2>/dev/null | grep -q \"^keycode  *36 = Return\"; then";
+                  print "    XR_KEYBOARD=LinuxPC101Keyboard.data; export XR_KEYBOARD";
+                  print "fi"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
+    rm -f "$tmpw"
+fi
+
 # SPARC executables outside the ported tree (helpers stored in the NS volume) run through
 # binfmt_misc: the handler executes their cached native translation
 sed "s|@REPO@|$REPO|" "$REPO/tools/sparcexec" > "$ROOT/opt/XSoft/GVX/native/sparcexec"

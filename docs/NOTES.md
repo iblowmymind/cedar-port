@@ -89,3 +89,16 @@ printer engine (and GVDS print-service engine): **HP LaserJet III** (PCL5).
 GVX's NS volume (`VolumeOpsImpl.ReservePages`) computes bytes as blocks * frsize in 32 bits.  On a
 multi-GB host disk that wraps and, depending on current usage, reports "volume full" (Uncaught error
 from ReservePages while creating files).  statvfs/statfs now report at most 2 GB total/free.
+
+## Keyboard (MappableKeysImpl.InitKeyMappings)
+
+GVX picks a `bwsdata/*Keyboard.data` file (Star key -> raw X keycode) from, in order:
+`$XR_KEYBOARD`, the workstation profile `[System] KeyboardFile`, or X keycode probing
+(`XKeysymToKeycode(Return)`: 0x60 Sun type3/4/5, 0x33 IBM PC-101 (AIX), 0x3a SGI, 0xbd Molokini).
+On X.Org (evdev keycodes, Return = 36) nothing matches, no key mappings are loaded, the soft-key
+count stays 0 and `KeyboardKeyImpl.InitLabelArray` writes before a zero-sized allocation,
+destroying the neighbouring heap zone header (later `VM.WriteProtectFault` at address 4 in
+`XR_MonitorEntry` from `FreeNormalNode`).  Fix: `tools/mkkeyboard.py` derives
+`LinuxPC101Keyboard.data` from `IBMUS101Keyboard.data` via XKB key names
+(`ibm(rs6k-101)` -> `evdev`), and activate.sh adds a block to the gvx wrapper that sets
+`XR_KEYBOARD` when the X server reports Return at keycode 36.
