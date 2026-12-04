@@ -4,3 +4,4 @@
 *.iso.gz
 __pycache__/
 /dist/
+x8proxy/x8proxy

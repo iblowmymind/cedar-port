@@ -141,13 +141,19 @@ if [ -f "$BWS/IBMUS101Keyboard.data" ] && [ -f "$BWS/SunType5Keyboard.data" ] &&
 fi
 GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
 # Display: GlobalView 2.x draws for monochrome and 8-bit PseudoColor framebuffers with
-# Sun's default colormap (white is pixel 0, black pixel 1): its raster code stores ink bits
-# as pixel values, and it cannot initialise a 24-bit screen.  On any other display the gvx
-# wrapper runs GlobalView in a nested 8-bit Xephyr screen (which allocates white 0, black 1)
-# with a window manager, as the Workspace User Guide requires.  GVX_NESTED=no disables it;
-# GVX_GEOMETRY sets the size (default 1280x1024).
-if [ -f "$GVXW" ] && grep -q 'gvx-port: display' "$GVXW" && ! grep -q 'enforceKeyFocus' "$GVXW"; then
-    # an older display block (window manager started without the focus settings): replace it
+# Sun's default colormap (white is pixel 0, black pixel 1) and cannot initialise a 24-bit
+# screen.  The gvx wrapper sources native/gvx-display.sh, which on any other display puts
+# x8proxy (x8proxy/x8proxy.c) in between: an X protocol proxy presenting an 8-bit
+# PseudoColor screen with Sun's colormap, so GlobalView's windows are ordinary windows on
+# the user's desktop.  GVX_DISPLAY_MODE=xephyr uses a nested Xephyr screen instead, =no
+# leaves $DISPLAY alone.
+NATIVE="$ROOT/opt/XSoft/GVX/native"
+if [ -f "$REPO/x8proxy/x8proxy.c" ] && { [ ! -x "$NATIVE/x8proxy" ] || [ "$REPO/x8proxy/x8proxy.c" -nt "$NATIVE/x8proxy" ]; }; then
+    ${CC:-cc} -O2 -o "$NATIVE/x8proxy" "$REPO/x8proxy/x8proxy.c" -lXau || echo "warning: x8proxy did not build (needs a C compiler and libXau)"
+fi
+cp "$REPO/tools/gvx-display.sh" "$NATIVE/gvx-display.sh"
+if [ -f "$GVXW" ] && grep -q 'gvx-port: display' "$GVXW" && ! grep -q 'gvx-display.sh' "$GVXW"; then
+    # an older inline display block: replace it
     tmpw=$(mktemp)
     awk '/^# gvx-port: display/{skip=1} !skip{print} skip && /^fi$/{skip=0}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
     rm -f "$tmpw"
@@ -157,27 +163,7 @@ if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: di
     awk 'BEGIN{done=0} (/^# gvx-port: keyboard/ || /^exec /) && !done {
       done=1
       print "# gvx-port: display - an 8-bit PseudoColor screen with white = pixel 0 (see tools/activate.sh)"
-      print "case \" $* \" in *\" -cleanup \"*) GVX_NESTED=no;; esac   # no display needed"
-      print "if [ \"$GVX_NESTED\" != no ] && command -v Xephyr >/dev/null 2>&1; then"
-      print "    gvx_dpy=`xdpyinfo 2>/dev/null`"
-      print "    if ! echo \"$gvx_dpy\" | grep -q \"depth of root window: *8 planes\" || ! echo \"$gvx_dpy\" | grep -q \"black 1, white 0\"; then"
-      print "        gvx_state=/tmp/.gvx-nested-display.`id -u`"
-      print "        n=`cat $gvx_state 2>/dev/null`"
-      print "        if [ -z \"$n\" ] || ! xdpyinfo -display :$n >/dev/null 2>&1; then   # none left from an earlier run"
-      print "            n=20; while [ -e /tmp/.X11-unix/X$n ] || [ -e /tmp/.X$n-lock ]; do n=`expr $n + 1`; done"
-      print "            Xephyr :$n -screen ${GVX_GEOMETRY:-1280x1024}x8 -title \"GlobalView (display :$n)\" -nolisten tcp -no-host-grab >/dev/null 2>&1 &"
-      print "            i=0; while [ ! -S /tmp/.X11-unix/X$n ] && [ $i -lt 50 ]; do sleep 0.2; i=`expr $i + 1`; done"
-      print "            echo $n > $gvx_state"
-      print "            DISPLAY=:$n xsetroot -def >/dev/null 2>&1"
-      print "            # mwm must not force the keyboard focus onto its frame: GVX windows are globally"
-      print "            # active (WM_TAKE_FOCUS, input hint False) and set the focus themselves"
-      print "            if command -v mwm >/dev/null 2>&1; then (DISPLAY=:$n mwm -xrm \"Mwm*enforceKeyFocus: False\" -xrm \"Mwm*startupKeyFocus: False\" </dev/null >/dev/null 2>&1 &)"
-      print "            else for wm in olwm twm; do if command -v $wm >/dev/null 2>&1; then (DISPLAY=:$n $wm </dev/null >/dev/null 2>&1 &); break; fi; done; fi"
-      print "        fi"
-      print "        DISPLAY=unix:$n; export DISPLAY"
-      print "        echo \"GVX: running on a nested 8-bit display ($DISPLAY)\""
-      print "    fi"
-      print "fi"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
+      print ". /opt/XSoft/GVX/native/gvx-display.sh"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
     rm -f "$tmpw"
 fi
 if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: keyboard' "$GVXW"; then

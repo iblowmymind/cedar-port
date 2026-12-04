@@ -1,0 +1,63 @@
+# gvx-display.sh - sourced by the gvx wrapper (installed by tools/activate.sh as
+# /opt/XSoft/GVX/native/gvx-display.sh).
+#
+# GlobalView 2.x draws for monochrome and 8-bit PseudoColor framebuffers with Sun's default
+# colormap (white is pixel 0, black pixel 1): its raster code stores ink bits as pixel values
+# and it cannot initialise a 24-bit screen.  When $DISPLAY is not such a screen, GlobalView
+# is given one:
+#   GVX_DISPLAY_MODE=proxy  (default) x8proxy, an X protocol proxy that presents an 8-bit
+#                           PseudoColor screen with Sun's colormap and translates pixels,
+#                           images and colormaps to the real (TrueColor) display: GlobalView's
+#                           windows are ordinary windows on the user's desktop.
+#   GVX_DISPLAY_MODE=xephyr a nested 8-bit Xephyr screen with mwm (GVX_GEOMETRY sets its size)
+#   GVX_DISPLAY_MODE=no     use $DISPLAY as it is (GVX_NESTED=no means the same)
+gvx_native=/opt/XSoft/GVX/native
+case " $* " in *" -cleanup "*) gvx_mode=no;; *) gvx_mode=${GVX_DISPLAY_MODE:-proxy};; esac
+[ "$GVX_NESTED" = no ] && gvx_mode=no
+if [ "$gvx_mode" != no ]; then
+    gvx_dpy=`xdpyinfo 2>/dev/null`
+    if echo "$gvx_dpy" | grep -q "depth of root window: *8 planes" && echo "$gvx_dpy" | grep -q "black 1, white 0"; then
+        gvx_mode=no   # already a Sun-style 8-bit screen
+    fi
+fi
+case "$gvx_mode" in
+proxy)
+    gvx_state=/tmp/.gvx-x8proxy.`id -u`
+    n=; up=
+    [ -f $gvx_state ] && read n up < $gvx_state
+    if [ -z "$n" ] || [ "$up" != "$DISPLAY" ] || ! xdpyinfo -display :$n >/dev/null 2>&1; then
+        rm -f $gvx_state.out
+        ($gvx_native/x8proxy -display "$DISPLAY" > $gvx_state.out 2>>/tmp/.gvx-x8proxy.`id -u`.log &)
+        i=0; while [ ! -s $gvx_state.out ] && [ $i -lt 50 ]; do sleep 0.1; i=`expr $i + 1`; done
+        n=`sed -n 's/^://p' $gvx_state.out`
+        [ -n "$n" ] && echo "$n $DISPLAY" > $gvx_state
+    fi
+    if [ -n "$n" ]; then
+        echo "GVX: 8-bit display :$n (x8proxy) on $DISPLAY"
+        DISPLAY=:$n; export DISPLAY
+    else
+        echo "GVX: x8proxy did not start (see /tmp/.gvx-x8proxy.`id -u`.log)" >&2
+    fi
+    ;;
+xephyr)
+    gvx_state=/tmp/.gvx-nested-display.`id -u`
+    n=`cat $gvx_state 2>/dev/null`
+    if [ -z "$n" ] || ! xdpyinfo -display :$n >/dev/null 2>&1; then
+        n=20; while [ -e /tmp/.X11-unix/X$n ] || [ -e /tmp/.X$n-lock ]; do n=`expr $n + 1`; done
+        Xephyr :$n -screen ${GVX_GEOMETRY:-1280x1024}x8 -title "GlobalView (display :$n)" -nolisten tcp -no-host-grab >/dev/null 2>&1 &
+        i=0; while [ ! -S /tmp/.X11-unix/X$n ] && [ $i -lt 50 ]; do sleep 0.2; i=`expr $i + 1`; done
+        echo $n > $gvx_state
+        DISPLAY=:$n xsetroot -def >/dev/null 2>&1
+        # mwm must not force the keyboard focus onto its frame: GVX windows are globally
+        # active (WM_TAKE_FOCUS, input hint False) and set the focus themselves
+        if command -v mwm >/dev/null 2>&1; then
+            (DISPLAY=:$n mwm -xrm "Mwm*enforceKeyFocus: False" -xrm "Mwm*startupKeyFocus: False" </dev/null >/dev/null 2>&1 &)
+        else
+            for wm in olwm twm; do if command -v $wm >/dev/null 2>&1; then (DISPLAY=:$n $wm </dev/null >/dev/null 2>&1 &); break; fi; done
+        fi
+    fi
+    DISPLAY=unix:$n; export DISPLAY
+    echo "GVX: running on a nested 8-bit display ($DISPLAY)"
+    ;;
+esac
+unset gvx_mode gvx_dpy gvx_state gvx_native n up i

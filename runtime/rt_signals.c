@@ -1,3 +1,4 @@
+#include <execinfo.h>
 /*
  * rt_signals.c - Solaris signal semantics for translated guests.
  *
@@ -57,6 +58,7 @@ static int on_altstack;
 #define MAXARM 256
 static uint32_t armed[MAXARM];
 static int narmed;
+static int narmed_now(void) { return narmed; }
 uint32_t rt_sync_target;
 static void arm(uint32_t uc) { if (narmed < MAXARM) armed[narmed++] = uc; else rt_fatal(&rt_cpu, "too many nested signal deliveries"); }
 static int disarm(uint32_t uc)
@@ -114,12 +116,15 @@ static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32
 /* recent signal activity, dumped when a guest fault hits a wild address (cheap enough to
    keep on in every run; the full TR_SIGNALS trace is too slow for PCR's fault traffic) */
 #define SIGRING 64
-static struct sigev { char kind; uint8_t sig; uint32_t pc, o0, o7, sp; } sigring[SIGRING];
+static struct sigev { char kind; uint8_t sig; uint32_t pc, o0, o7, sp; int depth, armed; void *nfp; } sigring[SIGRING];
+static CPU *sigring_cpu = &rt_cpu;
+static int narmed_now(void);
 static unsigned sigring_n;
 static void sigrec(char kind, int s, uint32_t pc, uint32_t o0, uint32_t o7, uint32_t sp)
 {
     struct sigev *e = &sigring[sigring_n++ % SIGRING];
     e->kind = kind; e->sig = s; e->pc = pc; e->o0 = o0; e->o7 = o7; e->sp = sp;
+    e->depth = sigring_cpu ? sigring_cpu->depth : -1; e->armed = narmed_now(); e->nfp = __builtin_frame_address(0);
 }
 static void sigring_dump(const char *why)
 {
@@ -127,9 +132,17 @@ static void sigring_dump(const char *why)
     unsigned n = sigring_n < SIGRING ? sigring_n : SIGRING;
     for (unsigned i = sigring_n - n; i != sigring_n; i++) {
         struct sigev *e = &sigring[i % SIGRING];
-        rt_log("  %s sig %2d pc %08x o0 %08x o7 %08x sp %08x",
-               e->kind == 'D' ? "deliver   " : e->kind == 'R' ? "returned  " : "setcontext", e->sig, e->pc, e->o0, e->o7, e->sp);
+        rt_log("  %s sig %2d pc %08x o0 %08x o7 %08x sp %08x  depth %d armed %d nstack %p",
+               e->kind == 'D' ? "deliver   " : e->kind == 'R' ? "returned  " : "setcontext", e->sig, e->pc, e->o0, e->o7, e->sp,
+               e->depth, e->armed, e->nfp);
     }
+    /* the native frames (translated functions) leading to the fault: resolve the
+       "(+offset)" entries with nm/addr2line against the executable */
+    void *bt[48];
+    int nb = backtrace(bt, 48);
+    char **sy = backtrace_symbols(bt, nb);
+    for (int i = 0; sy && i < nb; i++) rt_log("  native #%d %s", i, sy[i]);
+    free(sy);
 }
 
 static void host_handler(int hs, siginfo_t *si, void *ucv)
@@ -149,8 +162,21 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
             if (acts[s].handler <= 1)
                 rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", hs == SIGSEGV ? "SIGSEGV" : "SIGBUS", ga, C->pc);
             uint32_t fpc = C->pc;
+            uint32_t *w0 = C->w;
             uint32_t r = deliver(C, s, si, fpc, ga, 1);
-            if (r == fpc) { C->pc = fpc; errno = saved_errno; return; }   /* retry the host access */
+            if (r == fpc) {   /* retry the host access */
+                /* The translated code resumes with its own window pointer (w0), but a
+                   handler that resumed through setcontext() rebuilt the context in the
+                   window it called from (deeper).  Move that window back to w0: otherwise
+                   w0's outs keep the handler's arguments, overlaid with the context's ins
+                   (%sp becomes %fp, and the next save tramples the caller's frame). */
+                if (C->w != w0) {
+                    memmove(w0, C->w, 24 * sizeof *w0);
+                    C->w = w0;
+                    C->wtop = w0;
+                }
+                C->pc = fpc; errno = saved_errno; return;
+            }
             jb_target = r;
             if (jbtop) siglongjmp(*jbstack[jbtop - 1], 1);
             rt_fatal(C, "fault redirect without dispatcher");
