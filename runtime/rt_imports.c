@@ -399,10 +399,15 @@ static uint32_t t_missing(CPU *C)
     rt_fatal(C, "unknown import called");
 }
 
+rt_thunk_fn rt_find_libc_thunk(const char *name);
+void rt_libc_init(CPU *C);
+
 rt_thunk_fn rt_find_thunk(const char *name)
 {
     for (const struct thunk *t = thunks; t->name; t++)
         if (!strcmp(t->name, name)) return t->fn;
+    rt_thunk_fn f = rt_find_libc_thunk(name);
+    if (f) return f;
     rt_log("warning: no implementation for imported function %s", name);
     return t_missing;
 }
@@ -421,8 +426,9 @@ void rt_imports_init(CPU *C)
         if (!strcmp(c->name, "errno")) g_errno_addr = c->addr;
         if (rt_trace & TR_THUNKS) rt_log("copy-relocated data %s at %08x (%u bytes)", c->name, c->addr, c->size);
     }
+    rt_libc_init(C);
     for (uint32_t i = 0; i < rt_nimp; i++) {
-        int found = 0;
+        int found = rt_find_libc_thunk(rt_imps[i].name) != 0;
         for (const struct thunk *t = thunks; t->name; t++) if (!strcmp(t->name, rt_imps[i].name)) found = 1;
         if (!found) rt_log("note: import %s has no native implementation yet", rt_imps[i].name);
     }

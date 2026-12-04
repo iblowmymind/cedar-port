@@ -1,0 +1,76 @@
+#!/bin/sh
+# activate.sh ROOT - make a mock-installed GVX tree live on this Linux host, the way
+# the XIST installer leaves a Solaris system: /opt/XSoft and the /XSoft, /xws, /wfw,
+# /online, /nal links, the xwssysu/xwssysg account (26784), plus the few Solaris
+# commands the GVX scripts call (/usr/openwin/bin/xhost, /usr/sbin/psrinfo).
+set -e
+ROOT=$(cd "${1:?usage: activate.sh ROOT}" && pwd)
+
+mkdir -p /opt
+ln -sfn "$ROOT/opt/XSoft" /opt/XSoft
+ln -sfn /opt/XSoft /XSoft
+ln -sfn "$ROOT/xws" /xws
+[ -e "$ROOT/opt/XSoft/GVX/msfilters" ] && ln -sfn /opt/XSoft/GVX/msfilters /wfw
+[ -e "$ROOT/opt/XSoft/online" ] && ln -sfn /opt/XSoft/online /online
+[ -e "$ROOT/opt/XSoft/nal" ] && ln -sfn /opt/XSoft/nal /nal
+
+getent group xwssysg >/dev/null || groupadd -g 26784 xwssysg
+getent passwd xwssysu >/dev/null || useradd -u 26784 -g 26784 -c GVX_User -d /tmp -s /bin/csh xwssysu
+
+# OpenWindows location used by startgvx/XWSScript
+mkdir -p /usr/openwin/bin /usr/openwin/lib
+for t in xhost xrdb xset xmodmap; do
+    p=$(command -v $t || true)
+    [ -n "$p" ] && ln -sfn "$p" /usr/openwin/bin/$t
+done
+
+# psrinfo: XWSScript starts one PCR virtual processor per on-line CPU
+cat > /usr/sbin/psrinfo <<'EOF'
+#!/bin/sh
+n=${GVX_VPS:-$(nproc)}
+i=0
+while [ $i -lt $n ]; do
+    echo "$i	on-line   since 01/01/98 00:00:00"
+    i=$((i+1))
+done
+EOF
+chmod 755 /usr/sbin/psrinfo
+
+# swap: Solaris "swap -s" summary (gvx checks for >= 65000 KB available virtual swap)
+cat > /usr/sbin/swap <<'SWAPEOF'
+#!/bin/sh
+# Solaris swap(1M) emulation from /proc/meminfo: -s summary and -l listing
+case "$1" in
+-l) awk '/SwapTotal/{t=$2}/SwapFree/{f=$2}END{print "swapfile             dev  swaplo blocks   free";
+     printf "/dev/swap            0,0      16 %d %d\n", t*2, f*2}' /proc/meminfo ;;
+*)  awk '/MemTotal/{mt=$2}/MemAvailable/{ma=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}
+     END{used=(mt-ma)+(st-sf); avail=ma+sf;
+         printf "total: %dk bytes allocated + %dk reserved = %dk used, %dk available\n", used*3/4, used/4, used, avail}' /proc/meminfo ;;
+esac
+SWAPEOF
+chmod 755 /usr/sbin/swap
+
+# Solaris-format commands that the GVX shell scripts parse (first on GVX's PATH)
+mkdir -p /usr/local/sunos/bin
+cat > /usr/local/sunos/bin/ipcs <<'IPCSEOF'
+#!/bin/sh
+# Solaris ipcs(1) output format ("T ID KEY MODE OWNER GROUP ..."), as parsed by XWSScript
+echo "IPC status from <running system> as of `date`"
+echo "T         ID      KEY        MODE        OWNER    GROUP"
+echo "Shared Memory:"
+awk 'NR>1 {printf "m %10d 0x%08x --rw-rw-rw- %8s %8s %d\n", $2, $1, $8, $9, $4}' /proc/sysvipc/shm |
+while read t id key mode uid gid sz; do
+    echo "$t $id $key $mode `getent passwd $uid | cut -d: -f1` `getent group $gid | cut -d: -f1` $sz"
+done
+echo "Semaphores:"
+awk 'NR>1 {printf "s %10d 0x%08x --ra-ra-ra- %8s %8s %d\n", $2, $1, $5, $6, $4}' /proc/sysvipc/sem |
+while read t id key mode uid gid n; do
+    echo "$t $id $key $mode `getent passwd $uid | cut -d: -f1` `getent group $gid | cut -d: -f1` $n"
+done
+IPCSEOF
+chmod 755 /usr/local/sunos/bin/ipcs
+
+# stale PCR symbol-table files from earlier runs (XWSScript removes its own)
+rm -f /tmp/ILsymtab.pid* 2>/dev/null || true
+
+echo "GVX activated from $ROOT"

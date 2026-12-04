@@ -11,7 +11,7 @@ import argparse, os, subprocess, sys, time, hashlib, concurrent.futures
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RT = os.path.join(os.path.dirname(HERE), 'runtime')
-RT_SRC = ['rt_core.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c']
+RT_SRC = ['rt_core.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c']
 
 
 def run(cmd):
@@ -62,7 +62,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         objs = list(ex.map(comp, srcs))
     print(f'compiled {len(srcs)} files in {time.time() - t0:.1f}s')
-    run([a.cc, '-o', a.out] + objs + ['-lm', '-lpthread', '-lquadmath'] + (['-static-pie'] if False else []))
+    run([a.cc, '-o', a.out] + objs + ['-lm', '-lquadmath', '-lX11'] + (['-static-pie'] if False else []))
     print(f'linked {a.out}')
 
 

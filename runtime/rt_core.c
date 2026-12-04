@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <ucontext.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <fcntl.h>
 
@@ -583,7 +584,8 @@ int main(int argc, char **argv, char **envp)
     const char *lf = getenv("GVX_LOG");
     if (lf) {
         /* keep the runtime's log on a descriptor the guest cannot see or close */
-        int fd = open(lf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        int fd = open(lf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+        if (fd >= 0) fchmod(fd, 0666);   /* shared by root and xwssysu processes */
         if (fd >= 0) {
             int hi = fcntl(fd, F_DUPFD_CLOEXEC, RT_RESERVED_FD);
             close(fd);

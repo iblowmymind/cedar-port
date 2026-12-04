@@ -94,7 +94,9 @@ class Installer:
         hl = self.r(linkname)
         os.makedirs(os.path.dirname(hl), exist_ok=True)
         if target.startswith('/'):
-            rel = os.path.relpath(self.r(target), os.path.dirname(hl))
+            # relative to the link's *real* directory (the parent may be reached via /XSoft)
+            rel = os.path.relpath(self.H(target) if self.exists(target) else self.r(target),
+                                  os.path.realpath(os.path.dirname(hl)))
         else:
             rel = target
         if os.path.lexists(hl):
