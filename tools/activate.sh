@@ -129,10 +129,13 @@ chmod 755 "$ROOT/opt/XSoft/GVX/native/modport"
 # Keyboard: GVX's keyboard files bind Star keys to vendor X keycodes (Sun, IBM AIX, SGI);
 # X.Org uses evdev keycodes.  Generate a PC-101 description for evdev from the IBM one and
 # make the gvx wrapper select it (GVX's XR_KEYBOARD) when the server's Return key is the
-# evdev keycode 36.  Other servers keep GVX's own detection.
+# evdev keycode 36.  Other servers keep GVX's own detection.  The typing block and layout
+# come from the Sun Type 5 description (a PC-style layout; see tools/mkkeyboard.py).
 BWS="$ROOT/opt/XSoft/GVX/system/bwsdata"
-if [ -f "$BWS/IBMUS101Keyboard.data" ] && [ ! -f "$BWS/LinuxPC101Keyboard.data" ]; then
-    python3 "$REPO/tools/mkkeyboard.py" "$BWS/IBMUS101Keyboard.data" 'ibm(rs6k-101)' "$BWS/LinuxPC101Keyboard.data" &&
+if [ -f "$BWS/IBMUS101Keyboard.data" ] && [ -f "$BWS/SunType5Keyboard.data" ] &&
+   ! grep -q 'typing block' "$BWS/LinuxPC101Keyboard.data" 2>/dev/null; then
+    python3 "$REPO/tools/mkkeyboard.py" "$BWS/IBMUS101Keyboard.data" 'ibm(rs6k-101)' "$BWS/LinuxPC101Keyboard.data" \
+        "$BWS/SunType5Keyboard.data" 'sun(type6)' &&
         chown --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data" &&
         chmod --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data"
 fi
