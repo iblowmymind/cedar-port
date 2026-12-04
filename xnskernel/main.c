@@ -12,6 +12,7 @@
  *   xnskernel [-d DRIVERDIR] [-a install.ap] [-f]       (-f: stay in the foreground)
  */
 #include "xnsk.h"
+#include <time.h>
 #include "xnsproto.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -534,6 +535,81 @@ static uint32_t le_reply(uint32_t q, uint32_t len, uint32_t prim)
     (void)q;
     return mp;
 }
+/* Deliver an Ethernet frame (payload pay/n) to endpoint o as DL_UNITDATA_IND from src */
+static void le_deliver(struct leep *o, const uint8_t *src, const uint8_t *dst, const uint8_t *pay, uint32_t n)
+{
+    uint32_t ind = le_reply(0, 28 + 16, DL_UNITDATA_IND);
+    uint32_t a = LD32(ind + B_RPTR);
+    ST32(a + 4, 8); ST32(a + 8, 28); ST32(a + 12, 8); ST32(a + 16, 36);
+    ST32(a + 20, dst[0] & 1);
+    memcpy(G2H(a + 28), dst, 6); ST16(a + 34, o->sap);
+    memcpy(G2H(a + 36), src, 6); ST16(a + 42, o->sap);
+    ST8(LD32(ind + B_DATAP) + DB_TYPE, M_PROTO);
+    uint32_t c = k_allocb(n, M_DATA);
+    memcpy(G2H(LD32(c + B_WPTR)), pay, n);
+    ST32(c + B_WPTR, LD32(c + B_WPTR) + n);
+    ST32(ind + B_CONT, c);
+    k_putnext(o->rq, ind);
+}
+
+/* An XNS time server station on the segment (every Xerox network had one; xnstime and
+   GlobalView's TimeServer ask it for the time and the local time parameters at startup).
+   XNS Time Protocol over Packet Exchange (client type 1) on socket 8: request {version 2,
+   type 1}; response {version 2, type 2, time (seconds since 1-Jan-1901 GMT), offset
+   direction (0 west, 1 east), offset hours, offset minutes, start and end of DST (day of
+   year, 0 = none), tolerance type (1 = milliseconds), tolerance}.  The time is the host
+   clock; the zone is the host's.  Returns 1 if the frame was a time request. */
+static const uint8_t timesrv_mac[6] = {0x02, 0x00, 0xaa, 0x7f, 0x01, 0xfe};
+static int le_time_server(struct leep *e, const uint8_t *f, uint32_t n)
+{
+    if (!e || n < 40 || f[5] != 4 /* PEX */ || (f[16] << 8 | f[17]) != 8 /* time socket */) return 0;
+    if ((f[34] << 8 | f[35]) != 1 /* client type: time */ || (f[38] << 8 | f[39]) != 1 /* request */) return 0;
+    uint8_t r[30 + 6 + 26];
+    memset(r, 0, sizeof r);
+    r[0] = r[1] = 0xff;                         /* no checksum */
+    r[2] = sizeof r >> 8; r[3] = sizeof r & 0xff;
+    r[5] = 4;
+    memcpy(r + 6, f + 18, 12);                  /* destination: the requester */
+    memcpy(r + 18, f + 6, 4);                   /* source: this network, */
+    memcpy(r + 22, timesrv_mac, 6);             /* the time server host, */
+    r[28] = 0; r[29] = 8;                       /* the time socket */
+    memcpy(r + 30, f + 30, 6);                  /* PEX id and client type */
+    uint8_t *t = r + 36;
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    long off = lt.tm_gmtoff;
+    uint32_t xt = (uint32_t)(now + 2177452800u);   /* 1901 epoch */
+    t[1] = 2; t[3] = 2;
+    t[4] = xt >> 24; t[5] = xt >> 16; t[6] = xt >> 8; t[7] = xt;
+    /* daylight saving: first and last day of this year's DST period (0 = none), from the
+       host zone, like the "LinuxLocal" entry tools/activate.sh adds to localTimeParameters */
+    {
+        int start = 0, end = 0, prev = -1, y = lt.tm_year;
+        for (int d = 0; d < 366; d++) {
+            struct tm q = {.tm_year = y, .tm_mon = 0, .tm_mday = 1 + d, .tm_hour = 12, .tm_isdst = -1};
+            time_t tt = mktime(&q);
+            struct tm r;
+            localtime_r(&tt, &r);
+            if (r.tm_year != y) break;
+            if (prev == 0 && r.tm_isdst > 0) start = r.tm_yday;
+            if (prev > 0 && r.tm_isdst <= 0) end = r.tm_yday;
+            if (r.tm_isdst <= 0 && d == 0) off = r.tm_gmtoff;   /* standard offset */
+            prev = r.tm_isdst;
+        }
+        t[14] = start >> 8; t[15] = start & 0xff;
+        t[16] = end >> 8; t[17] = end & 0xff;
+    }
+    t[9] = off >= 0;                            /* 1 = east of Greenwich (standard time) */
+    if (off < 0) off = -off;
+    t[11] = off / 3600; t[13] = off % 3600 / 60;
+    t[19] = 1;                                  /* tolerance in milliseconds */
+    t[25] = 10;
+    if (rt_trace & TR_FILES) rt_log("xnsk: time server: answered time request from socket %02x%02x", f[28], f[29]);
+    le_deliver(e, timesrv_mac, le_mac, r, sizeof r);
+    return 1;
+}
+
 static void le_ok(uint32_t q, uint32_t prim)
 {
     uint32_t mp = le_reply(q, 8, DL_OK_ACK);
@@ -623,6 +699,27 @@ static uint32_t le_wput(CPU *C)
         uint8_t dst[8] = {0};
         memcpy(dst, G2H(p + doff), dlen < 8 ? dlen : 8);
         uint32_t data = LD32(mp + B_CONT);
+        if (rt_trace & TR_FILES && data && LD32(data + B_WPTR) - LD32(data + B_RPTR) >= 30) {
+            /* IDP header: checksum, length, transport control, packet type, dest (net, host,
+               socket), source (net, host, socket) */
+            const uint8_t *h = G2H(LD32(data + B_RPTR));
+            rt_log("xnsk: le tx to %02x%02x%02x%02x%02x%02x: IDP len %u type %u %02x%02x%02x%02x/%02x%02x%02x%02x%02x%02x/%02x%02x"
+                   " <- socket %02x%02x", dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], h[2] << 8 | h[3], h[5],
+                   h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15], h[16], h[17], h[28], h[29]);
+        }
+        if (data && e && e->sap == 0x600 && (dst[0] & 1)) {   /* broadcast IDP */
+            uint8_t frame[1536];
+            uint32_t n = 0;
+            for (uint32_t b = data; b && n < sizeof frame; b = LD32(b + B_CONT)) {
+                uint32_t len = LD32(b + B_WPTR) - LD32(b + B_RPTR);
+                if (len > sizeof frame - n) len = sizeof frame - n;
+                memcpy(frame + n, G2H(LD32(b + B_RPTR)), len);
+                n += len;
+            }
+            if (rt_trace & TR_FILES && n >= 40 && frame[5] == 4)
+                rt_log("xnsk: PEX broadcast to socket %u, client type %u", frame[16] << 8 | frame[17], frame[34] << 8 | frame[35]);
+            le_time_server(e, frame, n);
+        }
         for (int i = 1; i < 32; i++) {
             struct leep *o = &leeps[i];
             if (!o->used || !o->bound || o == e || (e && o->sap != e->sap)) continue;

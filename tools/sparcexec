@@ -12,10 +12,12 @@ REPO=@REPO@
 cache=${GVX_EXECCACHE:-/opt/XSoft/GVX/native}
 k=$(sha1sum < "$f" | cut -c1-40)
 exe=$cache/exec-$k
-if [ ! -x "$exe" ]; then
+# a translation linked with an older runtime is rebuilt (the runtime is where fixes land)
+stale() { [ ! -x "$exe" ] || [ -n "$(find "$REPO/runtime" -newer "$exe" -name '*.[ch]' 2>/dev/null | head -1)" ]; }
+if stale; then
     (
         flock 9
-        if [ ! -x "$exe" ]; then
+        if stale; then
             echo "$(date +%T) translating $f -> $exe" >&2
             python3 "$REPO/translator/build.py" "$f" "$exe.tmp$$" --work "$cache/build-$k" >&2 &&
                 chmod 755 "$exe.tmp$$" && mv "$exe.tmp$$" "$exe"

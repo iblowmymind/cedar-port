@@ -204,14 +204,46 @@ static uint32_t t_select(CPU *C)
 
 /* ------------------------------------------------------------------ guest heap */
 static uint32_t heap_cur, heap_end;
-static uint32_t freelist[32];   /* size classes: 16 << k */
+#define FREEMARK 0x100u   /* in a block header's size class while the block is free */
+static uint32_t freelist[32];
+static struct { uint32_t lo, hi; } heaps[256];   /* chunks the guest heap was carved from */
+static int nheaps;
+/* GVX_HEAPWATCH=addr: log allocation and release of that block with the guest caller */
+static uint32_t heapwatch = 1;
+static void hw(const char *what, uint32_t p, uint32_t n)
+{
+    if (heapwatch == 1) { const char *e = getenv("GVX_HEAPWATCH"); heapwatch = e ? strtoul(e, NULL, 16) : 0; }
+    if (heapwatch && p == heapwatch) {
+        uint32_t off = 0;
+        const char *fn = rt_symname(rt_cpu.w[15], &off);
+        rt_log("heapwatch: %s %08x (%u) from %08x (%s+%#x)", what, p, n, rt_cpu.w[15], fn ? fn : "?", off);
+    }
+}
+static int in_heap(uint32_t a)
+{
+    for (int i = 0; i < nheaps; i++) if (a >= heaps[i].lo && a + 16 <= heaps[i].hi) return 1;
+    return 0;
+}   /* size classes: 16 << k */
 static int sclass(uint32_t n) { int k = 0; while ((16u << k) < n + 8) k++; return k; }
 uint32_t rt_gmalloc(uint32_t n)
 {
+    if (n > 0x40000000u) {   /* more than the guest address space can hold: fail like Solaris */
+        rt_log("malloc(%u): refused (too large)", n);
+        return 0;
+    }
     int k = sclass(n);
     if (k < 32 && freelist[k]) {
-        uint32_t b = freelist[k];
-        freelist[k] = LD32(b + 8);
+        uint32_t b = freelist[k], nb = LD32(b + 8);
+        /* the link lives in the freed block's data: a program that writes to memory it
+           already freed (harmless with Solaris malloc's layout) breaks it.  Check the next
+           block's header before trusting it, and drop the rest of the list if it is bad. */
+        if (nb && (!in_heap(nb) || LD32(nb) != ((uint32_t)k | FREEMARK) || LD32(nb + 4) != 16u << k)) {
+            rt_log("malloc: free list %d damaged after block %08x (link %08x; write after free?) - dropped", k, b + 8, nb);
+            nb = 0;
+        }
+        freelist[k] = nb;
+        ST32(b, (uint32_t)k);
+        hw("malloc (reused)", b + 8, n);
         return b + 8;
     }
     uint32_t sz = k < 32 ? 16u << k : ((n + 8 + 4095) & ~4095u);
@@ -221,17 +253,31 @@ uint32_t rt_gmalloc(uint32_t n)
         if (!a || rt_map_fixed(a, chunk, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == (void *)-1)
             return 0;
         heap_cur = a; heap_end = a + chunk;
+        if (nheaps < 256) { heaps[nheaps].lo = a; heaps[nheaps].hi = a + chunk; nheaps++; }
     }
     uint32_t b = heap_cur;
     heap_cur += sz;
     ST32(b, (uint32_t)k); ST32(b + 4, sz);
+    hw("malloc", b + 8, n);
     return b + 8;
 }
 static void gfree(uint32_t p)
 {
     if (!p) return;
+    if (!in_heap(p - 8)) { rt_log("free(%08x): not in the heap - ignored", p); return; }
     uint32_t b = p - 8, k = LD32(b);
-    if (k < 32) { ST32(b + 8, freelist[k]); freelist[k] = b; }
+    if (k & FREEMARK) {   /* Solaris malloc ignores freeing a free block; so must we */
+        static int nd;
+        if (nd++ < 20) rt_log("free(%08x): block is already free - ignored", p);
+        return;
+    }
+    /* only blocks rt_gmalloc made go back on a free list (a bad free would corrupt it) */
+    if (k >= 32 ? LD32(b + 4) < 4096 || (LD32(b + 4) & 4095) : LD32(b + 4) != 16u << k) {
+        rt_log("free(%08x): not a heap block (header %08x %08x) - ignored", p, k, LD32(b + 4));
+        return;
+    }
+    hw("free", p, 0);
+    if (k < 32) { ST32(b, k | FREEMARK); ST32(b + 8, freelist[k]); freelist[k] = b; }
 }
 static uint32_t gsize(uint32_t p) { return LD32(p - 8 + 4) - 8; }
 static uint32_t gstrdup(const char *s) { uint32_t p = rt_gmalloc(strlen(s) + 1); strcpy((char *)G2H(p), s); return p; }
@@ -1145,7 +1191,18 @@ static uint32_t t_setbuf(CPU *C) { RETURN(0); }
 static uint32_t t_isupper(CPU *C) { RETURN(isupper((int)A(0)) ? 1 : 0); }
 static uint32_t t_rewind(CPU *C) { FILE *f = hf(A(0)); if (f) { rewind(f); gfl(A(0), f); } RETURN(0); }
 static uint32_t t___flsbuf(CPU *C) { FILE *f = hf(A(1)); RETURN(f ? fputc((int)A(0) & 0xff, f) : -1); }
-static uint32_t t_ulimit(CPU *C) { RETURN(A(0) == 1 ? 0x7fffffff / 512 : 0x7fffffff); }
+/* ulimit: 1 UL_GETFSIZE (512-byte blocks), 2 UL_SETFSIZE, 3 UL_GMEMLIM (highest brk),
+   4 UL_GDESLIM (descriptor limit) */
+static uint32_t t_ulimit(CPU *C)
+{
+    switch (A(0)) {
+    case 1: RETURN(0x7fffffff / 512);
+    case 2: RETURN(A(1));
+    case 3: RETURN(0xdf000000u);
+    case 4: RETURN(rt_nofile_cur);
+    }
+    return fail_errno(C, EINVAL);
+}
 static uint32_t t____errno(CPU *C) { RETURN(errno_addr); }
 static uint32_t t_setlocale(CPU *C) { static uint32_t c; if (!c) c = gstrdup("C"); RETURN(c); }
 static uint32_t t_vprintf(CPU *C)
@@ -1323,16 +1380,16 @@ static uint32_t t_gvx_timeStamp(CPU *C)
 static uint32_t optarg_addr, optind_addr, opterr_addr, optopt_addr;
 static uint32_t t_getopt(CPU *C)
 {
-    static int sp = 1;
+    static int sp = 1, own_ind = 1;   /* optind of a program that does not reference it */
     int argc = (int)A(0);
     uint32_t argv = A(1);
     const char *opts = (const char *)G2H(A(2));
-    int ind = optind_addr ? (int)LD32(optind_addr) : 1;
+    int ind = optind_addr ? (int)LD32(optind_addr) : own_ind;
     if (sp == 1) {
         if (ind >= argc || !LD32(argv + 4 * ind)) RETURN(-1);
         const char *a = (const char *)G2H(LD32(argv + 4 * ind));
         if (a[0] != '-' || a[1] == 0) RETURN(-1);
-        if (!strcmp(a, "--")) { if (optind_addr) ST32(optind_addr, ind + 1); RETURN(-1); }
+        if (!strcmp(a, "--")) { if (optind_addr) ST32(optind_addr, ind + 1); own_ind = ind + 1; RETURN(-1); }
     }
     uint32_t argp = LD32(argv + 4 * ind);
     const char *a = (const char *)G2H(argp);
@@ -1344,6 +1401,7 @@ static uint32_t t_getopt(CPU *C)
         if (err && opts[0] != ':') fprintf(stderr, "%s: illegal option -- %c\n", (const char *)G2H(LD32(argv)), c);
         if (!a[++sp]) { ind++; sp = 1; }
         if (optind_addr) ST32(optind_addr, ind);
+        own_ind = ind;
         RETURN('?');
     }
     if (o[1] == ':') {
@@ -1353,6 +1411,7 @@ static uint32_t t_getopt(CPU *C)
                 fprintf(stderr, "%s: option requires an argument -- %c\n", (const char *)G2H(LD32(argv)), c);
             sp = 1;
             if (optind_addr) ST32(optind_addr, ind);
+            own_ind = ind;
             RETURN(opts[0] == ':' ? ':' : '?');
         } else { if (optarg_addr) ST32(optarg_addr, LD32(argv + 4 * ind)); ind++; }
         sp = 1;
@@ -1361,6 +1420,7 @@ static uint32_t t_getopt(CPU *C)
         if (optarg_addr) ST32(optarg_addr, 0);
     }
     if (optind_addr) ST32(optind_addr, ind);
+    own_ind = ind;
     RETURN(c);
 }
 

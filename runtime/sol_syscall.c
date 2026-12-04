@@ -120,6 +120,10 @@ const char *rt_sol_exec_path(const char *p)
     static const char solsh[] = "/usr/local/sunos/bin/sh";
     if (!strcmp(p, "/bin/sh") || !strcmp(p, "/sbin/sh") || !strcmp(p, "/usr/bin/sh"))
         if (access(solsh, X_OK) == 0) return solsh;
+    /* date(1): xnstime -s sets the clock from the XNS time service with it; the wrapper
+       accepts the Solaris argument forms but leaves the host clock alone */
+    static const char soldate[] = "/usr/local/sunos/bin/date";
+    if ((!strcmp(p, "/bin/date") || !strcmp(p, "/usr/bin/date")) && access(soldate, X_OK) == 0) return soldate;
     return p;
 }
 

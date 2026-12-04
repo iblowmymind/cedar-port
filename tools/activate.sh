@@ -82,6 +82,22 @@ done
 IPCSEOF
 chmod 755 /usr/local/sunos/bin/ipcs
 
+# Solaris date(1) for translated programs: xnstime -s runs "date mmddHHMM[[cc]yy]" to set
+# the clock from the XNS time service.  The host clock is kept (it is the time source the
+# loopback XNS network serves anyway); the request is only logged.  xnstime 1.x formats the
+# year as tm_year, so 2000 and later arrive as 3 digits (126 = 2026).
+cat > /usr/local/sunos/bin/date <<'DATEEOF'
+#!/bin/sh
+case "$1" in
+[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+    echo "$(/bin/date +%T) date: clock set request '$1' from $(cat /proc/$PPID/comm 2>/dev/null) ignored; host clock: $(/bin/date)" >> /opt/XSoft/logs/date.log 2>/dev/null
+    /bin/date
+    exit 0 ;;
+esac
+exec /bin/date "$@"
+DATEEOF
+chmod 755 /usr/local/sunos/bin/date
+
 # Solaris /bin/sh (Bourne shell) semantics for "sh -c" commands spawned by GVX: a failing
 # special built-in such as cd aborts the non-interactive shell.  The runtime runs this in
 # place of /bin/sh for translated programs.
@@ -121,6 +137,37 @@ if [ -f "$BWS/IBMUS101Keyboard.data" ] && [ ! -f "$BWS/LinuxPC101Keyboard.data" 
         chmod --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data"
 fi
 GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
+# Display: GlobalView 2.x draws for monochrome and 8-bit PseudoColor framebuffers with
+# Sun's default colormap (white is pixel 0, black pixel 1): its raster code stores ink bits
+# as pixel values, and it cannot initialise a 24-bit screen.  On any other display the gvx
+# wrapper runs GlobalView in a nested 8-bit Xephyr screen (which allocates white 0, black 1)
+# with a window manager, as the Workspace User Guide requires.  GVX_NESTED=no disables it;
+# GVX_GEOMETRY sets the size (default 1280x1024).
+if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: display' "$GVXW"; then
+    tmpw=$(mktemp)
+    awk 'BEGIN{done=0} (/^# gvx-port: keyboard/ || /^exec /) && !done {
+      done=1
+      print "# gvx-port: display - an 8-bit PseudoColor screen with white = pixel 0 (see tools/activate.sh)"
+      print "case \" $* \" in *\" -cleanup \"*) GVX_NESTED=no;; esac   # no display needed"
+      print "if [ \"$GVX_NESTED\" != no ] && command -v Xephyr >/dev/null 2>&1; then"
+      print "    gvx_dpy=`xdpyinfo 2>/dev/null`"
+      print "    if ! echo \"$gvx_dpy\" | grep -q \"depth of root window: *8 planes\" || ! echo \"$gvx_dpy\" | grep -q \"black 1, white 0\"; then"
+      print "        gvx_state=/tmp/.gvx-nested-display.`id -u`"
+      print "        n=`cat $gvx_state 2>/dev/null`"
+      print "        if [ -z \"$n\" ] || ! xdpyinfo -display :$n >/dev/null 2>&1; then   # none left from an earlier run"
+      print "            n=20; while [ -e /tmp/.X11-unix/X$n ] || [ -e /tmp/.X$n-lock ]; do n=`expr $n + 1`; done"
+      print "            Xephyr :$n -screen ${GVX_GEOMETRY:-1280x1024}x8 -title \"GlobalView (display :$n)\" -nolisten tcp -no-host-grab >/dev/null 2>&1 &"
+      print "            i=0; while [ ! -S /tmp/.X11-unix/X$n ] && [ $i -lt 50 ]; do sleep 0.2; i=`expr $i + 1`; done"
+      print "            echo $n > $gvx_state"
+      print "            DISPLAY=:$n xsetroot -def >/dev/null 2>&1"
+      print "            for wm in mwm olwm twm; do if command -v $wm >/dev/null 2>&1; then (DISPLAY=:$n $wm </dev/null >/dev/null 2>&1 &); break; fi; done"
+      print "        fi"
+      print "        DISPLAY=unix:$n; export DISPLAY"
+      print "        echo \"GVX: running on a nested 8-bit display ($DISPLAY)\""
+      print "    fi"
+      print "fi"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
+    rm -f "$tmpw"
+fi
 if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: keyboard' "$GVXW"; then
     tmpw=$(mktemp)
     awk '/^exec /{print "# gvx-port: keyboard - X.Org evdev servers need the generated PC-101 keyboard file";
@@ -128,6 +175,35 @@ if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: ke
                   print "    XR_KEYBOARD=LinuxPC101Keyboard.data; export XR_KEYBOARD";
                   print "fi"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
     rm -f "$tmpw"
+fi
+
+# Local time zone: GlobalView keeps its zone in misc/localTimeZone, an entry of
+# misc/localTimeParameters ("name EAST|WEST NORTH|SOUTH hours dststart dstend minutes",
+# DST as days of the year).  Describe the host's zone there as "LinuxLocal" and select it,
+# so GlobalView shows the host's local time and agrees with the network time server
+# (xnskernel announces the same parameters).  Zone names are 10 characters.
+LTP="$ROOT/opt/XSoft/GVX/misc/localTimeParameters"
+if [ -f "$LTP" ]; then
+    python3 - "$LTP" "$ROOT/opt/XSoft/GVX/misc/localTimeZone" <<'TZEOF'
+import sys, time
+ltp, ltz = sys.argv[1], sys.argv[2]
+y = time.localtime().tm_year
+days = [time.localtime(time.mktime((y, 1, 1 + d, 12, 0, 0, 0, 0, -1))) for d in range(366)]
+std = [t for t in days if t.tm_isdst == 0] or days
+off = -time.timezone if not std else std[0].tm_gmtoff
+start = end = 0
+for d in range(1, len(days)):
+    if days[d].tm_isdst > 0 and days[d - 1].tm_isdst <= 0: start = days[d].tm_yday
+    if days[d].tm_isdst <= 0 and days[d - 1].tm_isdst > 0: end = days[d].tm_yday
+south = start > end > 0
+entry = 'LinuxLocal %s %s %02d %03d %03d %02d' % ('EAST' if off >= 0 else 'WEST', 'SOUTH' if south else 'NORTH',
+                                                   abs(off) // 3600, start, end, abs(off) % 3600 // 60)
+lines = [l for l in open(ltp).read().splitlines() if not l.startswith(('LinuxHost ', 'LinuxLocal '))]
+term = [i for i, l in enumerate(lines) if l.startswith('XXXXXXXXXX')]
+lines.insert(term[0] if term else len(lines), entry)
+open(ltp, 'w').write('\n'.join(lines) + '\n')
+open(ltz, 'w').write('LinuxLocal\n')
+TZEOF
 fi
 
 # SPARC executables outside the ported tree (helpers stored in the NS volume) run through
@@ -176,6 +252,15 @@ if [ -x "$ROOT/opt/XSoft/GVX/native/xnskernel" ] && [ -d "$ROOT/kernel/drv" ]; t
     if [ -x $COMM/xnsup ] && ! pgrep -f "$COMM/tihelper" >/dev/null 2>&1; then
         (cd / && GVX_LOG=/opt/XSoft/logs/xnsup.log setsid /bin/csh -f $COMM/xnsup </dev/null >>/opt/XSoft/logs/xnsup.log 2>&1 &)
         echo "XNS: xnsup started (domain $XNS_DOMAIN, organization $XNS_ORG; log /opt/XSoft/logs/xnsup.log)"
+    fi
+    # GVX needs the TI variables tihelper sets (ti_init_info) before it starts
+    for i in $(seq 1 30); do pgrep -f "$COMM/tihelper" >/dev/null 2>&1 && break; sleep 1; done
+    pgrep -f "$COMM/tihelper" >/dev/null 2>&1 || echo "warning: tihelper is not running; see /opt/XSoft/logs/xnsup.log"
+    # Shared Document Services: the Genesis file (first Clearinghouse on this network);
+    # the Clearinghouse itself is then initialized from GlobalView (Initialize Network)
+    if [ -x /opt/XSoft/SDS/bin/init_genesis ] && [ ! -f /opt/XSoft/SDS/system/Genesis ]; then
+        (cd / && GVX_LOG=/opt/XSoft/logs/init_genesis.log /opt/XSoft/SDS/bin/init_genesis) &&
+            echo "SDS: Genesis file created ($(grep NetworkNumber /opt/XSoft/SDS/system/Genesis))"
     fi
 fi
 
