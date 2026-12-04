@@ -902,4 +902,9 @@ const uint32_t rt_nimp = 0;
 const struct { uint32_t pc; const char *name; } rt_imps[1];
 const uint32_t rt_ncopy = 0;
 const struct { uint32_t addr, size; const char *name; } rt_copies[1];
+/* a native program: no embedded SPARC image */
+#if HOST_MACOS
+__asm__(".section __TEXT,__const\n.globl _rt_image\n.globl _rt_image_end\n_rt_image:\n_rt_image_end:\n.text");
+#else
 __asm__(".section .rodata\n.globl rt_image\n.globl rt_image_end\nrt_image:\nrt_image_end:\n.previous");
+#endif
