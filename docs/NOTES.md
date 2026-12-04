@@ -186,3 +186,20 @@ to get a standalone workstation.  Three more pieces were needed:
   Clearinghouse (Admin:Home:Xerox), and Directory > Network lists the Xerox organization
   (docs/clearinghouse-network-directory.png).  Before the Clearinghouse exists, the logon
   falls back to the local workstation account.
+
+## Intermittent startup crashes: window after a synchronous fault (Dec 4, 17:45)
+The crashes at different places (`select` returning through `___errno` with o0 -1,
+XR_SetThreadReady with l1 0 after a call, a guest SIGSEGV in ObjAllocImpl.MarkInterval)
+had one cause.  A synchronous fault in translated code, typically a GC
+write-protection fault, is delivered to PCR's guest handler, and that handler resumes
+through `setcontext()`.  rt_setcontext rebuilds the context in the window the
+handler called it from, one window deeper (w0-16).  The host then retries the faulting
+instruction, but the translated function keeps using its own window pointer w0.  With
+overlapping windows, w0's outs then held the context's ins: %sp became %fp, so the next
+`save` overwrote the caller's register save area.  The caller later refilled garbage
+locals, and o0..o7 were wrong.  host_handler now moves the rebuilt window back to w0
+(memmove 24 words; wtop = w0) before the retry.  Asynchronous delivery at POLL points
+was already correct because POLL reloads `w` from C->w.
+The crash ring dump also records native depth, armed contexts and a native backtrace.
+Measured with a crash-rate harness: before the fix, 2 of 6 boots failed; after it, see
+the commit log.
