@@ -137,3 +137,12 @@ cache must be (re)filled after newAppls install (tools/modport.py scan).
   threads, resumes it at the entry with o0 = -1, and select then dereferences -1.  The
   runtime keeps a ring of recent signal deliveries/setcontexts and dumps it on faults at
   wild addresses ("recent signal activity" in gvxport.log).
+
+## Loader check (Dec 4, 14:40)
+
+docs/loader/*.png: the Application Loader opened from a desktop copy of the Loader icon,
+every page (plus the rows page-down skips).  All applications are RUNNING with Auto Run;
+Document Viewer is IDLE by design (the read-only counterpart of the Document Editor).
+Licensing (gvxport.log, gvx.initiator): 19 of 20 checkouts succeed from license.dat with
+no grace period; GVX_DBAW (GV Database Access) is not in the supplied license.dat (it has
+DocuTeam_DBAW, a different product), so that one feature runs under the 6-day grace period.
