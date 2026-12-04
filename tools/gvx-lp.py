@@ -26,6 +26,7 @@ import glob, importlib.util, os, re, shutil, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.realpath(__file__))
 FONT_DIRS = [os.environ.get('GVX_PSFONTS', ''), '/opt/XSoft/GVX/psfonts', os.path.join(HERE, 'psfonts')]
 PDF_DEST = 'GlobalView_PDF'
+DROP = os.environ.get('GVX_PRINT_DROP', '/tmp/.gvx-printer/jobs')
 HOST_LP = [p for p in ('/usr/bin/lp', '/usr/local/bin/lp', '/opt/homebrew/bin/lp')
            if os.path.exists(p) and os.path.realpath(p) != os.path.realpath(__file__)]
 LOG = f'/tmp/.gvx-lp.{os.getuid()}.log'
@@ -107,8 +108,10 @@ def embed_fonts(ps, idx):
 # destinations ---------------------------------------------------------------------------
 def to_pdf(ps_path, pdf_path):
     if shutil.which('gs'):
-        cmd = ['gs', '-q', '-dSAFER', '-dNOPAUSE', '-dBATCH', '-sDEVICE=pdfwrite',
-               '-dAutoRotatePages=/PageByPage', f'-sOutputFile={pdf_path}', ps_path]
+        # GlobalView's "Default" paper size leaves the page size to the printer: US Letter,
+        # as on the Xerox/Sun printers it shipped for, unless GVX_PAPER says otherwise (a4, ...)
+        cmd = ['gs', '-q', '-dSAFER', '-dNOPAUSE', '-dBATCH', '-sDEVICE=pdfwrite', '-dAutoRotatePages=/None',
+               '-sPAPERSIZE=' + os.environ.get('GVX_PAPER', 'letter'), f'-sOutputFile={pdf_path}', ps_path]
     elif shutil.which('ps2pdf'):
         cmd = ['ps2pdf', ps_path, pdf_path]
     elif os.path.exists('/usr/bin/pstopdf'):                 # macOS up to 13
@@ -155,9 +158,12 @@ def main():
             continue
         files.append(a)
     data = b''.join(open(f, 'rb').read() for f in files) if files else sys.stdin.buffer.read()
-    is_ps = data.lstrip()[:2] == b'%!'
+    # GlobalView frames its PostScript with ^D (end of job on serial PostScript printers)
+    data = data.strip(b'\x04\r\n')
+    is_ps = data.lstrip(b'\x04 \t\r\n')[:2] == b'%!'
     used = []
     if is_ps:
+        data = data.replace(b'\r\n', b'\n')
         data, used = embed_fonts(data, font_index())
     fd, ps = tempfile.mkstemp(prefix='gvx-lp-', suffix='.ps' if is_ps else '.txt')
     with os.fdopen(fd, 'wb') as f:
@@ -171,18 +177,24 @@ def main():
         pdf = ps[:ps.rfind('.')] + '.pdf'
         if is_ps and to_pdf(ps, pdf):
             os.unlink(ps)
-            if os.fork() == 0:            # GlobalView waits for lp: present in the background
-                os.setsid()
-                try:
-                    present(pdf)
-                finally:
-                    os._exit(0)
+            out = pdf
         else:
-            os.makedirs(os.path.expanduser('~/Desktop'), exist_ok=True)
-            out = os.path.join(os.path.expanduser('~/Desktop'), 'GlobalView ' + time.strftime('%Y-%m-%d %H.%M.%S') +
-                               os.path.splitext(ps)[1])
-            shutil.move(ps, out)
-            log(f'no PostScript to PDF converter (install Ghostscript); kept {out}')
+            out = ps
+            log('no PostScript to PDF converter (install Ghostscript): handing on ' + ('PostScript' if is_ps else 'text'))
+        # GlobalView runs lp as its own user (xwssysu): the desktop user's print daemon
+        # (tools/gvx-printd.py) picks the file up from its drop directory and presents it
+        if os.path.isdir(DROP) and os.access(DROP, os.W_OK):
+            dst = os.path.join(DROP, f'{dest}-{n}-{os.getpid()}' + os.path.splitext(out)[1])
+            shutil.move(out, dst + '.part')
+            os.chmod(dst + '.part', 0o666)
+            os.rename(dst + '.part', dst)
+            log(f'handed {dst} to gvx-printd')
+        elif os.fork() == 0:            # no daemon: present it ourselves, in the background
+            os.setsid()
+            try:
+                present(out)
+            finally:
+                os._exit(0)
     else:
         cmd = [HOST_LP[0], '-d', dest, '-n', str(copies)] + (['-t', title] if title else [])
         for o in opts:

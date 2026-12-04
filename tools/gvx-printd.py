@@ -5,7 +5,9 @@ GlobalView's Local Printing.
 
 GlobalView's HP LaserJet III print manager writes PCL to /dev/bpp0, the Sun parallel
 port; the runtime opens PATH (a FIFO, default /tmp/.gvx-printer/bpp0, or $GVX_PRINTER_DEV)
-instead and answers the port's ioctls as a ready printer.  Jobs printed while no daemon
+instead and answers the port's ioctls as a ready printer.  UNIX Printing jobs to the
+GlobalView_PDF destination arrive as PDFs in jobs/ beside the FIFO (tools/gvx-lp.py runs as
+GlobalView's user and leaves them there) and are presented the same way.  Jobs printed while no daemon
 was listening were spooled to spool-*.pcl next to the FIFO; they are rendered at start.  This daemon reads the FIFO, cuts the
 stream into jobs (a job ends when the printer is closed, or after 4 s without data),
 renders each job with pcl2pdf.py at the paper size the job selected (the Local Printer's
@@ -22,7 +24,7 @@ paper size setting in GlobalView), and hands the PDF to the host:
 GVX_PRINT_ACTION=save|dialog|none overrides the choice; GVX_PRINT_DIR sets where PDFs are
 saved.  --once FILE renders and presents one PCL file and exits (for testing).
 """
-import os, select, shutil, subprocess, sys, tempfile, time
+import os, select, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PCL2PDF = os.path.join(HERE, 'pcl2pdf.py')
@@ -148,11 +150,33 @@ def job_done(data, keep_pcl):
     os.unlink(pcl)
     if pdf:
         # present in the background so the next job is not held up by an open dialog
-        if os.fork() == 0:
+        threading.Thread(target=present, args=(pdf,), daemon=True).start()
+
+
+def watch_drop(drop):
+    """UNIX Printing jobs: tools/gvx-lp.py (run by GlobalView as its own user) leaves the
+    finished PDF here for the desktop user's daemon to present."""
+    while True:
+        try:
+            names = sorted(os.listdir(drop))
+        except OSError:
+            names = []
+        for f in names:
+            if f.endswith('.part') or f.startswith('.'):
+                continue
+            p = os.path.join(drop, f)
+            fd, own = tempfile.mkstemp(prefix='gvx-print-', suffix=os.path.splitext(f)[1])
+            os.close(fd)
             try:
-                present(pdf)
-            finally:
-                os._exit(0)
+                shutil.copyfile(p, own)
+                os.unlink(p)
+            except OSError as e:
+                log(f'cannot take {p}: {e}')
+                os.unlink(own)
+                continue
+            log(f'UNIX Printing job {f}')
+            threading.Thread(target=present, args=(own,), daemon=True).start()
+        time.sleep(2)
 
 
 def main():
@@ -184,6 +208,13 @@ def main():
         os.chmod(dev, 0o666)   # the print manager runs as GlobalView's user (xwssysu)
     except OSError:
         pass
+    drop = os.path.join(d, 'jobs')
+    os.makedirs(drop, exist_ok=True)
+    try:
+        os.chmod(drop, 0o777)            # gvx-lp.py writes here as GlobalView's user
+    except OSError:
+        pass
+    threading.Thread(target=watch_drop, args=(drop,), daemon=True).start()
     log(f'virtual LaserJet on {dev}')
     for f in sorted(os.listdir(d)):
         if f.startswith('spool-') and f.endswith('.pcl'):
@@ -205,11 +236,6 @@ def main():
             data += chunk
         os.close(fd)
         job_done(bytes(data), keep_pcl)
-        try:
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
-        except ChildProcessError:
-            pass
 
 
 if __name__ == '__main__':

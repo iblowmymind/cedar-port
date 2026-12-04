@@ -165,9 +165,12 @@ cp "$REPO/tools/gvx-printd.py" "$REPO/tools/pcl2pdf.py" "$NATIVE/"
 cp "$REPO/tools/gvx-lp.py" "$REPO/tools/gvx-printers.sh" "$NATIVE/"
 chmod +x "$NATIVE/gvx-printers.sh"
 printf '#!/bin/sh\nexec %s /opt/XSoft/GVX/native/gvx-lp.py "$@"\n' "$(command -v python3 || echo python3)" > "$NATIVE/lp"
-chmod 755 "$NATIVE/lp"
-mkdir -p "$ROOT/opt/XSoft/GVX/lp/printers" && chmod 1777 "$ROOT/opt/XSoft/GVX/lp/printers"
-sh "$NATIVE/gvx-printers.sh" "$ROOT/opt/XSoft/GVX/lp/printers"
+for c in lpstat cancel; do   # the host's CUPS commands when there are any
+    printf '#!/bin/sh\nfor p in /usr/bin/%s /usr/local/bin/%s /opt/homebrew/bin/%s; do [ -x "$p" ] && exec "$p" "$@"; done\nexit 0\n' $c $c $c > "$NATIVE/$c"
+done
+chmod 755 "$NATIVE/lp" "$NATIVE/lpstat" "$NATIVE/cancel"
+mkdir -p "$ROOT/opt/XSoft/GVX/lp/printers" && chmod 1777 "$ROOT/opt/XSoft/GVX/lp" "$ROOT/opt/XSoft/GVX/lp/printers"
+sh "$NATIVE/gvx-printers.sh" "$ROOT/opt/XSoft/GVX/lp"
 if [ -f "$GVXW" ] && grep -q 'gvx-port: display' "$GVXW" && ! grep -q 'gvx-display.sh' "$GVXW"; then
     # an older inline display block: replace it
     tmpw=$(mktemp)

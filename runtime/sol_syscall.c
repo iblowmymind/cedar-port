@@ -77,6 +77,7 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
            tools/gvx-lp.py (lp) and a printer list kept in step with the host's printers */
         {"/usr/bin/lp", "/opt/XSoft/GVX/native/lp"},
         {"/etc/lp/printers/", "/opt/XSoft/GVX/lp/printers/"},
+        {"/var/spool/lp/system/pstatus", "/opt/XSoft/GVX/lp/pstatus"},
     };
     for (unsigned i = 0; i < sizeof remap / sizeof remap[0]; i++) {
         size_t l = strlen(remap[i].sol);
@@ -853,6 +854,36 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         for (i = 0; i < 511 && A(2) && LD32(A(2) + 4 * i); i++) envp[i] = (char *)gstr(LD32(A(2) + 4 * i));
         envp[i] = 0;
         const char *p = rt_sol_exec_path(PATH(0));
+        /* GlobalView's UNIX Printing runs the Solaris LP commands through sh -c
+           ("LC_ALL=C;export LC_ALL;/usr/bin/lp -c -d <printer> <file>", "lpstat -o",
+           "/usr/bin/cancel <id>"): the host shell would find the host's commands, so
+           point them at the native shims (tools/gvx-lp.py) when those are installed */
+        static char shcmd[8192];
+        if (argv[0] && argv[1] && argv[2] && !strcmp(argv[1], "-c") && strlen(argv[2]) < 4096) {
+            static const struct { const char *sol, *nat; } cmds[] = {
+                {"/usr/bin/lp ", "/opt/XSoft/GVX/native/lp "},
+                {"/usr/bin/cancel ", "/opt/XSoft/GVX/native/cancel "},
+                {"lpstat ", "/opt/XSoft/GVX/native/lpstat "},
+            };
+            const char *src = argv[2];
+            char *o = shcmd;
+            while (*src && o < shcmd + sizeof shcmd - 64) {
+                int hit = 0;
+                for (unsigned k = 0; k < sizeof cmds / sizeof cmds[0]; k++) {
+                    size_t l = strlen(cmds[k].sol);
+                    char nat[64];
+                    snprintf(nat, sizeof nat, "%.*s", (int)strlen(cmds[k].nat) - 1, cmds[k].nat);
+                    if (!strncmp(src, cmds[k].sol, l) && (src == argv[2] || strchr(" ;|&(`", src[-1])) &&
+                        access(nat, X_OK) == 0) {
+                        o += sprintf(o, "%s", cmds[k].nat);
+                        src += l; hit = 1; break;
+                    }
+                }
+                if (!hit) *o++ = *src++;
+            }
+            *o = 0;
+            if (strcmp(shcmd, argv[2])) argv[2] = shcmd;
+        }
         if (rt_trace) {
             char ab[2048]; int o = 0;
             for (int k = 0; argv[k] && o < 2000; k++) o += snprintf(ab + o, sizeof ab - o, " '%s'", argv[k]);
