@@ -4,7 +4,7 @@
  * ABI: number in %g1, arguments %o0..%o5, results %o0 (and %o1); on error the
  * carry bit is set and %o0 holds the (Solaris) errno.
  */
-#define _GNU_SOURCE
+#include "host.h"
 #include "rt.h"
 #include <net/if.h>
 #include <netinet/in.h>
@@ -20,7 +20,6 @@
 #include <termios.h>
 #include <utime.h>
 #include <sys/stat.h>
-#include <sys/statfs.h>
 #include <sys/statvfs.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -34,8 +33,10 @@
 #include <sys/socket.h>
 #include <sys/utsname.h>
 #include <sys/syscall.h>
-#include <sys/sysmacros.h>
+#if HOST_LINUX
 #include <linux/falloc.h>
+#endif
+#include <ifaddrs.h>
 #include <grp.h>
 
 uint32_t sol_sigaction(CPU *C, int s, uint32_t act, uint32_t oact);
@@ -45,18 +46,362 @@ uint32_t sol_sigsuspend(CPU *C, uint32_t maskp, uint32_t *redirect);
 const char *rt_guest_execname;
 
 /* ------------------------------------------------------------------ errno */
-static const uint8_t e_l2s[134] = {
-    [1] = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-    31, 32, 33, 34, [35] = 45, [36] = 78, [37] = 46, [38] = 89, [39] = 93, [40] = 90, [42] = 35, [43] = 36,
-    [44] = 37, [45] = 38, [46] = 39, [47] = 40, [48] = 41, [49] = 42, [50] = 43, [51] = 44, [52] = 50, [53] = 51,
-    [54] = 52, [55] = 53, [56] = 54, [57] = 55, [59] = 57, [60] = 60, [61] = 61, [62] = 62, [63] = 63, [64] = 64,
-    [65] = 65, [66] = 66, [67] = 67, [68] = 68, [69] = 69, [70] = 70, [71] = 71, [72] = 74, [74] = 77, [75] = 79,
-    [76] = 80, [77] = 81, [78] = 82, [79] = 83, [80] = 84, [81] = 85, [82] = 86, [83] = 87, [84] = 88, [85] = 91,
-    [86] = 92, [87] = 94, [88] = 95, [89] = 96, [90] = 97, [91] = 98, [92] = 99, [93] = 120, [94] = 121, [95] = 122,
-    [96] = 123, [97] = 124, [98] = 125, [99] = 126, [100] = 127, [101] = 128, [102] = 129, [103] = 130,
-    [104] = 131, [105] = 132, [106] = 133, [107] = 134, [108] = 143, [109] = 144, [110] = 145, [111] = 146,
-    [112] = 147, [113] = 148, [114] = 149, [115] = 150, [116] = 151, [122] = 49, [125] = 47};
-int linux2sol_errno(int e) { return (e > 0 && e < 134 && e_l2s[e]) ? e_l2s[e] : (e ? 5 /*EIO*/ : 0); }
+/* host errno -> Solaris errno, by name (the numbers differ between Linux and macOS) */
+int linux2sol_errno(int e)
+{
+    switch (e) {
+    case 0: return 0;
+#ifdef EPERM
+    case EPERM: return 1;
+#endif
+#ifdef ENOENT
+    case ENOENT: return 2;
+#endif
+#ifdef ESRCH
+    case ESRCH: return 3;
+#endif
+#ifdef EINTR
+    case EINTR: return 4;
+#endif
+#ifdef EIO
+    case EIO: return 5;
+#endif
+#ifdef ENXIO
+    case ENXIO: return 6;
+#endif
+#ifdef E2BIG
+    case E2BIG: return 7;
+#endif
+#ifdef ENOEXEC
+    case ENOEXEC: return 8;
+#endif
+#ifdef EBADF
+    case EBADF: return 9;
+#endif
+#ifdef ECHILD
+    case ECHILD: return 10;
+#endif
+#ifdef EAGAIN
+    case EAGAIN: return 11;
+#endif
+#ifdef ENOMEM
+    case ENOMEM: return 12;
+#endif
+#ifdef EACCES
+    case EACCES: return 13;
+#endif
+#ifdef EFAULT
+    case EFAULT: return 14;
+#endif
+#ifdef ENOTBLK
+    case ENOTBLK: return 15;
+#endif
+#ifdef EBUSY
+    case EBUSY: return 16;
+#endif
+#ifdef EEXIST
+    case EEXIST: return 17;
+#endif
+#ifdef EXDEV
+    case EXDEV: return 18;
+#endif
+#ifdef ENODEV
+    case ENODEV: return 19;
+#endif
+#ifdef ENOTDIR
+    case ENOTDIR: return 20;
+#endif
+#ifdef EISDIR
+    case EISDIR: return 21;
+#endif
+#ifdef EINVAL
+    case EINVAL: return 22;
+#endif
+#ifdef ENFILE
+    case ENFILE: return 23;
+#endif
+#ifdef EMFILE
+    case EMFILE: return 24;
+#endif
+#ifdef ENOTTY
+    case ENOTTY: return 25;
+#endif
+#ifdef ETXTBSY
+    case ETXTBSY: return 26;
+#endif
+#ifdef EFBIG
+    case EFBIG: return 27;
+#endif
+#ifdef ENOSPC
+    case ENOSPC: return 28;
+#endif
+#ifdef ESPIPE
+    case ESPIPE: return 29;
+#endif
+#ifdef EROFS
+    case EROFS: return 30;
+#endif
+#ifdef EMLINK
+    case EMLINK: return 31;
+#endif
+#ifdef EPIPE
+    case EPIPE: return 32;
+#endif
+#ifdef EDOM
+    case EDOM: return 33;
+#endif
+#ifdef ERANGE
+    case ERANGE: return 34;
+#endif
+#ifdef ENOMSG
+    case ENOMSG: return 35;
+#endif
+#ifdef EIDRM
+    case EIDRM: return 36;
+#endif
+#ifdef EDEADLK
+    case EDEADLK: return 45;
+#endif
+#ifdef ENOLCK
+    case ENOLCK: return 46;
+#endif
+#ifdef ENOSTR
+    case ENOSTR: return 60;
+#endif
+#ifdef ENODATA
+    case ENODATA: return 61;
+#endif
+#ifdef ETIME
+    case ETIME: return 62;
+#endif
+#ifdef ENOSR
+    case ENOSR: return 63;
+#endif
+#ifdef ENOLINK
+    case ENOLINK: return 67;
+#endif
+#ifdef EPROTO
+    case EPROTO: return 71;
+#endif
+#ifdef EMULTIHOP
+    case EMULTIHOP: return 74;
+#endif
+#ifdef EBADMSG
+    case EBADMSG: return 77;
+#endif
+#ifdef ENAMETOOLONG
+    case ENAMETOOLONG: return 78;
+#endif
+#ifdef EOVERFLOW
+    case EOVERFLOW: return 79;
+#endif
+#ifdef EILSEQ
+    case EILSEQ: return 88;
+#endif
+#ifdef ENOSYS
+    case ENOSYS: return 89;
+#endif
+#ifdef ELOOP
+    case ELOOP: return 90;
+#endif
+#ifdef ERESTART
+    case ERESTART: return 91;
+#endif
+#ifdef ENOTEMPTY
+    case ENOTEMPTY: return 93;
+#endif
+#ifdef EUSERS
+    case EUSERS: return 94;
+#endif
+#ifdef ENOTSOCK
+    case ENOTSOCK: return 95;
+#endif
+#ifdef EDESTADDRREQ
+    case EDESTADDRREQ: return 96;
+#endif
+#ifdef EMSGSIZE
+    case EMSGSIZE: return 97;
+#endif
+#ifdef EPROTOTYPE
+    case EPROTOTYPE: return 98;
+#endif
+#ifdef ENOPROTOOPT
+    case ENOPROTOOPT: return 99;
+#endif
+#ifdef EPROTONOSUPPORT
+    case EPROTONOSUPPORT: return 120;
+#endif
+#ifdef ESOCKTNOSUPPORT
+    case ESOCKTNOSUPPORT: return 121;
+#endif
+#ifdef EOPNOTSUPP
+    case EOPNOTSUPP: return 122;
+#endif
+#ifdef EPFNOSUPPORT
+    case EPFNOSUPPORT: return 123;
+#endif
+#ifdef EAFNOSUPPORT
+    case EAFNOSUPPORT: return 124;
+#endif
+#ifdef EADDRINUSE
+    case EADDRINUSE: return 125;
+#endif
+#ifdef EADDRNOTAVAIL
+    case EADDRNOTAVAIL: return 126;
+#endif
+#ifdef ENETDOWN
+    case ENETDOWN: return 127;
+#endif
+#ifdef ENETUNREACH
+    case ENETUNREACH: return 128;
+#endif
+#ifdef ENETRESET
+    case ENETRESET: return 129;
+#endif
+#ifdef ECONNABORTED
+    case ECONNABORTED: return 130;
+#endif
+#ifdef ECONNRESET
+    case ECONNRESET: return 131;
+#endif
+#ifdef ENOBUFS
+    case ENOBUFS: return 132;
+#endif
+#ifdef EISCONN
+    case EISCONN: return 133;
+#endif
+#ifdef ENOTCONN
+    case ENOTCONN: return 134;
+#endif
+#ifdef ESHUTDOWN
+    case ESHUTDOWN: return 143;
+#endif
+#ifdef ETOOMANYREFS
+    case ETOOMANYREFS: return 144;
+#endif
+#ifdef ETIMEDOUT
+    case ETIMEDOUT: return 145;
+#endif
+#ifdef ECONNREFUSED
+    case ECONNREFUSED: return 146;
+#endif
+#ifdef EHOSTDOWN
+    case EHOSTDOWN: return 147;
+#endif
+#ifdef EHOSTUNREACH
+    case EHOSTUNREACH: return 148;
+#endif
+#ifdef EALREADY
+    case EALREADY: return 149;
+#endif
+#ifdef EINPROGRESS
+    case EINPROGRESS: return 150;
+#endif
+#ifdef ESTALE
+    case ESTALE: return 151;
+#endif
+#ifdef ECANCELED
+    case ECANCELED: return 47;
+#endif
+#ifdef EDQUOT
+    case EDQUOT: return 49;
+#endif
+#if defined(ENOTSUP) && ENOTSUP != EOPNOTSUPP
+    case ENOTSUP: return 48;
+#endif
+#ifdef ECHRNG
+    case ECHRNG: return 37;
+#endif
+#ifdef EL2NSYNC
+    case EL2NSYNC: return 38;
+#endif
+#ifdef EL3HLT
+    case EL3HLT: return 39;
+#endif
+#ifdef EL3RST
+    case EL3RST: return 40;
+#endif
+#ifdef ELNRNG
+    case ELNRNG: return 41;
+#endif
+#ifdef EUNATCH
+    case EUNATCH: return 42;
+#endif
+#ifdef ENOCSI
+    case ENOCSI: return 43;
+#endif
+#ifdef EL2HLT
+    case EL2HLT: return 44;
+#endif
+#ifdef EBADE
+    case EBADE: return 50;
+#endif
+#ifdef EBADR
+    case EBADR: return 51;
+#endif
+#ifdef EXFULL
+    case EXFULL: return 52;
+#endif
+#ifdef ENOANO
+    case ENOANO: return 53;
+#endif
+#ifdef EBADRQC
+    case EBADRQC: return 54;
+#endif
+#ifdef EBADSLT
+    case EBADSLT: return 55;
+#endif
+#ifdef EBFONT
+    case EBFONT: return 57;
+#endif
+#ifdef ENONET
+    case ENONET: return 64;
+#endif
+#ifdef ENOPKG
+    case ENOPKG: return 65;
+#endif
+#ifdef EREMOTE
+    case EREMOTE: return 66;
+#endif
+#ifdef EADV
+    case EADV: return 68;
+#endif
+#ifdef ESRMNT
+    case ESRMNT: return 69;
+#endif
+#ifdef ECOMM
+    case ECOMM: return 70;
+#endif
+#ifdef ENOTUNIQ
+    case ENOTUNIQ: return 80;
+#endif
+#ifdef EBADFD
+    case EBADFD: return 81;
+#endif
+#ifdef EREMCHG
+    case EREMCHG: return 82;
+#endif
+#ifdef ELIBACC
+    case ELIBACC: return 83;
+#endif
+#ifdef ELIBBAD
+    case ELIBBAD: return 84;
+#endif
+#ifdef ELIBSCN
+    case ELIBSCN: return 85;
+#endif
+#ifdef ELIBMAX
+    case ELIBMAX: return 86;
+#endif
+#ifdef ELIBEXEC
+    case ELIBEXEC: return 87;
+#endif
+#ifdef ESTRPIPE
+    case ESTRPIPE: return 92;
+#endif
+    default: return 5;   /* EIO */
+    }
+}
 
 /* ------------------------------------------------------------------ paths */
 static const char *groot;
@@ -146,9 +491,7 @@ static int is_self_exe(const char *p)
     static char self[4096];
     static struct stat sst;
     if (!self[0]) {
-        ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-        if (n <= 0) return 0;
-        self[n] = 0;
+        if (host_self_exe(self, sizeof self) < 0) { self[0] = 0; return 0; }
         stat(self, &sst);
     }
     struct stat st;
@@ -156,28 +499,45 @@ static int is_self_exe(const char *p)
 }
 /* /etc/mnttab: Solaris mount table ("special\tmount_point\tfstype\toptions\ttime"),
  * generated from the live Linux mounts; local disk file systems appear as ufs. */
+static const char *sol_fstype(const char *type)
+{
+    if (!strcmp(type, "ext2") || !strcmp(type, "ext3") || !strcmp(type, "ext4") || !strcmp(type, "xfs") ||
+        !strcmp(type, "btrfs") || !strcmp(type, "overlay") || !strcmp(type, "zfs") || !strcmp(type, "virtiofs") ||
+        !strcmp(type, "9p") || !strcmp(type, "apfs") || !strcmp(type, "hfs"))
+        return "ufs";
+    if (!strncmp(type, "nfs", 3)) return "nfs";
+    if (!strcmp(type, "proc")) return "proc";
+    if (!strcmp(type, "tmpfs")) return "tmpfs";
+    return NULL;   /* sysfs, cgroup, devpts, devfs ... have no Solaris counterpart worth listing */
+}
 static int open_mnttab(void)
 {
-    FILE *m = fopen("/proc/self/mounts", "r");
     int fd = memfd_create("mnttab", 0);
-    if (fd < 0 || !m) { if (m) fclose(m); return -1; }
-    char dev[512], dir[512], type[64], opts[512];
+    if (fd < 0) return -1;
     char line[2048];
     long now = (long)time(NULL);
+#if HOST_MACOS
+    struct statfs *mt;
+    int nm = getmntinfo(&mt, MNT_NOWAIT);
+    for (int i = 0; i < nm; i++) {
+        const char *st = sol_fstype(mt[i].f_fstypename);
+        if (!st) continue;
+        int n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%ld\n", mt[i].f_mntfromname, mt[i].f_mntonname, st,
+                         (mt[i].f_flags & MNT_RDONLY) ? "ro" : "rw", now);
+        if (write(fd, line, n) != n) break;
+    }
+#else
+    FILE *m = fopen("/proc/self/mounts", "r");
+    if (!m) { close(fd); return -1; }
+    char dev[512], dir[512], type[64], opts[512];
     while (fscanf(m, "%511s %511s %63s %511s %*d %*d", dev, dir, type, opts) == 4) {
-        const char *st = type;
-        if (!strcmp(type, "ext2") || !strcmp(type, "ext3") || !strcmp(type, "ext4") || !strcmp(type, "xfs") ||
-            !strcmp(type, "btrfs") || !strcmp(type, "overlay") || !strcmp(type, "zfs") || !strcmp(type, "virtiofs") ||
-            !strcmp(type, "9p"))
-            st = "ufs";
-        else if (!strncmp(type, "nfs", 3)) st = "nfs";
-        else if (!strcmp(type, "proc")) st = "proc";
-        else if (!strcmp(type, "tmpfs")) st = "tmpfs";
-        else continue;   /* sysfs, cgroup, devpts ... have no Solaris counterpart worth listing */
+        const char *st = sol_fstype(type);
+        if (!st) continue;
         int n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%ld\n", dev, dir, st, opts, now);
         if (write(fd, line, n) != n) break;
     }
     fclose(m);
+#endif
     lseek(fd, 0, SEEK_SET);
     return fd;
 }
@@ -765,17 +1125,17 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         }
         case 0xc0086914: {  /* SIOCGIFCONF: struct ifconf {int len; char *buf} of 32-byte ifreqs */
             uint32_t len = LD32(arg), buf = LD32(arg + 4), out = 0;
-            struct ifreq rq[32]; struct ifconf ic = {.ifc_len = sizeof rq, .ifc_req = rq};
-            int s2 = socket(AF_INET, SOCK_DGRAM, 0);
-            int rr = ioctl(s2, SIOCGIFCONF, &ic);
-            close(s2);
-            if (rr < 0) goto err;
-            for (int i = 0; i < (int)(ic.ifc_len / sizeof(struct ifreq)) && out + 32 <= len; i++, out += 32) {
+            struct ifaddrs *ifs, *i;
+            if (getifaddrs(&ifs) < 0) goto err;
+            for (i = ifs; i && out + 32 <= len; i = i->ifa_next) {
+                if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
                 memset(G2H(buf + out), 0, 32);
-                memcpy(G2H(buf + out), rq[i].ifr_name, 16);
-                struct sockaddr_in *sin = (struct sockaddr_in *)&rq[i].ifr_addr;
-                ST16(buf + out + 16, 2); memcpy(G2H(buf + out + 20), &sin->sin_addr, 4);
+                snprintf((char *)G2H(buf + out), 16, "%s", i->ifa_name);
+                ST16(buf + out + 16, 2);
+                memcpy(G2H(buf + out + 20), &((struct sockaddr_in *)i->ifa_addr)->sin_addr, 4);
+                out += 32;
             }
+            freeifaddrs(ifs);
             ST32(arg, out);
             RET(0);
         }
@@ -934,7 +1294,15 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
                 if (freesp || start + len > st.st_size) CHK(ftruncate(fd, freesp ? start : start + len));
                 RET(0);
             }
+#if HOST_MACOS
+            if (freesp) {
+                struct fpunchhole ph = {.fp_flags = 0, .fp_offset = start, .fp_length = len};
+                fcntl(fd, F_PUNCHHOLE, &ph);   /* best effort (APFS); the file keeps its size either way */
+                RET(0);
+            }
+#else
             if (freesp) CHK(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, start, len));
+#endif
             RET(0);
         }
         case 6: case 7: case 14: {
@@ -965,8 +1333,33 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         int fd = SA(0);
         uint32_t out = A(1), cap = A(2), used = 0;
         off_t pos = lseek(fd, 0, SEEK_CUR);
+#if HOST_MACOS
+        /* no getdents64: read the directory with a DIR stream on a duplicate of fd,
+           positioned at the fd's offset (the stream's telldir cookie), and build the
+           same records */
+        long nr = 0;
+        {
+            int dfd = dup(fd);
+            DIR *dp = dfd >= 0 ? fdopendir(dfd) : NULL;
+            if (!dp) { if (dfd >= 0) close(dfd); goto err; }
+            if (pos) seekdir(dp, (long)pos); else rewinddir(dp);
+            struct dirent *de;
+            size_t lim = cap < sizeof hb ? cap : sizeof hb;
+            while ((de = readdir(dp))) {
+                size_t nl = strlen(de->d_name), rl = (19 + nl + 1 + 7) & ~(size_t)7;
+                if (nr + rl > lim) break;
+                char *q = hb + nr;
+                uint64_t ino = de->d_ino; int64_t off = telldir(dp); uint16_t rl16 = (uint16_t)rl;
+                memcpy(q, &ino, 8); memcpy(q + 8, &off, 8); memcpy(q + 16, &rl16, 2); q[18] = 0;
+                memcpy(q + 19, de->d_name, nl + 1);
+                nr += rl;
+            }
+            closedir(dp);
+        }
+#else
         long nr = syscall(SYS_getdents64, fd, hb, cap < sizeof hb ? cap : sizeof hb);
         if (nr < 0) goto err;
+#endif
         for (long o = 0; o < nr;) {
             struct { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[]; } *d = (void *)(hb + o);
             size_t nl = strlen(d->name);

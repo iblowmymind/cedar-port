@@ -17,6 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SPARC2C = os.path.join(REPO, 'translator', 'sparc2c.py')
 RT = os.path.join(REPO, 'runtime')
+sys.path.insert(0, HERE)
+import hostcc
 DEFAULT_CACHE = '/opt/XSoft/GVX/native'
 CC = os.environ.get('CC', 'clang')
 
@@ -38,7 +40,7 @@ try:   # the pure-Python loop is slow for megabyte modules; use numpy-free C via
                    'for(size_t i=0;i<n;i++){h^=p[i];h*=0x100000001b3ull;}return h;}\n')
             d = tempfile.mkdtemp()
             open(os.path.join(d, 'f.c'), 'w').write(src)
-            subprocess.run([CC, '-O2', '-shared', '-fPIC', '-o', os.path.join(d, 'f.so'), os.path.join(d, 'f.c')], check=True)
+            subprocess.run([CC, '-O2', '-fPIC'] + hostcc.module_ldflags() + ['-o', os.path.join(d, 'f.so'), os.path.join(d, 'f.c')], check=True)
             lib = ctypes.CDLL(os.path.join(d, 'f.so'))
             lib.fnv.restype = ctypes.c_uint64
             lib.fnv.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
@@ -93,7 +95,7 @@ def build(img, out, name='module'):
                 raise RuntimeError(r.stdout + r.stderr)
             objs.append(o)
         tmp = out + f'.tmp{os.getpid()}'
-        r = subprocess.run([CC, '-shared', '-o', tmp] + objs, capture_output=True, text=True)
+        r = subprocess.run([CC] + hostcc.module_ldflags() + ['-o', tmp] + objs, capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(r.stdout + r.stderr)
         os.chmod(tmp, 0o755)

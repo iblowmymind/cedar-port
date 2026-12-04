@@ -24,7 +24,20 @@
 #define P(x) ((uint32_t)(x))
 #endif
 
+/* SPARC quad floats (IEEE binary128): native where the compiler has the type (__float128
+   on x86-64 Linux, long double on arm64 Linux); elsewhere (macOS) computed in double and
+   converted to and from the binary128 register image.  Quad arithmetic is rare (Solaris
+   compilers emit _Q_* library calls for long double). */
+#if defined(__x86_64__) && defined(__linux__)
 typedef __float128 QUAD;
+#define QUAD_NATIVE 1
+#elif defined(__aarch64__) && defined(__linux__)
+typedef long double QUAD;
+#define QUAD_NATIVE 1
+#else
+typedef double QUAD;
+#define QUAD_NATIVE 0
+#endif
 
 enum { CC_LOGIC = 0, CC_ADD = 1, CC_SUB = 2, CC_FLAGS = 3 };
 
@@ -138,6 +151,7 @@ static inline double FGD(const CPU *C, int r) {
 static inline void FSD(CPU *C, int r, double v) {
     uint64_t u; memcpy(&u, &v, 8); C->f[r] = (uint32_t)(u >> 32); C->f[r + 1] = (uint32_t)u;
 }
+#if QUAD_NATIVE
 static inline QUAD FGQ(const CPU *C, int r) {
     unsigned __int128 u = ((unsigned __int128)C->f[r] << 96) | ((unsigned __int128)C->f[r + 1] << 64) |
                           ((unsigned __int128)C->f[r + 2] << 32) | C->f[r + 3];
@@ -147,6 +161,36 @@ static inline void FSQ(CPU *C, int r, QUAD v) {
     unsigned __int128 u; memcpy(&u, &v, 16);
     C->f[r] = (uint32_t)(u >> 96); C->f[r + 1] = (uint32_t)(u >> 64); C->f[r + 2] = (uint32_t)(u >> 32); C->f[r + 3] = (uint32_t)u;
 }
+#else
+static inline QUAD FGQ(const CPU *C, int r) {
+    uint64_t hi = ((uint64_t)C->f[r] << 32) | C->f[r + 1], lo = ((uint64_t)C->f[r + 2] << 32) | C->f[r + 3];
+    uint64_t sign = hi >> 63, e = (hi >> 48) & 0x7fff, m = ((hi & 0xffffffffffffull) << 4) | (lo >> 60), d;
+    if (e == 0x7fff) d = sign << 63 | 0x7ffull << 52 | (m ? (m | 1ull << 51) : 0);
+    else if (e == 0) d = sign << 63;                                   /* zero (and denormals) */
+    else {
+        int64_t de = (int64_t)e - 16383 + 1023;
+        if (de >= 0x7ff) d = sign << 63 | 0x7ffull << 52;            /* overflow: infinity */
+        else if (de <= 0) d = sign << 63 | (de > -53 ? ((1ull << 52 | m) >> (1 - de)) : 0);   /* subnormal */
+        else d = sign << 63 | (uint64_t)de << 52 | m;
+    }
+    double q; memcpy(&q, &d, 8); return q;
+}
+static inline void FSQ(CPU *C, int r, QUAD v) {
+    uint64_t d; memcpy(&d, &v, 8);
+    uint64_t sign = d >> 63, de = (d >> 52) & 0x7ff, m = d & 0xfffffffffffffull, e, hi, lo;
+    if (de == 0x7ff) e = 0x7fff;
+    else if (de == 0 && m == 0) e = 0;
+    else if (de == 0) {                                                /* double denormal: normalise */
+        int sh = 0;
+        while (!(m & (1ull << 52))) { m <<= 1; sh++; }
+        m &= 0xfffffffffffffull;
+        e = (uint64_t)(16383 - 1022 - sh);
+    } else e = de - 1023 + 16383;
+    hi = sign << 63 | e << 48 | m >> 4;
+    lo = m << 60;
+    C->f[r] = (uint32_t)(hi >> 32); C->f[r + 1] = (uint32_t)hi; C->f[r + 2] = (uint32_t)(lo >> 32); C->f[r + 3] = (uint32_t)lo;
+}
+#endif
 static inline uint32_t f2i_(double d) {
     if (d != d) return 0x7fffffffu;
     if (d >= 2147483647.0) return 0x7fffffffu;

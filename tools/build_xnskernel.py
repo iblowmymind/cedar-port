@@ -19,6 +19,9 @@ RT_SRC = ['rt_core.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc
 DRIVERS = ['courmux', 'xr', 'pexti', 'pextim_xpe', 'xpe_xr', 'xs_xr', 'xecho_xr', 'nulls']
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hostcc
+
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
@@ -38,7 +41,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     srcs = [os.path.join(RT, f) for f in RT_SRC] + [os.path.join(XK, f) for f in sorted(os.listdir(XK)) if f.endswith('.c')]
-    flags = ['-O2', '-g', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', XK, '-fno-stack-protector']
+    flags = ['-O2', '-g', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', XK, '-fno-stack-protector'] + hostcc.x11_cflags()
 
     def comp(src):
         o = os.path.join(work, os.path.basename(src) + '.o')
@@ -46,7 +49,7 @@ def main():
         return o
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as ex:
         objs = list(ex.map(comp, srcs))
-    run([a.cc, '-rdynamic', '-o', out] + objs + ['-lm', '-lquadmath', '-lX11', '-ldl'])
+    run([a.cc, '-o', out] + objs + hostcc.exe_ldflags())
     print(f'built {out}')
     # translate the driver modules into the runtime's module cache
     drv = os.path.join(root, 'kernel', 'drv')

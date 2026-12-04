@@ -1,4 +1,4 @@
-#define _GNU_SOURCE
+#include "host.h"
 /*
  * main.c - xnskernel: the STREAMS "kernel" for GVX's XNS networking.
  *

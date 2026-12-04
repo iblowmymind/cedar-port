@@ -10,7 +10,7 @@
  * more), and returns the address to continue at (normally %o7 + 8, like a leaf
  * routine).  Errors set the guest's errno as Solaris libc would.
  */
-#define _GNU_SOURCE
+#include "host.h"
 #include "rt.h"
 #include <stdlib.h>
 #include <string.h>

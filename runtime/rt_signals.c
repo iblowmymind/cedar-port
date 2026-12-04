@@ -1,3 +1,4 @@
+#include "host.h"
 #include <execinfo.h>
 /*
  * rt_signals.c - Solaris signal semantics for translated guests.
@@ -13,7 +14,6 @@
  * faulting block, the host access is retried; if it redirects control elsewhere
  * (Cedar address faults → exceptions), we siglongjmp to the innermost dispatcher.
  */
-#define _GNU_SOURCE
 #include "rt.h"
 #include <signal.h>
 #include <setjmp.h>
@@ -37,6 +37,7 @@ static const int s2l[NSOLSIG] = {
 int sol2linux_sig(int s) { return (s > 0 && s < NSOLSIG) ? s2l[s] : 0; }
 int linux2sol_sig(int l)
 {
+    if (l <= 0) return 0;
     for (int s = 1; s < NSOLSIG; s++) if (s2l[s] == l) return s;
     return 0;
 }
@@ -150,7 +151,12 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
     int s = linux2sol_sig(hs);
     CPU *C = &rt_cpu;
     int saved_errno = errno;
-    if ((hs == SIGSEGV || hs == SIGBUS) && si->si_code > 0) {
+#if HOST_MACOS
+    /* macOS raises SIGBUS for an access a page's protection forbids; Solaris (and Linux)
+       raise SIGSEGV/SEGV_ACCERR, which is what the guest's write barrier handles */
+    if (hs == SIGBUS && si->si_code > 0) s = 11;
+#endif
+    if ((hs == SIGSEGV || hs == SIGBUS) && si->si_code > 0 && si->si_code < 0x10000) {
         uint64_t a = (uint64_t)si->si_addr;
         if (a >= GUEST_BASE && a < GUEST_BASE + (1ull << 32)) {
             uint32_t ga = (uint32_t)(a - GUEST_BASE);
@@ -160,7 +166,7 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
                 sigring_dump("wild fault");
             }
             if (acts[s].handler <= 1)
-                rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", hs == SIGSEGV ? "SIGSEGV" : "SIGBUS", ga, C->pc);
+                rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", s == 11 ? "SIGSEGV" : "SIGBUS", ga, C->pc);
             uint32_t fpc = C->pc;
             uint32_t *w0 = C->w;
             uint32_t r = deliver(C, s, si, fpc, ga, 1);
@@ -284,8 +290,11 @@ static void fill_siginfo(uint32_t a, int s, siginfo_t *si, uint32_t fault_addr)
     memset(G2H(a), 0, SI_SIZE);
     ST32(a, s);
     int code = si ? si->si_code : 0;
-    if (si && code <= 0) code = si->si_code == SI_USER ? 0 : si->si_code;   /* SI_USER 0 on Solaris */
-    if (si && si->si_code == SI_QUEUE) code = -2;
+    if (si && si->si_code == SI_USER) code = 0;          /* SI_USER is 0 on Solaris */
+    else if (si && si->si_code == SI_QUEUE) code = -2;
+#if HOST_MACOS
+    else if (code > 0x10000) code = 0;                   /* other SI_* (SI_TIMER, SI_MESGQ ...) */
+#endif
     ST32(a + 4, (uint32_t)code);
     ST32(a + 8, si ? linux2sol_errno(si->si_errno) : 0);
     if (s == 11 || s == 10 || s == 4 || s == 8) ST32(a + 12, fault_addr);

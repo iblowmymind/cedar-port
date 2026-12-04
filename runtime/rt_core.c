@@ -8,7 +8,7 @@
  *  - implements register-window spill/fill, multiply/divide, FPU compare, traps,
  *  - diagnostics: GVX_TRACE=calls,syscalls,signals,mmap,thunks,all ; GVX_LOG=file
  */
-#define _GNU_SOURCE
+#include "host.h"
 #include "cpu.h"
 #include "rt.h"
 #include <stdio.h>
@@ -20,7 +20,9 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#if defined(RT_UCONTEXT_STACK)
 #include <ucontext.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <fcntl.h>
@@ -151,8 +153,13 @@ void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t 
 
 static void reserve_space(void)
 {
+#ifdef MAP_FIXED_NOREPLACE
     void *r = mmap((void *)GUEST_BASE, 1ULL << 32, PROT_NONE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+#else
+    /* macOS: ask for the address as a hint; it is free in a fresh process */
+    void *r = mmap((void *)GUEST_BASE, 1ULL << 32, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#endif
     if (r != (void *)GUEST_BASE) {
         perror("reserve guest address space");
         _exit(127);
@@ -453,7 +460,11 @@ uint32_t rt_taddcctv(CPU *C, uint32_t a, uint32_t b, uint32_t pc) { return tagge
 uint32_t rt_tsubcctv(CPU *C, uint32_t a, uint32_t b, uint32_t pc) { return tagged(C, a, b, 1, 1, pc); }
 
 /* ------------------------------------------------------------------ FPU */
+#if QUAD_NATIVE
 QUAD sqrtq_(QUAD q) { return (QUAD)sqrtl((long double)q); }
+#else
+QUAD sqrtq_(QUAD q) { return sqrt(q); }
+#endif
 
 void rt_fcmp(CPU *C, double a, double b, int sig)
 {
@@ -550,6 +561,36 @@ static int g_argc;
 static char **g_argv, **g_envp;
 
 static void *guest_main(void *unused);
+/* call fn() on the stack whose top is `top` (16-byte aligned), and come back */
+static __attribute__((noinline)) void run_on_stack(void *top, void (*fn)(void))
+{
+    top = (void *)((uintptr_t)top & ~(uintptr_t)15);
+#if defined(__x86_64__)
+    __asm__ volatile(
+        "mov %%rsp, %%rbx\n\t"
+        "mov %0, %%rsp\n\t"
+        "call *%1\n\t"
+        "mov %%rbx, %%rsp\n\t"
+        : : "r"(top), "r"(fn)
+        : "rbx", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc",
+          "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
+          "xmm12", "xmm13", "xmm14", "xmm15");
+#elif defined(__aarch64__)
+    __asm__ volatile(
+        "mov x19, sp\n\t"
+        "mov sp, %0\n\t"
+        "blr %1\n\t"
+        "mov sp, x19\n\t"
+        : : "r"(top), "r"(fn)
+        : "x19", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
+          "x15", "x16", "x17", "x18", "x30", "memory", "cc",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+#else
+#error "run_on_stack: unsupported host architecture"
+#endif
+}
+
 static void guest_main_uc(void) { guest_main(NULL); }
 
 static void *guest_main(void *unused)
@@ -630,6 +671,10 @@ int main(int argc, char **argv, char **envp)
     size_t ssz = (size_t)1 << 30;
     void *stk = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (stk == MAP_FAILED) { perror("guest stack"); return 127; }
+#if !defined(RT_UCONTEXT_STACK)
+    /* switch stacks directly (the ucontext routines are deprecated on macOS) */
+    run_on_stack((char *)stk + ssz - 64, guest_main_uc);
+#else
     static ucontext_t host_uc, guest_uc;
     getcontext(&guest_uc);
     guest_uc.uc_stack.ss_sp = stk;
@@ -637,5 +682,6 @@ int main(int argc, char **argv, char **envp)
     guest_uc.uc_link = &host_uc;
     makecontext(&guest_uc, (void (*)(void))guest_main_uc, 0);
     swapcontext(&host_uc, &guest_uc);
+#endif
     return 0;
 }

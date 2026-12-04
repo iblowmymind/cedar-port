@@ -7,7 +7,7 @@
  * values and errno are converted in exactly one place.  The rest (strings, stdio,
  * malloc, ctype, time, passwd...) operate directly on guest memory.
  */
-#define _GNU_SOURCE
+#include "host.h"
 #include "rt.h"
 #include <stdlib.h>
 #include <string.h>

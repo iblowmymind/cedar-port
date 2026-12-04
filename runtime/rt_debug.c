@@ -9,6 +9,7 @@
  *     the stack at %sp+92 as the ABI requires.
  * Used for example to exercise FLEXlm's lm_init/lm_checkout inside gvx.initiator.
  */
+#include "host.h"
 #include "rt.h"
 #include <stdlib.h>
 #include <string.h>

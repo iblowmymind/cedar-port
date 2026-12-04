@@ -11,7 +11,7 @@
  * TPI control parts are big-endian, as on SPARC.  The TLI structures live in guest
  * memory (ILP32): struct netbuf {unsigned maxlen, len; char *buf}.
  */
-#define _GNU_SOURCE
+#include "host.h"
 #include "rt.h"
 #include <stdlib.h>
 #include <string.h>

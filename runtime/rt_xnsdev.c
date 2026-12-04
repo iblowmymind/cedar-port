@@ -4,6 +4,7 @@
  * is a SOCK_SEQPACKET connection to it, and this file gives the connection the semantics
  * of a Solaris stream head: getmsg/putmsg, read/write, STREAMS ioctls and poll.
  */
+#include "host.h"
 #include "rt.h"
 #include "xnsproto.h"
 #include <errno.h>

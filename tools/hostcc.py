@@ -1,0 +1,66 @@
+"""
+hostcc.py - compiler and linker flags for the host the translated programs are built on:
+Linux (x86-64, arm64) or macOS (x86-64, arm64; X11 from XQuartz or Homebrew).
+
+Used by translator/build.py, tools/modport.py and tools/build_xnskernel.py.
+"""
+import os
+import platform
+import shutil
+import subprocess
+
+MACOS = platform.system() == 'Darwin'
+ARCH = platform.machine()
+
+
+def _pkg(args):
+    if not shutil.which('pkg-config'):
+        return None
+    r = subprocess.run(['pkg-config'] + args + ['x11'], capture_output=True, text=True)
+    return r.stdout.split() if r.returncode == 0 else None
+
+
+def x11_cflags():
+    f = _pkg(['--cflags'])
+    if f is not None:
+        return f
+    for d in ('/opt/X11', '/opt/homebrew', '/usr/local'):
+        if os.path.exists(os.path.join(d, 'include/X11/Xlib.h')):
+            return ['-I', os.path.join(d, 'include')]
+    return []
+
+
+def x11_libs():
+    f = _pkg(['--libs'])
+    if f is not None:
+        return f
+    for d in ('/opt/X11', '/opt/homebrew', '/usr/local'):
+        if any(os.path.exists(os.path.join(d, 'lib', n)) for n in ('libX11.dylib', 'libX11.so')):
+            return ['-L', os.path.join(d, 'lib'), '-lX11']
+    return ['-lX11']
+
+
+def exe_ldflags():
+    """Link flags for a translated executable (modules resolve runtime symbols from it)."""
+    libs = ['-lm'] + x11_libs()
+    if MACOS:
+        return ['-Wl,-export_dynamic'] + libs
+    q = ['-lquadmath'] if ARCH in ('x86_64', 'AMD64') else []
+    return ['-rdynamic'] + libs + q + ['-ldl']
+
+
+def module_ldflags():
+    """Link flags for a loadable module (.so) whose undefined symbols are the runtime's."""
+    if MACOS:
+        return ['-bundle', '-undefined', 'dynamic_lookup']
+    return ['-shared']
+
+
+def image_asm(elf_path):
+    """Assembly embedding the original SPARC ELF as rt_image .. rt_image_end."""
+    p = os.path.abspath(elf_path)
+    if MACOS:
+        return ('.section __TEXT,__const\n.p2align 6\n.globl _rt_image\n.globl _rt_image_end\n_rt_image:\n'
+                f'.incbin "{p}"\n_rt_image_end:\n')
+    return ('.section .rodata\n.balign 64\n.globl rt_image\n.globl rt_image_end\nrt_image:\n'
+            f'.incbin "{p}"\nrt_image_end:\n.section .note.GNU-stack,"",@progbits\n')

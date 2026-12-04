@@ -13,6 +13,7 @@
  * guest memory but not host memory, so every registration is also appended to a small
  * registry file; a process that misses an address replays registrations it has not seen.
  */
+#include "host.h"
 #include "rt.h"
 #include <dlfcn.h>
 #include <fcntl.h>

@@ -1,6 +1,7 @@
 /* xnskernel: user-space Solaris 2.6 STREAMS host for the Mentat XNS drivers */
 #ifndef XNSK_H
 #define XNSK_H
+#include "host.h"
 #include "rt.h"
 #include <stdio.h>
 #include <stdlib.h>
