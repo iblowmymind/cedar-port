@@ -162,3 +162,27 @@ the gvx wrapper now run
 GVX under your own mwm, put both resources in ~/.Xdefaults.  With these settings, typing,
 Return, shifted characters, `:` and `\` all work in documents.  In the default screen
 font, `.` and `:` are drawn with a one-pixel tail; `,` and `;` have a diagonal one.
+
+## Clearinghouse / Initialize Network (Dec 4, 17:10)
+Initialize Network (Install First Clearinghouse) used to crash in AddNewOrg on a NIL org
+sorter.  The cause was the install, not the code: the mock install re-enacted XIST with
+"XNS: no".  For that answer XIST appends boot switch `U` (standalone) to
+DefaultStartupSW.data, and `U` makes CHNameToAddrMapper skip Init, so its cache and sorter
+are never built.  The install is now networked (xns:yesCell, domain Home, organization
+Xerox).  activate.sh removes `U`; set GVX_STANDALONE=yes, or run mockinstall --standalone,
+to get a standalone workstation.  Three more pieces were needed:
+- xnsstart -r (first argument) enables XNS routing.  `init_genesis` writes
+  `IsGenesis:TRUE` only on a router, and only before GVX runs, since GVX changes the router
+  state; a Genesis file with an empty network number is regenerated.
+  GVX_XNS_ROUTER=no turns routing off.
+- xnskernel's loopback `le` delivers broadcast frames to the sending stream as well, as
+  Solaris' le driver does.  Without that, the Clearinghouse never hears its own clients'
+  expanding-ring broadcasts (PEX socket 20, client type 2), and Initialize Network retries
+  them forever.
+- Initialize Network is slow here (about 20 minutes, with the screen not repainting).
+  Wait until the sheet turns read-only, then restart XNS and GVX (the "reboot UNIX" step).
+  After the restart, the Clearinghouse log says "Clearinghouse Service functions are now
+  available".  The logon `Admin` / administrator password then authenticates against the
+  Clearinghouse (Admin:Home:Xerox), and Directory > Network lists the Xerox organization
+  (docs/clearinghouse-network-directory.png).  Before the Clearinghouse exists, the logon
+  falls back to the local workstation account.
