@@ -347,6 +347,14 @@ class Translator:
                     break
                 if x.kind == 'jmpl':
                     if x.rd == 0 and not x.i and not x.is_ret():
+                        for t in self.block_table_targets(a, x, r, end):
+                            if r <= t < end:
+                                labels.add(t)
+                                self.entries[r].add(t)
+                                if reach.get(t) != 's':
+                                    work.append(t)
+                            else:
+                                self.add_entry(t, 'blocktable')
                         for t in self.reltable_targets(a, x):
                             if r <= t < end:
                                 labels.add(t)
@@ -414,6 +422,46 @@ class Translator:
             if y.rd == reg and y.kind in ('alu', 'mem', 'sethi') and y.kind != 'nop':
                 return None
         return None
+
+    def block_table_targets(self, a, x, r, end):
+        """Computed jump into equally sized code blocks (Sun cc, libm):
+             sethi/or B,rB ; and rN,mask,rI ; sll rI,s,rI ; jmp rB + rI"""
+        out = []
+        for base, idx in ((x.rs1, x.rs2), (x.rs2, x.rs1)):
+            B = self.const_of(a, base)
+            if B is None or not self.img.in_text(B):
+                continue
+            shift = mask = None
+            reg = idx
+            for k in range(1, 12):
+                y = self.insn(a - 4 * k)
+                if y is None:
+                    break
+                if y.kind == 'alu' and y.rd == reg and y.i:
+                    if y.name == 'sll' and shift is None:
+                        shift = y.imm & 31
+                        reg = y.rs1
+                        continue
+                    if y.name == 'and' and shift is not None:
+                        mask = y.imm
+                        break
+                if y.rd == reg and y.kind in ('alu', 'mem', 'sethi'):
+                    break
+            if shift is None or shift < 2:
+                continue
+            n = mask + 1 if mask is not None and 0 <= mask < 256 else 16
+            for i in range(n):
+                t = B + (i << shift)
+                if not self.img.in_text(t):
+                    break
+                xx = self.insn(t)
+                if xx is None or not xx.valid:
+                    break
+                out.append(t)
+            if out:
+                self.warnings['blocktable'] += 1
+                return out
+        return out
 
     def reltable_targets(self, a, x):
         """Switch dispatch through a table of offsets relative to its base:
