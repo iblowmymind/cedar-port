@@ -24,6 +24,7 @@
 
 #define NSOLSIG 46
 static int nbrk;   /* GVX_BREAK breakpoints (see below) */
+static int nwatch; /* GVX_WATCH watchpoints */
 /* Solaris -> Linux signal numbers */
 static const int s2l[NSOLSIG] = {
     0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, 0 /*EMT*/, SIGFPE, SIGKILL, SIGBUS, SIGSEGV,
@@ -140,7 +141,7 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
     errno = saved_errno;
 }
 
-void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = nbrk ? 1 : 0; }
+void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = (nbrk || nwatch) ? 1 : 0; }
 
 /* ------------------------------------------------------------------ guest frame */
 /* ucontext offsets (Solaris 2.6, 32-bit SPARC) */
@@ -217,7 +218,11 @@ uint32_t rt_setcontext(CPU *C, uint32_t uc)
         for (int i = 0; i < 32; i++) C->f[i] = LD32(uc + UC_FPREGS + 4 * i);
         rt_set_fsr(C, LD32(uc + UC_FSR));
     }
-    if (rt_trace & TR_SIGNALS) rt_log("setcontext -> pc %08x sp %08x", pc, C->w[6]);
+    if (rt_trace & TR_SIGNALS) {
+        int k = -1;
+        for (int i = 0; i < narmed; i++) if (armed[i] == uc) k = i;
+        rt_log("setcontext uc %08x -> pc %08x sp %08x o0 %08x o7 %08x (armed slot %d of %d)", uc, pc, C->w[6], C->w[0], C->w[7], k, narmed);
+    }
     if (disarm(uc)) { rt_sync_target = pc; return SYNC_DONE; }
     return pc;
 }
@@ -244,7 +249,7 @@ static void fill_siginfo(uint32_t a, int s, siginfo_t *si, uint32_t fault_addr)
 static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync)
 {
     struct gaction *a = &acts[s];
-    if (rt_trace & TR_SIGNALS) rt_log("deliver signal %d handler %08x resume %08x", s, a->handler, resume_pc);
+    if (rt_trace & TR_SIGNALS) rt_log("deliver signal %d handler %08x resume %08x o0 %08x sp %08x depth %d", s, a->handler, resume_pc, C->w[0], C->w[6], narmed);
     rt_flush_windows(C);
     uint32_t sp = C->w[6];
     int use_alt = (a->flags & SOL_SA_ONSTACK) && altstack_sp && !on_altstack && !(altstack_flags & 2 /*SS_DISABLE*/);
@@ -355,10 +360,43 @@ static void break_peek(CPU *C)
     }
 }
 
+/* GVX_WATCH=0xaddr[,0xaddr...]: check guest words at every safe point and log a
+ * backtrace whenever one changes (cheap data watchpoints for heap corruption hunts). */
+#define MAXWATCH 8
+static uint32_t watch_a[MAXWATCH], watch_v[MAXWATCH];
+static void watch_init(void)
+{
+    const char *w = getenv("GVX_WATCH");
+    if (!w) return;
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", w);
+    for (char *t = strtok(buf, ","); t && nwatch < MAXWATCH; t = strtok(NULL, ",")) {
+        watch_a[nwatch] = strtoul(t, NULL, 16);
+        watch_v[nwatch] = rt_is_mapped(watch_a[nwatch], 4) ? LD32(watch_a[nwatch]) : 0xdeadbeef;
+        rt_log("watch %08x = %08x", watch_a[nwatch], watch_v[nwatch]);
+        nwatch++;
+    }
+    if (nwatch) { nbrk = nbrk ? nbrk : -1; rt_cpu.sigpending = 1; }
+}
+static void watch_check(CPU *C, uint32_t pc)
+{
+    for (int i = 0; i < nwatch; i++) {
+        uint32_t v = rt_is_mapped(watch_a[i], 4) ? LD32(watch_a[i]) : 0xdeadbeef;
+        if (v != watch_v[i]) {
+            uint32_t off;
+            rt_log("watch %08x: %08x -> %08x (noticed at %08x %s+%#x)", watch_a[i], watch_v[i], v, pc, rt_symname(pc, &off), off);
+            watch_v[i] = v;
+            C->pc = pc;
+            rt_backtrace(C, "watch");
+        }
+    }
+}
+
 uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
 {
     C->sigpending = 0;
-    if (nbrk) {
+    if (nwatch) { watch_check(C, resume_pc); C->sigpending = 1; }
+    if (nbrk > 0) {
         C->sigpending = 1;   /* keep polling */
         for (int i = 0; i < nbrk; i++)
             if (resume_pc == brk_pc[i]) {
@@ -382,7 +420,7 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
         uint32_t r = deliver(C, s, &pinfo[s], resume_pc, 0, 0);
         if (r != resume_pc) return r;
     }
-    if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1] || nbrk) C->sigpending = 1;
+    if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1] || nbrk || nwatch) C->sigpending = 1;
     return resume_pc;
 }
 
@@ -467,4 +505,5 @@ void rt_signals_init(CPU *C)
     sigaltstack(&ss, NULL);
     for (int s = 1; s < NSOLSIG; s++) install_host(s);
     break_init();
+    watch_init();
 }

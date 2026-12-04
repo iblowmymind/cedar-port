@@ -74,3 +74,18 @@ printer engine (and GVDS print-service engine): **HP LaserJet III** (PCL5).
 * Logging: every broker checkout and any use of the grace fallback is written to
   gvxport.log (`license: ...`).  Test harness without starting GVX:
   `GVX_PRECALL_EXIT=1 GVX_PRECALL='environ_init("/opt/XSoft/GVX/bin/gvx.initiator");LicenseBrokerInitialization();do_checkout("GVX_Write")' /opt/XSoft/GVX/bin/gvx.initiator`
+
+## Runtime debugging aids
+
+* `GVX_BREAK=sym|0xaddr,...` - backtrace at translated safe points; `GVX_BREAK_PEEK="o0:0+8;0xADDR:off:off"`
+  follows pointer chains / dumps words at each hit; `GVX_BREAK_STR` filters on a string in %o0.
+* `GVX_WATCH=0xaddr,...` - data watchpoints checked at every safe point (logs value changes + backtrace).
+* `GVX_PRECALL="fn(args);..."` (+ `GVX_PRECALL_EXIT=1`) - call guest functions before the entry point.
+* `GVX_TRACE=signals` logs every delivery/setcontext with %o0/%sp and armed depth; EFAULTs are always logged.
+* `tools/restartgvx.sh TAG` restarts GVX (old logs kept as *.TAG); all GVX_* knobs pass through rungvx.sh.
+
+## statvfs on large disks
+
+GVX's NS volume (`VolumeOpsImpl.ReservePages`) computes bytes as blocks * frsize in 32 bits.  On a
+multi-GB host disk that wraps and, depending on current usage, reports "volume full" (Uncaught error
+from ReservePages while creating files).  statvfs/statfs now report at most 2 GB total/free.

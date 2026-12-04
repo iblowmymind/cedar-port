@@ -252,10 +252,17 @@ static void put_statvfs(uint32_t a, struct statvfs *v)
     memset(G2H(a), 0, 152);
     ST32(a + 0, (uint32_t)v->f_bsize);
     ST32(a + 4, (uint32_t)v->f_frsize);
-    uint64_t sc = v->f_frsize ? 1 : 1;
-    ST32(a + 8, (uint32_t)(v->f_blocks / sc > 0xffffffffu ? 0xffffffffu : v->f_blocks));
-    ST32(a + 12, (uint32_t)(v->f_bfree > 0x7fffffffu ? 0x7fffffffu : v->f_bfree));
-    ST32(a + 16, (uint32_t)(v->f_bavail > 0x7fffffffu ? 0x7fffffffu : v->f_bavail));
+    /* 1990s software computes sizes as blocks * frsize in 32 bits (GVX's NS volume
+       ReservePages does), which wraps on today's disks and makes the volume look full.
+       Report at most 2 GB - 1 total and free, as a disk of that era would. */
+    uint64_t fr = v->f_frsize ? v->f_frsize : (v->f_bsize ? v->f_bsize : 512);
+    uint64_t cap = 0x7fffffffull / fr;
+    uint64_t blocks = v->f_blocks > cap ? cap : v->f_blocks;
+    uint64_t bfree = v->f_bfree > blocks ? blocks : v->f_bfree;
+    uint64_t bavail = v->f_bavail > bfree ? bfree : v->f_bavail;
+    ST32(a + 8, (uint32_t)blocks);
+    ST32(a + 12, (uint32_t)bfree);
+    ST32(a + 16, (uint32_t)bavail);
     ST32(a + 20, (uint32_t)v->f_files);
     ST32(a + 24, (uint32_t)v->f_ffree);
     ST32(a + 28, (uint32_t)v->f_favail);
@@ -909,8 +916,11 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         int r = n == 38 ? fstatfs(SA(0), &sf) : statfs(PATH(0), &sf);
         if (r < 0) goto err;
         uint32_t b = A(1);
-        ST16(b, 0); ST32(b + 4, sf.f_bsize); ST32(b + 8, sf.f_bsize); ST32(b + 12, sf.f_blocks);
-        ST32(b + 16, sf.f_bfree); ST32(b + 20, sf.f_files); ST32(b + 24, sf.f_ffree);
+        uint64_t cap = 0x7fffffffull / (sf.f_bsize ? sf.f_bsize : 512);   /* <= 2 GB, see put_statvfs */
+        uint64_t blk = (uint64_t)sf.f_blocks > cap ? cap : (uint64_t)sf.f_blocks;
+        uint64_t bfr = (uint64_t)sf.f_bfree > blk ? blk : (uint64_t)sf.f_bfree;
+        ST16(b, 0); ST32(b + 4, sf.f_bsize); ST32(b + 8, sf.f_bsize); ST32(b + 12, (uint32_t)blk);
+        ST32(b + 16, (uint32_t)bfr); ST32(b + 20, sf.f_files); ST32(b + 24, sf.f_ffree);
         RET(0);
     }
     case 107: { /* waitid(idtype, id, siginfo, options) */
@@ -1120,6 +1130,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
 err:
     e = errno;
 errno_e:
+    if (e == EFAULT) rt_log("syscall %u (%s) -> EFAULT (args %#x %#x %#x) at pc %08x", n, scname(n), A(0), A(1), A(2), pc);
     C->w[0] = linux2sol_errno(e);
     icc_set(C, 1);   /* carry = error */
     if (rt_trace & TR_SYSCALLS) rt_log("  -> error %d (sol %d)", e, C->w[0]);
