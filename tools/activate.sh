@@ -10,11 +10,15 @@ mkdir -p /opt
 # /opt/XSoft must *be* the install (GVX resolves paths with /bin/pwd and expects
 # /opt/XSoft/..., as on Solaris where the installer created a real directory):
 # bind-mount the mock root there; fall back to a symlink if mounting is impossible.
-if mountpoint -q /opt/XSoft 2>/dev/null; then umount /opt/XSoft; fi
-[ -L /opt/XSoft ] && rm -f /opt/XSoft
-mkdir -p /opt/XSoft
-if ! mount --bind "$ROOT/opt/XSoft" /opt/XSoft 2>/dev/null; then
-    rmdir /opt/XSoft && ln -sfn "$ROOT/opt/XSoft" /opt/XSoft
+if mountpoint -q /opt/XSoft 2>/dev/null && [ /opt/XSoft/. -ef "$ROOT/opt/XSoft/." ]; then
+    :   # already active (possibly in use by a running GVX)
+else
+    if mountpoint -q /opt/XSoft 2>/dev/null; then umount /opt/XSoft; fi
+    [ -L /opt/XSoft ] && rm -f /opt/XSoft
+    mkdir -p /opt/XSoft
+    if ! mount --bind "$ROOT/opt/XSoft" /opt/XSoft 2>/dev/null; then
+        rmdir /opt/XSoft && ln -sfn "$ROOT/opt/XSoft" /opt/XSoft
+    fi
 fi
 ln -sfn /opt/XSoft /XSoft
 ln -sfn "$ROOT/xws" /xws
@@ -91,7 +95,19 @@ exec /bin/dash "$@"
 SHEOF
 chmod 755 /usr/local/sunos/bin/sh
 
-# stale PCR symbol-table files from earlier runs (XWSScript removes its own)
-rm -f /tmp/ILsymtab.pid* 2>/dev/null || true
+# stale PCR symbol-table files and module registries from earlier runs
+rm -f /tmp/ILsymtab.pid* /tmp/.gvxmods.* /tmp/.gvxmod-* 2>/dev/null || true
+
+# native code cache for PCR loadable modules (applications): filled ahead of time by
+# tools/modport.py scan, and on demand by the runtime through the modport wrapper
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$ROOT/opt/XSoft/GVX/native"
+chmod 1777 "$ROOT/opt/XSoft/GVX/native"
+cat > "$ROOT/opt/XSoft/GVX/native/modport" <<MODEOF
+#!/bin/sh
+# translate one SPARC relocatable (file offset size out.so) into native code
+exec python3 $REPO/tools/modport.py one "\$@"
+MODEOF
+chmod 755 "$ROOT/opt/XSoft/GVX/native/modport"
 
 echo "GVX activated from $ROOT"

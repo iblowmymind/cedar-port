@@ -25,6 +25,9 @@ void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t 
 
 /* control */
 gfn rt_lookup(uint32_t pc);
+gfn rt_dyn_lookup(uint32_t pc);
+const char *rt_mod_symname(uint32_t pc, uint32_t *off, const char **mod);
+void rt_hook_il_loaded(CPU *C, uint32_t pc);
 void rt_run_until(CPU *C, uint32_t pc, uint32_t stop);
 uint32_t rt_call_guest(CPU *C, uint32_t fn, int nargs, ...);
 void rt_init_cpu(CPU *C);

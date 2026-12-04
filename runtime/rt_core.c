@@ -63,6 +63,9 @@ const char *rt_symname(uint32_t pc, uint32_t *off)
         long m = (lo + hi) / 2;
         if (rt_syms[m].pc <= pc) { best = m; lo = m + 1; } else hi = m - 1;
     }
+    uint32_t moff;
+    const char *mn = rt_mod_symname(pc, &moff, NULL);
+    if (mn && (best < 0 || pc - rt_syms[best].pc > moff)) { *off = moff; return mn; }
     if (best < 0) { *off = pc; return "?"; }
     *off = pc - rt_syms[best].pc;
     return rt_syms[best].name;
@@ -196,7 +199,7 @@ gfn rt_lookup(uint32_t pc)
         if (rt_tab[m].pc == pc) return rt_tab[m].fn;
         if (rt_tab[m].pc < pc) lo = m + 1; else hi = m - 1;
     }
-    return 0;
+    return rt_dyn_lookup(pc);
 }
 
 #define SENTINEL_BASE 0xfffff000u   /* host-call return addresses (never mapped); SYNC_DONE/SIG_RET below */

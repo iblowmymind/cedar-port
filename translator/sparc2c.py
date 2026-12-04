@@ -80,6 +80,104 @@ class Image:
                 return e
         return a
 
+    def read(self, a, n):
+        return self.elf.read(a, n)
+
+    relocs = {}
+    module = False
+
+    def reloc_target(self, a):
+        return None
+
+
+R_SPARC_32, R_SPARC_WDISP30, R_SPARC_WDISP22, R_SPARC_HI22, R_SPARC_13, R_SPARC_LO10 = 3, 7, 8, 9, 11, 12
+SIMM13_RELOCS = (R_SPARC_13, R_SPARC_LO10)
+
+
+class SynSym:
+    __slots__ = ('name', 'value', 'size', 'type', 'shndx', 'bind')
+
+
+class ObjImage:
+    """Code/data view of a relocatable ELF (.o) loaded by PCR's incremental loader.
+
+    Every allocated section i gets the synthetic address range (i << 24) .. (i << 24) + size;
+    the generated code maps a synthetic address to the real one through the per-section
+    base table MODSEC[] that the runtime fills in when the loader has placed the module.
+    Relocated instruction fields are read back from the patched instruction at run time."""
+
+    def __init__(self, path, data=None):
+        self.elf = e = ELF(data if data is not None else path)
+        self.path = path
+        self.text = []
+        self.plt = None
+        self.imports = {}
+        self.module = True
+        self.secs = {}
+        for i, sec in enumerate(e.sections):
+            if (sec.flags & SHF_ALLOC) and i < 255:
+                self.secs[i] = sec
+                if (sec.flags & SHF_EXEC) and sec.type != SHT_NOBITS and sec.size:
+                    self.text.append((i << 24, (i << 24) + sec.size, sec.data))
+        self.text.sort()
+        raw = e.symbols(SHT_SYMTAB)
+        self.rawsyms = raw
+        self.syms = []
+        self.names = collections.defaultdict(list)
+        for y in raw:
+            if y.shndx in self.secs and y.type in (STT_FUNC, STT_NOTYPE, STT_OBJECT):
+                z = SynSym()
+                z.name, z.size, z.type, z.shndx, z.bind = y.name, y.size, y.type, y.shndx, y.bind
+                z.value = (y.shndx << 24) + y.value
+                self.syms.append(z)
+                if y.name:
+                    self.names[z.value].append(y.name)
+        # relocations: synthetic address -> (type, synthetic target or None, symbol name, addend)
+        self.relocs = {}
+        for rs in e.sections:
+            if rs.type != 4:     # SHT_RELA
+                continue
+            tgt = rs.info
+            if tgt not in self.secs:
+                continue
+            for off, typ, si, add in e.relocs(rs):
+                y = raw[si] if si < len(raw) else None
+                t = None
+                nm = y.name if y else ''
+                if y is not None and y.shndx in self.secs:
+                    t = ((y.shndx << 24) + y.value + add) & 0xffffffff
+                self.relocs[(tgt << 24) + off] = (typ, t, nm, add)
+
+    def in_text(self, a):
+        for s, e, _ in self.text:
+            if s <= a < e:
+                return True
+        return False
+
+    def word(self, a):
+        for s, e, d in self.text:
+            if s <= a and a + 4 <= e:
+                o = a - s
+                return struct.unpack('>I', d[o:o + 4])[0]
+        return None
+
+    def read(self, a, n):
+        sec = self.secs.get(a >> 24)
+        o = a & 0xffffff
+        if sec is None or sec.type == SHT_NOBITS or o + n > sec.size:
+            return None
+        return sec.data[o:o + n]
+
+    def section_end(self, a):
+        for s, e, _ in self.text:
+            if s <= a < e:
+                return e
+        return a
+
+    def reloc_target(self, a):
+        r = self.relocs.get(a)
+        return r[1] if r else None
+
 
 class Translator:
     def __init__(self, img, log=print):
@@ -107,6 +205,7 @@ class Translator:
         self.warnings = collections.Counter()
         self.call_targets = set()
         self.module = None
+        self.hooks = {}
 
     # ------------------------------------------------------------------ helpers
     def region_of(self, a):
@@ -150,6 +249,13 @@ class Translator:
         """Code addresses stored in data (function pointer tables, jump tables, descriptors)."""
         e = self.img.elf
         n = 0
+        if self.img.module:
+            for a, (typ, t, nm, add) in self.img.relocs.items():
+                if t is not None and not (t & 3) and self.img.in_text(t):
+                    self.data_ptrs.add(t)
+                    n += 1
+            self.log(f'  relocations pointing into text: {n} ({len(self.data_ptrs)} distinct)')
+            return
         for s in e.sections:
             # .text is included: Sun cc / Mesa-generated switch tables live inline after the jmp
             # (their words decode as unimp/bn because code addresses have a zero top byte)
@@ -227,7 +333,9 @@ class Translator:
                     self.warnings['dcti-couple'] += 1
                 if x.kind == 'call':
                     t = x.target
-                    if not self.is_import(t):
+                    if a in self.img.relocs:
+                        t = self.img.reloc_target(a)
+                    if t is not None and not self.is_import(t):
                         self.add_entry(t, 'call')
                         self.call_targets.add(t)
                     cont = a + 8
@@ -254,6 +362,16 @@ class Translator:
                     break
                 # bicc / fbfcc
                 t = x.target
+                if a in self.img.relocs:
+                    self.warnings['reloc-branch'] += 1
+                    t = self.img.reloc_target(a)
+                    if t is not None:
+                        self.add_entry(t, 'branch')
+                    if x.cond == 8:
+                        break
+                    labels.add(a + 8)
+                    a += 8
+                    continue
                 always = x.cond == 8
                 never = x.cond == 0
                 if not never:
@@ -285,6 +403,8 @@ class Translator:
                     if y.rs1 != reg:
                         reg = y.rs1
                     continue
+            if y.kind == 'sethi' and y.rd == reg and y.pc in self.img.relocs:
+                return self.img.reloc_target(y.pc)
             if y.kind == 'sethi' and y.rd == reg:
                 v = y.imm
                 if lo:
@@ -327,7 +447,7 @@ class Translator:
                     break
             cnt = n if n and 0 < n <= 4096 else 512
             for i in range(cnt):
-                b = self.img.elf.read(T + 4 * i, 4)
+                b = self.img.read(T + 4 * i, 4)
                 if b is None:
                     break
                 t = (T + struct.unpack('>i', b)[0]) & 0xffffffff
@@ -351,6 +471,8 @@ class Translator:
 
     def track_const(self, a, x, end):
         """sethi %hi(X),rd ; ... or/add rd,%lo(X),rd2  => X may be a code address."""
+        if a in self.img.relocs:
+            return
         hi = x.imm
         for k in range(1, 6):
             y = self.insn(a + 4 * k)
@@ -384,10 +506,22 @@ class Translator:
             return f'(void)({e});'
         return f'{self.R(n)} = {e};'
 
+    def rimm(self, x):
+        """simm13 field, read from the patched instruction when the loader relocates it."""
+        r = self.img.relocs.get(x.pc)
+        if r is not None and r[0] in SIMM13_RELOCS:
+            return f'RIMM13({self.P(x.pc)})'
+        return None
+
     def op2(self, x):
-        return hx(x.imm) if x.i else self.R(x.rs2)
+        if x.i:
+            return self.rimm(x) or hx(x.imm)
+        return self.R(x.rs2)
 
     def ea(self, x):
+        if x.i and self.rimm(x):
+            ri = self.rimm(x)
+            return ri if x.rs1 == 0 else f'({self.R(x.rs1)} + {ri})'
         if x.i:
             if x.rs1 == 0:
                 return hx(x.imm)
@@ -409,7 +543,10 @@ class Translator:
             return
         if x.kind == 'sethi':
             if n != 'nop':
-                o.append(self.set_r(rd, hx(x.imm)))
+                if x.pc in self.img.relocs:
+                    o.append(self.set_r(rd, f'(LD32({self.P(x.pc)}) << 10)'))
+                else:
+                    o.append(self.set_r(rd, hx(x.imm)))
             return
         if x.kind == 'alu':
             simple = {'add': f'{a} + {b}', 'and': f'{a} & {b}', 'or': f'{a} | {b}', 'xor': f'{a} ^ {b}',
@@ -600,9 +737,14 @@ class Translator:
         o.append(f'uint32_t {fn}(CPU *C, uint32_t ep) {{')
         o.append('  uint32_t *w = C->w; uint32_t cc_a = 0, cc_b = 0, cc_r = 0; uint32_t r_; (void)cc_a; (void)cc_b; (void)cc_r; (void)r_;')
         o.append(' dispatch:')
-        o.append('  switch (ep - P(0u)) {')
-        for e in entries:
-            o.append(f'  case {hx(e)}: goto L_{e:x};')
+        if self.img.module:
+            o.append(f'  switch (ep - {self.P(r)}) {{')
+            for e in entries:
+                o.append(f'  case {hx(e - r)}: goto L_{e:x};')
+        else:
+            o.append('  switch (ep - P(0u)) {')
+            for e in entries:
+                o.append(f'  case {hx(e)}: goto L_{e:x};')
         o.append('  default: C->w = w; return rt_tail_miss(C, ep, ' + self.P(r) + ');')
         o.append('  }')
         addrs = sorted(a for a, role in reach.items() if role == 's')
@@ -619,6 +761,9 @@ class Translator:
                 cc = {}
                 if a in self.safepoints or a in self.func_syms or a in self.call_targets:
                     o.append(f'  POLL({self.P(a)});')
+                if a in self.hooks:
+                    h = self.hooks[a]
+                    o.append(f'  {{ extern void {h}(CPU *, uint32_t); C->w = w; {h}(C, {self.P(a)}); w = C->w; }}')
             x = self.insn(a)
             n += 1
             if x is None or not x.valid or x.kind == 'unimp':
@@ -691,6 +836,11 @@ class Translator:
     def gen_cti(self, r, end, x, labels, cc):
         pc = x.pc
         D = self.delay_text(x)
+        if x.kind == 'call' and pc in self.img.relocs:
+            te = f'({self.P(pc)} + (LD32({self.P(pc)}) << 2))'
+            r_ = self.img.relocs[pc]
+            return (f'{{ w[7] = {self.P(pc)}; {D} {self.call_tail(r, end, x, labels, te, None)} }}'
+                    f'  /* {pc:x} call {r_[2]} */')
         if x.kind == 'call':
             t = x.target
             if self.is_import(t):
@@ -718,6 +868,15 @@ class Translator:
                 return f'{{ {pre}{D} ep = t_; goto dispatch; }}  /* {pc:x} jmp */'
             return f'{{ {pre}{D} C->w = w; return t_; }}  /* {pc:x} jmpl link r{x.rd} */'
         # branches
+        if pc in self.img.relocs:
+            te = f'({self.P(pc)} + ((uint32_t)((int32_t)(LD32({self.P(pc)}) << 10) >> 10) << 2))'
+            jmp = '{ C->w = w; return TAIL(t_); }'
+            if x.cond == 8:
+                return f'{{ uint32_t t_ = {te}; {"" if x.annul else D} {jmp} }}  /* {pc:x} reloc ba */'
+            cond = self.cond_expr(x, cc)
+            if x.annul:
+                return f'if ({cond}) {{ uint32_t t_ = {te}; {D} {jmp} }}  /* {pc:x} reloc branch */'
+            return f'{{ int c_ = {cond}; uint32_t t_ = {te}; {D} if (c_) {jmp} }}  /* {pc:x} reloc branch */'
         T = x.target
         if x.cond == 8:   # ba
             if x.annul:
@@ -748,7 +907,8 @@ class Translator:
             if not buf:
                 return
             p = os.path.join(outdir, f'f{fno:04d}.c')
-            write_if_changed(p, '#include "cpu.h"\n#include "decls.h"\n\n' + '\n'.join(buf))
+            hdr = '#include "cpu.h"\n#include "decls.h"\n' + ('#include "modhdr.h"\n' if self.img.module else '')
+            write_if_changed(p, hdr + '\n' + '\n'.join(buf))
             files.append(p)
             buf, cnt = [], 0
             fno += 1
@@ -766,6 +926,28 @@ class Translator:
         # entry table (sorted by address) for runtime dispatch
         import io
         f = io.StringIO()
+        if self.img.module:
+            write_if_changed(os.path.join(outdir, 'modhdr.h'), MODHDR)
+            f.write('#include "cpu.h"\n#include "decls.h"\n#include "modhdr.h"\n')
+            f.write('uint32_t MODSEC[256];\n')
+            ents = sorted((e, r) for r in regions for e in self.entries[r])
+            f.write('static const struct rt_entry mod_tab[] = {\n')
+            for e, r in ents:
+                f.write(f'  {{{hx(e)}, F_{r:x}}},\n')
+            f.write('};\n')
+            syms = sorted((v, n[0]) for v, n in self.img.names.items())
+            f.write('static const struct rt_sym mod_syms[] = {\n')
+            for v, n in syms:
+                f.write(f'  {{{hx(v)}, {json.dumps(n)}}},\n')
+            f.write('  {0, 0}};\n')
+            f.write('__attribute__((visibility("default"))) const struct rt_modinfo gvx_module = {\n'
+                    f'  RT_MODINFO_MAGIC, 1, {len(ents)}, mod_tab, {len(syms)}, mod_syms, MODSEC, '
+                    f'{json.dumps(os.path.basename(self.img.path))}}};\n')
+            write_if_changed(os.path.join(outdir, 'table.c'), f.getvalue())
+            self.log(f'  emitted {total} instructions in {len(regions)} regions across {len(files)} C files')
+            if self.warnings:
+                self.log(f'  warnings: {dict(self.warnings)}')
+            return files
         if True:
             f.write('#include "cpu.h"\n#include "decls.h"\n')
             ents = sorted((e, r) for r in regions for e in self.entries[r])
@@ -811,17 +993,52 @@ class Translator:
         return files
 
 
+def auto_hooks(img, t):
+    """Runtime hooks PCR needs: register translated modules once XR_ILElfRelocate succeeded."""
+    if img.module:
+        return
+    syms = {y.name: y for y in img.syms if y.name}
+    f, r = syms.get('XR_IncrementalLoadELF'), syms.get('XR_ILElfRelocate')
+    if not f or not r:
+        return
+    for a in range(f.value, f.value + f.size, 4):
+        x = t.insn(a)
+        if x is not None and x.kind == 'call' and x.target == r.value:
+            t.hooks[a + 8] = 'rt_hook_il_loaded'
+            print(f'  hook rt_hook_il_loaded at {a + 8:#x} (after XR_ILElfRelocate)')
+
+
+MODHDR = r"""/* generated: per-module address mapping for a relocatable translated by sparc2c */
+#undef P
+extern uint32_t MODSEC[256];
+#define P(x) (MODSEC[(uint32_t)(x) >> 24] + ((uint32_t)(x) & 0xffffffu))
+#define RIMM13(p) ((uint32_t)((int32_t)(LD32(p) << 19) >> 19))
+#define RT_MODINFO_MAGIC 0x47565831u
+struct rt_modinfo { uint32_t magic, version, ntab; const struct rt_entry *tab; uint32_t nsym;
+                    const struct rt_sym *syms; uint32_t *secbase; const char *name; };
+extern const struct rt_modinfo gvx_module;
+"""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('elf')
     ap.add_argument('outdir')
     ap.add_argument('--max-per-file', type=int, default=40000)
+    ap.add_argument('--object', action='store_true', help='relocatable module (PCR incremental load)')
+    ap.add_argument('--hook', action='append', default=[], help='ADDR:function called at a labelled address')
     a = ap.parse_args()
-    img = Image(a.elf)
+    img = ObjImage(a.elf) if a.object else Image(a.elf)
     t = Translator(img)
+    for h in a.hook:
+        ad, fn = h.split(':')
+        t.hooks[int(ad, 16)] = fn
+    auto_hooks(img, t)
     print(f'translating {a.elf}: {len(t.starts)} region starts, {len(img.imports)} imports')
     t.analyze()
     t.emit(a.outdir, a.max_per_file)
+    if a.object:
+        return
     meta = {'elf': os.path.abspath(a.elf), 'entry': img.elf.e_entry,
             'imports': {str(k): v for k, v in img.imports.items()},
             'needed': img.elf.needed() if img.elf.by_name.get('.dynamic') else []}
