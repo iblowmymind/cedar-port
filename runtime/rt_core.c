@@ -592,6 +592,15 @@ static void *guest_main(void *unused)
 
 int main(int argc, char **argv, char **envp)
 {
+    /* the runtime's own descriptors live at >= RT_RESERVED_FD: open them under the hard
+       limit, then give the guest a Solaris-like soft limit (see rt_apply_nofile) */
+    struct rlimit nrl;
+    if (getrlimit(RLIMIT_NOFILE, &nrl) == 0 && nrl.rlim_cur >= 64 && nrl.rlim_cur <= SOL_NOFILE_MAX)
+        rt_nofile_cur = nrl.rlim_cur;   /* inherited across exec, as on Solaris */
+    if (getrlimit(RLIMIT_NOFILE, &nrl) == 0 && nrl.rlim_cur < nrl.rlim_max) {
+        nrl.rlim_cur = nrl.rlim_max;
+        setrlimit(RLIMIT_NOFILE, &nrl);
+    }
     const char *lf = getenv("GVX_LOG");
     if (lf) {
         /* keep the runtime's log on a descriptor the guest cannot see or close */
@@ -610,6 +619,7 @@ int main(int argc, char **argv, char **envp)
     load_image();
     g_argc = argc; g_argv = argv; g_envp = envp;
     rt_host_init(argc, argv);
+    rt_apply_nofile();
     /* Run the guest on a large native stack (translated calls nest deeply) in the main
      * thread itself: a single host thread keeps Unix signal and fork() semantics exact. */
     size_t ssz = (size_t)1 << 30;

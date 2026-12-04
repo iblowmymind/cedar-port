@@ -63,8 +63,10 @@ uint32_t rt_sigreturn_sentinel(CPU *C);
 
 /* descriptors >= RT_RESERVED_FD belong to the runtime (logs); guests see a Solaris
  * RLIMIT_NOFILE well below it */
-#define RT_RESERVED_FD 1000
-#define SOL_NOFILE_CUR 256
+#define RT_RESERVED_FD 4000
+#define SOL_NOFILE_CUR 256    /* initial soft limit; the guest may raise it to SOL_NOFILE_MAX */
+extern uint32_t rt_nofile_cur;
+void rt_apply_nofile(void);
 #define SOL_NOFILE_MAX 1024
 
 /* file system path mapping */

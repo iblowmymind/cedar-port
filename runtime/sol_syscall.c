@@ -97,6 +97,21 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
     return p;
 }
 
+uint32_t rt_nofile_cur = SOL_NOFILE_CUR;
+
+/* Enforce the guest's RLIMIT_NOFILE on the host (EMFILE at the Solaris limit, which
+   programs such as PCR size their descriptor tables by), without touching runtime
+   descriptors opened earlier at >= RT_RESERVED_FD. */
+void rt_apply_nofile(void)
+{
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) < 0) return;
+    rlim_t want = rt_nofile_cur;
+    if (rl.rlim_max != RLIM_INFINITY && want > rl.rlim_max) want = rl.rlim_max;
+    rl.rlim_cur = want;
+    setrlimit(RLIMIT_NOFILE, &rl);
+}
+
 #define PATH(i) rt_path(A(i), pbuf##i, sizeof pbuf##i)
 
 /* Programs exec'ed by the guest: /bin/sh must behave like the Solaris Bourne shell */
@@ -993,8 +1008,16 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         static const int res[] = {RLIMIT_CPU, RLIMIT_FSIZE, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_CORE, RLIMIT_NOFILE, RLIMIT_AS};
         if (A(0) > 6) { errno = EINVAL; goto err; }
         struct rlimit rl;
-        if (n == 129 && A(0) == 5) { ST32(A(1), SOL_NOFILE_CUR); ST32(A(1) + 4, SOL_NOFILE_MAX); RET(0); }
-        if (n == 128 && A(0) == 5) RET(0);
+        if (n == 129 && A(0) == 5) { ST32(A(1), rt_nofile_cur); ST32(A(1) + 4, SOL_NOFILE_MAX); RET(0); }
+        if (n == 128 && A(0) == 5) {
+            /* RLIMIT_NOFILE is virtual: descriptors >= RT_RESERVED_FD belong to the runtime */
+            uint32_t cur = LD32(A(1)), max = LD32(A(1) + 4);
+            if (cur > max || max > SOL_NOFILE_MAX) { errno = cur > max ? EINVAL : EPERM; goto err; }
+            if (rt_nofile_cur != cur) rt_log("setrlimit(NOFILE): soft limit %u -> %u", rt_nofile_cur, cur);
+            rt_nofile_cur = cur;
+            rt_apply_nofile();
+            RET(0);
+        }
         if (n == 129) {
             if (getrlimit(res[A(0)], &rl) < 0) goto err;
             ST32(A(1), rl.rlim_cur > 0x7fffffff ? 0x7fffffffu : (uint32_t)rl.rlim_cur);

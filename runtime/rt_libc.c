@@ -150,7 +150,7 @@ static uint32_t t_sysconf(CPU *C)
     case 2: RETURN(999);        /* CHILD_MAX */
     case 3: RETURN(100);        /* CLK_TCK */
     case 4: RETURN(16);         /* NGROUPS_MAX */
-    case 5: RETURN(SOL_NOFILE_CUR);
+    case 5: RETURN(rt_nofile_cur);
     case 6: case 7: RETURN(1);
     case 8: RETURN(199506);
     case 11: RETURN(8192);      /* PAGESIZE */
