@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""
+gvx-printd.py [--dev PATH] [--outdir DIR] [--once FILE] - the virtual LaserJet behind
+GlobalView's Local Printing.
+
+GlobalView's HP LaserJet III print manager writes PCL to /dev/bpp0, the Sun parallel
+port; the runtime opens PATH (a FIFO, default /tmp/.gvx-printer/bpp0, or $GVX_PRINTER_DEV)
+instead and answers the port's ioctls as a ready printer.  Jobs printed while no daemon
+was listening were spooled to spool-*.pcl next to the FIFO; they are rendered at start.  This daemon reads the FIFO, cuts the
+stream into jobs (a job ends when the printer is closed, or after 4 s without data),
+renders each job with pcl2pdf.py at the paper size the job selected (the Local Printer's
+paper size setting in GlobalView), and hands the PDF to the host:
+
+  macOS   the standard print dialog (PDFKit through osascript/JavaScript for
+          Automation): print it on a real printer or use PDF > Save as PDF.  The
+          temporary PDF is deleted once it has been printed; if the dialog is cancelled
+          it is moved to ~/Desktop.
+  Linux   a GTK print dialog when python3-gi with Gtk 3 and Poppler is available (the
+          PDF is deleted after printing, kept on the Desktop if cancelled); otherwise the
+          PDF is saved to ~/Desktop (or ~) and announced with notify-send.
+
+GVX_PRINT_ACTION=save|dialog|none overrides the choice; GVX_PRINT_DIR sets where PDFs are
+saved.  --once FILE renders and presents one PCL file and exits (for testing).
+"""
+import os, select, shutil, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PCL2PDF = os.path.join(HERE, 'pcl2pdf.py')
+
+
+def log(msg):
+    sys.stderr.write(time.strftime('%H:%M:%S ') + 'gvx-printd: ' + msg + '\n')
+    sys.stderr.flush()
+
+
+def desktop():
+    d = os.environ.get('GVX_PRINT_DIR')
+    if d:
+        os.makedirs(d, exist_ok=True)
+        return d
+    for c in (os.path.expanduser('~/Desktop'), os.path.expanduser('~')):
+        if os.path.isdir(c):
+            return c
+    return tempfile.gettempdir()
+
+
+def keep(pdf):
+    dest = os.path.join(desktop(), 'GlobalView ' + time.strftime('%Y-%m-%d %H.%M.%S') + '.pdf')
+    shutil.move(pdf, dest)
+    log(f'saved {dest}')
+    if sys.platform != 'darwin' and shutil.which('notify-send'):
+        subprocess.run(['notify-send', 'GlobalView printed', dest], check=False)
+    return dest
+
+
+MAC_DIALOG = r'''
+ObjC.import('PDFKit'); ObjC.import('AppKit');
+function run(argv) {
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  app.activateIgnoringOtherApps(true);
+  var doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
+  var info = $.NSPrintInfo.sharedPrintInfo;
+  var op = doc.printOperationForPrintInfoScalingModeAutoRotate(info, $.kPDFPrintPageScaleNone, true);
+  op.jobTitle = 'GlobalView';
+  op.showsPrintPanel = true;
+  op.showsProgressPanel = true;
+  return op.runOperation ? 'printed' : 'cancelled';
+}
+'''
+
+GTK_DIALOG = r'''
+import sys, gi
+gi.require_version('Gtk', '3.0'); gi.require_version('Poppler', '0.18')
+from gi.repository import Gtk, Poppler
+doc = Poppler.Document.new_from_file('file://' + sys.argv[1], None)
+op = Gtk.PrintOperation()
+op.set_job_name('GlobalView')
+op.set_n_pages(doc.get_n_pages())
+op.set_use_full_page(True)
+op.set_unit(Gtk.Unit.POINTS)
+def draw(op, ctx, n):
+    page = doc.get_page(n)
+    w, h = page.get_size()
+    cr = ctx.get_cairo_context()
+    sx, sy = ctx.get_width() / w, ctx.get_height() / h
+    s = min(sx, sy)
+    cr.scale(s, s)
+    page.render_for_printing(cr)
+op.connect('draw-page', draw)
+res = op.run(Gtk.PrintOperationAction.PRINT_DIALOG, None)
+print('printed' if res == Gtk.PrintOperationResult.APPLY else 'cancelled')
+'''
+
+
+def gtk_available():
+    try:
+        r = subprocess.run([sys.executable, '-c', "import gi; gi.require_version('Gtk','3.0'); gi.require_version('Poppler','0.18'); "
+                            "from gi.repository import Gtk, Poppler"], capture_output=True, timeout=20)
+        return r.returncode == 0 and bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+    except Exception:
+        return False
+
+
+def present(pdf):
+    action = os.environ.get('GVX_PRINT_ACTION', 'dialog')
+    if action == 'none':
+        log(f'rendered {pdf}')
+        return
+    if action == 'dialog' and sys.platform == 'darwin':
+        r = subprocess.run(['osascript', '-l', 'JavaScript', '-e', MAC_DIALOG, pdf], capture_output=True, text=True)
+        if r.stdout.strip() == 'printed':
+            os.unlink(pdf); log('printed through the macOS print dialog')
+        else:
+            keep(pdf)
+        return
+    if action == 'dialog' and gtk_available():
+        r = subprocess.run([sys.executable, '-c', GTK_DIALOG, pdf], capture_output=True, text=True)
+        if r.stdout.strip() == 'printed':
+            os.unlink(pdf); log('printed through the GTK print dialog')
+        else:
+            keep(pdf)
+        return
+    keep(pdf)
+
+
+def render(pcl_path):
+    fd, pdf = tempfile.mkstemp(prefix='gvx-print-', suffix='.pdf')
+    os.close(fd)
+    r = subprocess.run([sys.executable, PCL2PDF, pcl_path, pdf], capture_output=True, text=True)
+    if r.returncode:
+        log('pcl2pdf failed: ' + r.stderr.strip())
+        os.unlink(pdf)
+        return None
+    log(r.stdout.strip())
+    return pdf
+
+
+def job_done(data, keep_pcl):
+    if not data.strip(b'\x1bE\r\n\x0c '):
+        return
+    fd, pcl = tempfile.mkstemp(prefix='gvx-print-', suffix='.pcl')
+    with os.fdopen(fd, 'wb') as f:
+        f.write(data)
+    if keep_pcl:
+        shutil.copy(pcl, os.path.join(keep_pcl, os.path.basename(pcl)))
+    pdf = render(pcl)
+    os.unlink(pcl)
+    if pdf:
+        # present in the background so the next job is not held up by an open dialog
+        if os.fork() == 0:
+            try:
+                present(pdf)
+            finally:
+                os._exit(0)
+
+
+def main():
+    args = sys.argv[1:]
+    dev = os.environ.get('GVX_PRINTER_DEV') or '/tmp/.gvx-printer/bpp0'
+    keep_pcl = os.environ.get('GVX_PRINT_KEEP_PCL')
+    while args:
+        a = args.pop(0)
+        if a == '--dev':
+            dev = args.pop(0)
+        elif a == '--outdir':
+            os.environ['GVX_PRINT_DIR'] = args.pop(0)
+        elif a == '--once':
+            pdf = render(args.pop(0))
+            if pdf:
+                present(pdf)
+            return
+        else:
+            sys.exit(__doc__)
+    d = os.path.dirname(dev)
+    os.makedirs(d, exist_ok=True)
+    try:
+        os.chmod(d, 0o1777)
+    except OSError:
+        pass
+    if not os.path.exists(dev):
+        os.mkfifo(dev)
+    try:
+        os.chmod(dev, 0o666)   # the print manager runs as GlobalView's user (xwssysu)
+    except OSError:
+        pass
+    log(f'virtual LaserJet on {dev}')
+    for f in sorted(os.listdir(d)):
+        if f.startswith('spool-') and f.endswith('.pcl'):
+            p = os.path.join(d, f)
+            job_done(open(p, 'rb').read(), keep_pcl)
+            os.unlink(p)
+    while True:
+        fd = os.open(dev, os.O_RDONLY)          # blocks until GlobalView opens the port
+        data = bytearray()
+        while True:
+            r, _, _ = select.select([fd], [], [], 4.0)
+            if not r:
+                if data:
+                    job_done(bytes(data), keep_pcl); data = bytearray()
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:                        # the print manager closed the port
+                break
+            data += chunk
+        os.close(fd)
+        job_done(bytes(data), keep_pcl)
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            pass
+
+
+if __name__ == '__main__':
+    main()

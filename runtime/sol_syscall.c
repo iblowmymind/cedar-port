@@ -200,7 +200,40 @@ static int open_self_image(void)
 static uint8_t fd_is_pipe[MAXFD];
 static uint32_t fd_sockflags[MAXFD];   /* Solaris private SOL_SOCKET 0x2000 state */
 static void fd_copy(int from, int to) { if (from >= 0 && from < MAXFD && to >= 0 && to < MAXFD) { fd_is_pipe[to] = fd_is_pipe[from]; fd_sockflags[to] = fd_sockflags[from]; } }
-static void fd_clear(int fd) { if (fd >= 0 && fd < MAXFD) { fd_is_pipe[fd] = 0; fd_sockflags[fd] = 0; } }
+static uint8_t fd_is_printer[MAXFD];
+static void fd_clear(int fd) { if (fd >= 0 && fd < MAXFD) { fd_is_pipe[fd] = 0; fd_sockflags[fd] = 0; fd_is_printer[fd] = 0; } }
+
+/* The Sun parallel port (/dev/bpp0, /dev/ecpp0) that GlobalView's Local Printing drives
+   (the HP LaserJet print manager writes PCL to it): the virtual printer.  Output goes to
+   the FIFO that tools/gvx-printd.py reads ($GVX_PRINTER_DEV, default
+   /tmp/.gvx-printer/bpp0); when no daemon is listening, to a spool file next to it, which
+   gvx-printd renders when it starts.  The port's ioctls answer as a ready printer. */
+static int is_printer_port(const char *p)
+{
+    return !strcmp(p, "/dev/bpp0") || !strcmp(p, "/dev/ecpp0") || !strcmp(p, "/dev/printers/0");
+}
+static int open_printer(void)
+{
+    const char *dev = getenv("GVX_PRINTER_DEV");
+    char def[256], dir[256];
+    if (!dev || !*dev) dev = "/tmp/.gvx-printer/bpp0";
+    snprintf(def, sizeof def, "%s", dev);
+    snprintf(dir, sizeof dir, "%s", dev);
+    char *sl = strrchr(dir, '/');
+    if (sl) *sl = 0;
+    mkdir(dir, 01777);
+    int fd = open(def, O_WRONLY | O_NONBLOCK);
+    if (fd >= 0) {
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    } else {
+        char sp[512];
+        snprintf(sp, sizeof sp, "%s/spool-%ld-%d.pcl", dir, (long)time(NULL), (int)getpid());
+        fd = open(sp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        rt_log("printer: no gvx-printd on %s; spooling to %s", def, sp);
+    }
+    if (fd >= 0 && fd < MAXFD) fd_is_printer[fd] = 1;
+    return fd;
+}
 
 /* ------------------------------------------------------------------ helpers */
 static int sol2linux_oflags(uint32_t f)
@@ -402,6 +435,11 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         }
         const char *p = PATH(0);
         int fl = sol2linux_oflags(A(1));
+        if (is_printer_port(p)) {
+            int pr = open_printer();
+            if (rt_trace & TR_FILES) rt_log("open(\"%s\") = %d (virtual printer)", p, pr);
+            CHK(pr);
+        }
         long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
                : ((fl & O_ACCMODE) == O_RDONLY && !strcmp(p, "/etc/mnttab")) ? open_mnttab()
                : open(p, fl, A(2));
@@ -642,6 +680,14 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
                 if (xres < 0) { errno = -xres; goto err; }
                 RET(xres);
             }
+        }
+        if (fd >= 0 && fd < MAXFD && fd_is_printer[fd]) {
+            /* bpp(7) and termio ioctls on the virtual printer port: a ready printer with
+               no errors (results zero-filled: BPPIOC_GETERR, BPPIOC_TESTIO, GETPARMS...) */
+            uint32_t size = (req >> 16) & 0xff;
+            if ((req & 0x40000000u) && size && arg) memset(G2H(arg), 0, size);
+            if (rt_trace & TR_FILES) rt_log("printer ioctl %#x -> 0", req);
+            RET(0);
         }
         switch (req) {
         case 0x540d: case 0x5401: {   /* TCGETS / TCGETA */
