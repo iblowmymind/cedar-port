@@ -41,7 +41,7 @@
 uint32_t sol_sigaction(CPU *C, int s, uint32_t act, uint32_t oact);
 uint32_t sol_sigaltstack(CPU *C, uint32_t ss, uint32_t oss);
 uint32_t sol_sigpending_set(uint32_t set);
-uint32_t sol_sigsuspend(CPU *C, uint32_t maskp);
+uint32_t sol_sigsuspend(CPU *C, uint32_t maskp, uint32_t *redirect);
 const char *rt_guest_execname;
 
 /* ------------------------------------------------------------------ errno */
@@ -972,7 +972,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         if (A(2)) for (int i = 0; i < 4; i++) ST32(A(2) + 4 * i, old[i]);
         RET(0);
     }
-    case 96: e = sol_sigsuspend(C, A(0)); goto errno_e;
+    case 96: { uint32_t rd = 0; e = sol_sigsuspend(C, A(0), &rd); if (rd) return rd; goto errno_e; }
     case 97: e = sol_sigaltstack(C, A(0), A(1)); if (e) goto errno_e; RET(0);
     case 98: e = sol_sigaction(C, SA(0), A(1), A(2)); if (e) goto errno_e; RET(0);
     case 99: {  /* sigpending(subcode, set): 1 = sigpending, 2 = sigfillset */

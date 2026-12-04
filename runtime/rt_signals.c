@@ -536,7 +536,12 @@ uint32_t sol_sigpending_set(uint32_t set)
 }
 
 /* sigsuspend: wait until a signal that the temporary mask does not block arrives */
-uint32_t sol_sigsuspend(CPU *C, uint32_t maskp)
+/* sigsuspend(2).  *redirect is set when a handler did not return to this call but
+   resumed another context (PCR's scheduler switching threads from its SIGALRM/SIGUSR1
+   handlers): the CPU then holds that context, and the syscall must continue at its pc
+   instead of returning EINTR into it - which would put -1 in the other thread's %o0 and
+   "return" through its %o7. */
+uint32_t sol_sigsuspend(CPU *C, uint32_t maskp, uint32_t *redirect)
 {
     uint32_t old[4], nm[4];
     memcpy(old, gmask, sizeof old);
@@ -546,8 +551,9 @@ uint32_t sol_sigsuspend(CPU *C, uint32_t maskp)
     sigemptyset(&empty);
     while (!((pending[0] & ~gmask[0]) || (pending[1] & ~gmask[1]))) sigsuspend(&empty);
     /* deliver with the temporary mask in effect, then restore */
-    uint32_t r = rt_deliver_signals(C, C->pc + 4);
-    (void)r;
+    uint32_t resume = C->pc + 4;
+    uint32_t r = rt_deliver_signals(C, resume);
+    if (r != resume) { *redirect = r; return 0; }   /* the mask is the resumed context's */
     rt_sig_mask_set(old);
     return 4;   /* EINTR */
 }
