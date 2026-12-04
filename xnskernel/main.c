@@ -722,7 +722,10 @@ static uint32_t le_wput(CPU *C)
         }
         for (int i = 1; i < 32; i++) {
             struct leep *o = &leeps[i];
-            if (!o->used || !o->bound || o == e || (e && o->sap != e->sap)) continue;
+            /* Broadcast and multicast frames are looped back to every stream bound to the
+               SAP, the sender included, as Solaris' le driver does: a Clearinghouse on this
+               host must hear its own clients' expanding-ring broadcasts (socket 20). */
+            if (!o->used || !o->bound || (o == e && !(dst[0] & 1)) || (e && o->sap != e->sap)) continue;
             uint32_t ind = le_reply(q, 28 + 16, DL_UNITDATA_IND);
             uint32_t a = LD32(ind + B_RPTR);
             ST32(a + 4, 8); ST32(a + 8, 28); ST32(a + 12, 8); ST32(a + 16, 36);
