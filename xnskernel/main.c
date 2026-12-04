@@ -704,9 +704,11 @@ void rt_native_main(CPU *C, int argc, char **argv)
     chmod(XNSK_SOCKET, 0666);
     rt_log("xnsk: ready: %d drivers, %d STREAMS modules, listening on %s", nkdrivers, nkfmods, XNSK_SOCKET);
     fprintf(stderr, "xnskernel: XNS STREAMS host ready (%d drivers, %d modules)\n", nkdrivers, nkfmods);
-    if (!fg) {
+    if (!fg) {   /* daemon: detach from the caller's terminal and pipes */
         if (fork() > 0) _exit(0);
         setsid();
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
     }
     static uint8_t pkt[XNS_MAXPKT + sizeof(struct xmsg) + XNS_MAXPKT];
     for (;;) {

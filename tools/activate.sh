@@ -145,4 +145,13 @@ else
     echo "warning: binfmt_misc unavailable; SPARC helpers in the NS volume cannot run"
 fi
 
+# XNS: the STREAMS host for the Solaris XNS drivers (what loading them into the kernel
+# at boot does on Solaris); built by tools/build_xnskernel.py
+if [ -x "$ROOT/opt/XSoft/GVX/native/xnskernel" ] && [ -d "$ROOT/kernel/drv" ]; then
+    if ! pgrep -x xnskernel >/dev/null 2>&1; then
+        GVX_LOG=/opt/XSoft/logs/xnskernel.log "$ROOT/opt/XSoft/GVX/native/xnskernel" \
+            -d "$ROOT/kernel/drv" -a /opt/XSoft/Comm/bin/install.ap </dev/null >/dev/null 2>&1 || echo "warning: xnskernel did not start"
+    fi
+fi
+
 echo "GVX activated from $ROOT"

@@ -102,3 +102,12 @@ destroying the neighbouring heap zone header (later `VM.WriteProtectFault` at ad
 `LinuxPC101Keyboard.data` from `IBMUS101Keyboard.data` via XKB key names
 (`ibm(rs6k-101)` -> `evdev`), and activate.sh adds a block to the gvx wrapper that sets
 `XR_KEYBOARD` when the X server reports Return at keycode 36.
+
+## Milestone: logon screen (docs/logon-option-sheet.png)
+
+With the XNS STREAMS host running (tools/activate.sh starts it), GVX boots through PCR/Cedar,
+loads ~133 application modules natively and shows the Logon Option Sheet.  Also on screen: the
+GVDS "Server Log" saying the Genesis file is missing in /xws/svc/SYS (run SDS init_genesis).
+Fixes on the way there: blocking STREAMS waits must ignore O_NONBLOCK (PCR sets it on every
+descriptor); XNS descriptors must fstat as S_IFCHR (PCR classifies channels by fstat); the module
+cache must be (re)filled after newAppls install (tools/modport.py scan).

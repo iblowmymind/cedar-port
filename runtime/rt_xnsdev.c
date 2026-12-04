@@ -61,7 +61,14 @@ static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uin
     struct iovec iov[3] = {{&h, sizeof h}, {(void *)ctl, cl}, {(void *)data, dl}};
     struct msghdr mh = {.msg_iov = iov, .msg_iovlen = 3};
     ssize_t r;
-    do r = sendmsg(fd, &mh, MSG_NOSIGNAL); while (r < 0 && errno == EINTR);
+    for (;;) {
+        r = sendmsg(fd, &mh, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (r >= 0) break;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+        struct pollfd pf = {fd, POLLOUT, 0};
+        poll(&pf, 1, -1);
+    }
     return r < 0 ? -errno : 0;
 }
 
@@ -70,7 +77,16 @@ static struct xpkt *recv_pkt(int fd, int nonblock)
 {
     static uint8_t buf[sizeof(struct xmsg) + 2 * XNS_MAXPKT];
     ssize_t n;
-    do n = recv(fd, buf, sizeof buf, nonblock ? MSG_DONTWAIT : 0); while (n < 0 && errno == EINTR);
+    for (;;) {
+        n = recv(fd, buf, sizeof buf, MSG_DONTWAIT);
+        if (n >= 0 || errno == EINTR) { if (n >= 0) break; continue; }
+        if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+        if (nonblock) break;
+        /* a blocking STREAMS wait, whatever O_NONBLOCK says about the socket */
+        struct pollfd pf = {fd, POLLIN, 0};
+        poll(&pf, 1, -1);
+    }
+    if (n < 0) return NULL;
     if (n == 0) { errno = ENXIO; return NULL; }     /* host gone: like a hung-up stream */
     if (n < (ssize_t)sizeof(struct xmsg)) return NULL;
     struct xpkt *p = calloc(1, sizeof *p);

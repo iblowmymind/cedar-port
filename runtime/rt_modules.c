@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 
 #define RT_MODINFO_MAGIC 0x47565831u
+extern FILE *rt_logf;
 struct rt_modinfo { uint32_t magic, version, ntab; const struct rt_entry *tab; uint32_t nsym;
                     const struct rt_sym *syms; uint32_t *secbase; const char *name; };
 
@@ -270,6 +271,7 @@ static int translate_module(const char *elfpath, long off, size_t size, const ch
         /* keep the translator's output out of GVX's descriptors and logs */
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); }
+        if (rt_logf) dup2(fileno(rt_logf), 2);   /* translator diagnostics go to the runtime log */
         extern char **environ;
         char *const argv[] = {(char *)tool, (char *)elfpath, o, s, out, NULL};
         execve(tool, argv, environ);
