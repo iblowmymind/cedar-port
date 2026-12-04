@@ -1086,6 +1086,116 @@ static uint32_t t_closedir(CPU *C)
     RETURN(0);
 }
 
+/* ------------------------------------------------------------------ more libc (XNS / SDS tools) */
+SYSW(getmsg, 85) SYSW(putmsg, 86) SYSW(pause, 29) SYSW(chown, 16)
+
+/* setjmp/longjmp: jmp_buf {flag, sp, pc(o7 of the setjmp call), ...}.  longjmp makes the
+   setjmp caller's frame current again exactly as setcontext does: outs from the buffer,
+   locals/ins refilled from the frame at sp, continue at o7+8 with o0 = val. */
+static uint32_t t_setjmp(CPU *C)
+{
+    uint32_t env = A(0);
+    rt_flush_windows(C);
+    ST32(env, 0); ST32(env + 4, C->w[6]); ST32(env + 8, C->w[7]);
+    RETURN(0);
+}
+static uint32_t t_longjmp(CPU *C)
+{
+    uint32_t env = A(0), val = A(1) ? A(1) : 1;
+    rt_flush_windows(C);
+    uint32_t *w = C->w;
+    w[6] = LD32(env + 4); w[7] = LD32(env + 8);
+    for (int i = 0; i < 16; i++) w[8 + i] = LD32(w[6] + 4 * i);
+    C->wtop = w;
+    w[0] = val;
+    return w[7] + 8;
+}
+/* .stret1/.stret4: called by a struct-returning function F with o0 = struct, o1 = size:
+   copy into the caller's area ([%fp+64]) and return from F to its caller at i7+12 */
+static uint32_t t_stret(CPU *C)
+{
+    uint32_t src = A(0), size = A(1);
+    uint32_t dest = LD32(C->w[22] + 64), ret = C->w[23] + 12;
+    if (dest && size) memmove(G2H(dest), G2H(src), size);
+    uint32_t *w = rt_restore(C, C->w);
+    w[0] = dest;
+    return ret;
+}
+static uint32_t t_sigemptyset(CPU *C) { for (int i = 0; i < 4; i++) ST32(A(0) + 4 * i, 0); RETURN(0); }
+static uint32_t t_sigfillset(CPU *C) { for (int i = 0; i < 4; i++) ST32(A(0) + 4 * i, 0xffffffff); RETURN(0); }
+static uint32_t t_sigaddset(CPU *C)
+{
+    uint32_t s = A(1) - 1;
+    if (s >= 128) RETURN(-1);
+    ST32(A(0) + 4 * (s / 32), LD32(A(0) + 4 * (s / 32)) | 1u << (s % 32));
+    RETURN(0);
+}
+static uint32_t t_sigdelset(CPU *C)
+{
+    uint32_t s = A(1) - 1;
+    if (s >= 128) RETURN(-1);
+    ST32(A(0) + 4 * (s / 32), LD32(A(0) + 4 * (s / 32)) & ~(1u << (s % 32)));
+    RETURN(0);
+}
+static uint32_t t_sigismember(CPU *C) { uint32_t s = A(1) - 1; RETURN(s < 128 ? (LD32(A(0) + 4 * (s / 32)) >> (s % 32)) & 1 : 0); }
+static uint32_t rand_next = 1;
+static uint32_t t_rand(CPU *C) { rand_next = rand_next * 1103515245 + 12345; RETURN((rand_next >> 16) & 0x7fff); }
+static uint32_t t_srand(CPU *C) { rand_next = A(0); RETURN(0); }
+static uint32_t t_setbuf(CPU *C) { RETURN(0); }
+static uint32_t t_isupper(CPU *C) { RETURN(isupper((int)A(0)) ? 1 : 0); }
+static uint32_t t_rewind(CPU *C) { FILE *f = hf(A(0)); if (f) { rewind(f); gfl(A(0), f); } RETURN(0); }
+static uint32_t t___flsbuf(CPU *C) { FILE *f = hf(A(1)); RETURN(f ? fputc((int)A(0) & 0xff, f) : -1); }
+static uint32_t t_ulimit(CPU *C) { RETURN(A(0) == 1 ? 0x7fffffff / 512 : 0x7fffffff); }
+static uint32_t t____errno(CPU *C) { RETURN(errno_addr); }
+static uint32_t t_setlocale(CPU *C) { static uint32_t c; if (!c) c = gstrdup("C"); RETURN(c); }
+static uint32_t t_vprintf(CPU *C)
+{
+    char buf[16384];
+    size_t n = gformat(C, buf, sizeof buf, gstr(A(0)), src_mem, A(1));
+    fwrite(buf, 1, n, stdout); fflush(stdout);
+    RETURN(n);
+}
+static uint32_t t_openlog(CPU *C) { RETURN(0); }
+static uint32_t t_syslog(CPU *C)
+{
+    char buf[2048];
+    gformat(C, buf, sizeof buf, gstr(A(1)), src_regs, 2);
+    rt_log("syslog(%u): %s", A(0), buf);
+    RETURN(0);
+}
+/* single-threaded libthread stubs */
+static uint32_t t__mutex_op(CPU *C) { RETURN(0); }
+static uint32_t t__thr_main(CPU *C) { RETURN((uint32_t)-1); }
+static uint32_t tsd[64];
+static int ntsd;
+static uint32_t t__thr_keycreate(CPU *C) { if (ntsd >= 64) RETURN(11); ST32(A(0), ntsd++); RETURN(0); }
+static uint32_t t__thr_setspecific(CPU *C) { if (A(0) < 64) tsd[A(0)] = A(1); RETURN(0); }
+static uint32_t t__thr_getspecific(CPU *C) { ST32(A(1), A(0) < 64 ? tsd[A(0)] : 0); RETURN(0); }
+static uint32_t t__thr_sigsetmask(CPU *C) { uint32_t pc = C->w[7] + 8; if (sysc(C, 95, NULL) < 0) { C->w[0] = errno_addr ? LD32(errno_addr) : 22; return pc; } C->w[0] = 0; return pc; }
+static uint32_t t_ether_hostton(CPU *C) { RETURN((uint32_t)-1); }
+static uint32_t t_yp_get_default_domain(CPU *C) { RETURN(12); }   /* YPERR_NODOM */
+static uint32_t t_yp_all(CPU *C) { RETURN(12); }
+static uint32_t t_yperr_string(CPU *C) { static uint32_t s; if (!s) s = gstrdup("NIS (YP) is not in use"); RETURN(s); }
+static uint32_t t_ypprot_err(CPU *C) { RETURN(A(0) == 1 ? 0 : 12); }
+static uint32_t t_strtod(CPU *C)
+{
+    const char *s = gstr(A(0));
+    char *e;
+    double d = strtod(s, &e);
+    if (A(1)) ST32(A(1), A(0) + (uint32_t)(e - s));
+    uint64_t u; memcpy(&u, &d, 8);
+    C->f[0] = (uint32_t)(u >> 32); C->f[1] = (uint32_t)u;   /* doubles return in %f0/%f1 */
+    RETURN(0);
+}
+static uint32_t t_wait3(CPU *C)
+{
+    int st;
+    pid_t p = waitpid(-1, &st, (A(1) & 0x40) ? WNOHANG : 0);   /* Solaris WNOHANG 0x40 */
+    if (p < 0) return fail_errno(C, errno);
+    if (A(0) && p > 0) ST32(A(0), (WIFEXITED(st) ? WEXITSTATUS(st) << 8 : 0) | (WIFSIGNALED(st) ? linux2sol_sig(WTERMSIG(st)) : 0));
+    RETURN(p);
+}
+
 /* ------------------------------------------------------------------ FLEXlm Y2K fix */
 /* FLEXlm 2.x l_date(char *expdate) checks a FEATURE expiration date "d-mon-y".  The
  * original takes a 2-digit year literally (05 -> 1905), so every expiring license written
@@ -1209,6 +1319,14 @@ static const struct lthunk lthunks[] = {
     T(XSetDashes), T(XDrawString), T(XMapWindow), T(XMoveWindow), T(XSelectInput), T(XListFonts),
     T(XLoadQueryFont), T(XTextWidth), T(XUnloadFont), T(XStringListToTextProperty), T(XSetWMProperties),
     T(XNextEvent), T(opendir), T(readdir), T(closedir), T(flexlm_l_date), T(gvx_timeStamp),
+    T(getmsg), T(putmsg), T(pause), T(chown), T(setjmp), T(longjmp), T(sigemptyset), T(sigfillset), T(sigaddset),
+    T(sigdelset), T(sigismember), T(rand), T(srand), T(setbuf), T(isupper), T(rewind), T(__flsbuf), T(ulimit),
+    T(___errno), T(setlocale), T(vprintf), T(openlog), T(syslog), T(_thr_main), T(_thr_keycreate),
+    T(_thr_setspecific), T(_thr_getspecific), T(_thr_sigsetmask), T(ether_hostton), T(yp_get_default_domain),
+    T(yp_all), T(yperr_string), T(ypprot_err), T(strtod), T(wait3),
+    {".stret1", t_stret}, {".stret2", t_stret}, {".stret4", t_stret}, {".stret8", t_stret},
+    {"_mutex_init", t__mutex_op}, {"_mutex_lock", t__mutex_op}, {"_mutex_unlock", t__mutex_op},
+    {"_setjmp", t_setjmp}, {"_longjmp", t_longjmp}, {"sigsetjmp", t_setjmp}, {"siglongjmp", t_longjmp},
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},
     {"__priocntl", t_priocntl}, {"__priocntlset", t_priocntl}, {"putc", t_fputc}, {"getc", t_fgetc},
     {"_filbuf", t_fgetc}, {"__filbuf", t_fgetc},
