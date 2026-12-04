@@ -247,7 +247,7 @@ if [ -x "$ROOT/opt/XSoft/GVX/native/xnskernel" ] && [ -d "$ROOT/kernel/drv" ]; t
     if ! pgrep -x xnskernel >/dev/null 2>&1; then
         # XNS daemons bound to an earlier host (they ignore SIGTERM, like on Solaris)
         pkill -9 -f '/opt/XSoft/Comm/bin/(xnsstart|tihelper)' 2>/dev/null || true
-        GVX_LOG=/opt/XSoft/logs/xnskernel.log "$ROOT/opt/XSoft/GVX/native/xnskernel" \
+        GVX_TRACE=${GVX_XNSK_TRACE:-} GVX_LOG=/opt/XSoft/logs/xnskernel.log "$ROOT/opt/XSoft/GVX/native/xnskernel" \
             -d "$ROOT/kernel/drv" -a /opt/XSoft/Comm/bin/install.ap </dev/null >/dev/null 2>&1 || echo "warning: xnskernel did not start"
     fi
     # The XNS userland, as /opt/XSoft/Comm/bin/xnssetup.csh configures it on Solaris: an
@@ -257,9 +257,34 @@ if [ -x "$ROOT/opt/XSoft/GVX/native/xnskernel" ] && [ -d "$ROOT/kernel/drv" ]; t
     # autopush(1M) has nothing left to do.
     COMM=/opt/XSoft/Comm/bin
     XNS_DOMAIN=${GVX_XNS_DOMAIN:-Home}; XNS_ORG=${GVX_XNS_ORG:-Xerox}
-    if [ -f $COMM/xnsup.awk ] && ! grep -q "\"default domain\" \"$XNS_DOMAIN\"" $COMM/xnsup 2>/dev/null; then
+    # A standalone install (XIST "XNS: no") appends boot switch U, which keeps the network
+    # services (CHNameToAddrMapper, ...) from initialising; Initialize Network then crashes on
+    # the never-built mapper cache.  With the XNS stack running here, boot without it.
+    # GVX_STANDALONE=yes keeps (or restores) the standalone configuration instead.
+    SW=$ROOT/opt/XSoft/GVX/system/bwsdata/DefaultStartupSW.data
+    if [ -f "$SW" ]; then
+        if [ "${GVX_STANDALONE:-no}" = yes ]; then
+            if ! grep -q U "$SW"; then
+                printf '%sU\n' "$(tr -d '\n' < "$SW")" > "$SW.tmp" && cat "$SW.tmp" > "$SW" && rm -f "$SW.tmp"
+                echo "GVX: standalone configuration (boot switch U): $(cat "$SW")"
+            fi
+        elif grep -q U "$SW"; then
+            tr -d U < "$SW" > "$SW.tmp" && cat "$SW.tmp" > "$SW" && rm -f "$SW.tmp"
+            echo "XNS: boot switch U (standalone) removed: $(cat "$SW")"
+        fi
+    fi
+    # xnsstart -r enables XNS routing (xr_allow_routing 1): this workstation is the internetwork
+    # router of its (loopback) network.  SDS init_genesis makes the Genesis file say
+    # IsGenesis:TRUE, with the router's network number, only on a router, and the first
+    # Clearinghouse ("Initialize Network") needs it.  GVX_XNS_ROUTER=no leaves routing off
+    # (another workstation routes; this one joins its Clearinghouse).
+    # (xnsstart reads -r only as its first argument)
+    XNS_RFLAG='-r '; [ "${GVX_XNS_ROUTER:-yes}" = no ] && XNS_RFLAG=
+    if [ -f $COMM/xnsup.awk ] && { ! grep -q "\"default domain\" \"$XNS_DOMAIN\"" $COMM/xnsup 2>/dev/null ||
+         ! grep -q "^/opt/XSoft/Comm/bin/xnsstart ${XNS_RFLAG}0 -d /dev/le\$" $COMM/xnsup; }; then
         printf '0 le \n%s\n%s\n' "$XNS_DOMAIN" "$XNS_ORG" > /tmp/xnsup.tmp
-        awk -f $COMM/xnsup.awk /tmp/xnsup.tmp > $COMM/xnsup && chmod 755 $COMM/xnsup
+        awk -f $COMM/xnsup.awk /tmp/xnsup.tmp | sed "s|^/opt/XSoft/Comm/bin/xnsstart |&$XNS_RFLAG|" > $COMM/xnsup &&
+            chmod 755 $COMM/xnsup
         rm -f /tmp/xnsup.tmp
     fi
     if [ ! -x /usr/sbin/autopush ]; then
@@ -275,6 +300,9 @@ if [ -x "$ROOT/opt/XSoft/GVX/native/xnskernel" ] && [ -d "$ROOT/kernel/drv" ]; t
     pgrep -f "$COMM/tihelper" >/dev/null 2>&1 || echo "warning: tihelper is not running; see /opt/XSoft/logs/xnsup.log"
     # Shared Document Services: the Genesis file (first Clearinghouse on this network);
     # the Clearinghouse itself is then initialized from GlobalView (Initialize Network)
+    # (a Genesis file written while routing was off has no network number: redo it)
+    grep -q '^NetworkNumber:H' /opt/XSoft/SDS/system/Genesis 2>/dev/null && [ -n "$XNS_RFLAG" ] &&
+        rm -f /opt/XSoft/SDS/system/Genesis
     if [ -x /opt/XSoft/SDS/bin/init_genesis ] && [ ! -f /opt/XSoft/SDS/system/Genesis ]; then
         (cd / && GVX_LOG=/opt/XSoft/logs/init_genesis.log /opt/XSoft/SDS/bin/init_genesis) &&
             echo "SDS: Genesis file created ($(grep NetworkNumber /opt/XSoft/SDS/system/Genesis))"

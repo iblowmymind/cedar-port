@@ -783,7 +783,8 @@ def main():
     gvx_cfg = ['toplevel:/opt/XSoft/GVX', 'appls:/opt/XSoft/GVX/newAppls',
                'desktops:/opt/XSoft/GVX/desktops', 'bin:/opt/XSoft/GVX/system/bin',
                'xnsloc:/opt/XSoft/Comm', 'language:language1', 'timezone:PacificStd',
-               'fontsize:12Cell', 'xns:noCell', 'domain: ', 'organ: ', 'lsdatdir:' + lic]
+               'fontsize:12Cell', 'xns:' + ('noCell' if os.environ.get('GVX_STANDALONE') == 'yes' else 'yesCell'), 'domain:' + os.environ.get('GVX_XNS_DOMAIN', 'Home'),
+               'organ:' + os.environ.get('GVX_XNS_ORG', 'Xerox'), 'lsdatdir:' + lic]
 
     if a.stage in ('all', '21'):
         ins.log('######## GVX 2.1 (media 2.1j) full installation ########')
