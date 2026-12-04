@@ -167,6 +167,10 @@ uint32_t rt_entry_pc;
 static void load_image(void)
 {
     const uint8_t *e = rt_image;
+    if (rt_image_end - rt_image < 52) {   /* native host program (no SPARC executable) */
+        rt_brk_start = rt_brk_cur = rt_brk_mapped = 0x00100000;
+        return;
+    }
     uint32_t phoff = be32(e + 28);
     uint16_t phentsize = be16(e + 42), phnum = be16(e + 44);
     rt_entry_pc = be32(e + 24);
@@ -586,6 +590,7 @@ static void *guest_main(void *unused)
     rt_imports_init(C);
     if (rt_trace) rt_log("starting guest at %08x, sp=%08x, %u translated entries", rt_entry_pc, sp, rt_ntab);
     rt_precall(C);
+    if (rt_native_main) { rt_native_main(C, g_argc, g_argv); return NULL; }
     rt_run_until(C, rt_entry_pc, 0xffffffffu);
     return NULL;
 }

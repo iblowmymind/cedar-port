@@ -284,6 +284,32 @@ static int translate_module(const char *elfpath, long off, size_t size, const ch
     return 0;
 }
 
+/* Register an ELF relocatable image already placed in guest memory by a loader (PCR's or a
+   native host's): bases[i] is where section i lives.  Translates it on first use. */
+int rt_module_register_image(const uint8_t *img, size_t n, const uint32_t *bases, const uint32_t *sizes,
+                             const uint8_t *isexec, int nsec, const char *name)
+{
+    char key[40];
+    snprintf(key, sizeof key, "%016llx-%zx", (unsigned long long)fnv64(img, n), n);
+    char so[512];
+    snprintf(so, sizeof so, "%s/%s.so", cache_dir(), key);
+    if (access(so, R_OK)) {
+        char tmp[] = "/tmp/.gvxmodimg-XXXXXX";
+        int fd = mkstemp(tmp);
+        if (fd < 0) return -1;
+        int ok = write(fd, img, n) == (ssize_t)n;
+        close(fd);
+        int r = ok ? translate_module(tmp, 0, n, key) : -1;
+        unlink(tmp);
+        if (r) { rt_log("module %s (%s): no native code", name, key); return -1; }
+    }
+    reg_sync();
+    if (register_module(key, bases, sizes, isexec, nsec, strdup(name))) return -1;
+    reg_append(key, name, bases, sizes, isexec, nsec);
+    rt_log("module registered: %s [%s], %u entries", name, key, last_ntab);
+    return 0;
+}
+
 /* Called at the continuation of "call XR_ILElfRelocate" in XR_IncrementalLoadELF:
    %i0 is the ELF reader state: +0x40 ilfe, +0x44 error, +0x90 ehdr copy, +0x94 section
    headers, +0x98 per-section {addr, kind}.  ilfe: +8 fName, +0xc fOffset, +0x14 fSize. */

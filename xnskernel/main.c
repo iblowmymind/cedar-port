@@ -1,0 +1,763 @@
+/*
+ * main.c - xnskernel: the STREAMS "kernel" for GVX's XNS networking.
+ *
+ * Loads Xerox's Solaris XNS drivers (Mentat STREAMS modules: courmux, xr, pexti, ...),
+ * runs their _init/attach, and serves opens of /dev/courmux, /dev/xr, /dev/xpe, ... for
+ * GVX processes over Unix sockets (runtime/xnsproto.h).  Implements the stream head
+ * (putmsg/getmsg/read/write, I_STR ioctls, I_PUSH/I_POP, I_LINK/I_PLINK multiplexing,
+ * autopush from install.ap) and provides a loopback DLPI Ethernet device (/dev/le) for
+ * the XNS router (xr) to sit on.
+ *
+ *   xnskernel [-d DRIVERDIR] [-a install.ap] [-f]       (-f: stay in the foreground)
+ */
+#include "xnsk.h"
+#include "xnsproto.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+/* ------------------------------------------------------------------ configuration */
+struct devname { char name[32]; char driver[32]; };
+static struct devname devnames[64];
+static int ndevnames;
+struct apush { char driver[32]; int n; char mods[8][16]; };
+static struct apush apushes[32];
+static int napush;
+
+static void add_devname(const char *name, const char *driver)
+{
+    if (ndevnames >= 64) return;
+    snprintf(devnames[ndevnames].name, 32, "%s", name);
+    snprintf(devnames[ndevnames].driver, 32, "%s", driver);
+    ndevnames++;
+}
+
+static void load_autopush(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) { rt_log("xnsk: no autopush file %s", path); return; }
+    char line[512];
+    while (fgets(line, sizeof line, f) && napush < 32) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || !*p) continue;
+        char drv[32], minor[16], last[16];
+        int pos = 0;
+        if (sscanf(p, "%31s %15s %15s%n", drv, minor, last, &pos) < 3) continue;
+        struct apush *a = &apushes[napush++];
+        snprintf(a->driver, 32, "%s", drv);
+        char *q = p + pos, mod[16];
+        int k;
+        while (a->n < 8 && sscanf(q, "%15s%n", mod, &k) == 1) { snprintf(a->mods[a->n++], 16, "%s", mod); q += k; }
+    }
+    fclose(f);
+}
+
+/* ------------------------------------------------------------------ streams */
+struct kstream {
+    int used, id, sock;
+    uint32_t head;                 /* head queue pair (read queue address) */
+    uint32_t drvq;                 /* driver queue pair (read queue) */
+    uint32_t dev, cred;
+    struct kdriver *drv;
+    int nmods;
+    uint32_t modq[8];              /* module queue pairs, modq[nmods-1] is the top */
+    char modname[8][16];
+    int rdopt;
+    uint32_t ioc_id;               /* pending ioctl */
+    int ioc_pending, ioc_kind;     /* kind: 0 I_STR, 1 I_LINK/I_PLINK, 2 I_UNLINK */
+    int ioc_lower;                 /* stream linked by the pending I_LINK */
+    uint32_t ioc_deadline;
+    int linked, muxid, link_upper, persistent;
+    int client_gone;
+    int error;
+};
+static struct kstream streams[512];
+static uint32_t head_rinit, head_winit;
+static int next_muxid = 1;
+static uint32_t next_ioc_id = 1;
+
+static struct kstream *stream_of_head(uint32_t q)
+{
+    uint32_t r = RDQ(q);
+    int id = LD32(r + Q_PTR);
+    return id > 0 && id < 512 && streams[id].used ? &streams[id] : NULL;
+}
+
+static void send_pkt(struct kstream *s, uint32_t op, uint32_t a, uint32_t b, const void *ctl, uint32_t cl,
+                     const void *data, uint32_t dl)
+{
+    if (s->sock < 0) return;
+    struct xmsg h = {op, a, b, 0, 0, cl, dl};
+    struct iovec iov[3] = {{&h, sizeof h}, {(void *)ctl, cl}, {(void *)data, dl}};
+    struct msghdr mh = {.msg_iov = iov, .msg_iovlen = 3};
+    if (sendmsg(s->sock, &mh, MSG_NOSIGNAL) < 0 && errno != EPIPE)
+        rt_log("xnsk: stream %d: send failed: %s", s->id, strerror(errno));
+}
+
+/* copy a message chain's data of one class into a host buffer */
+static uint32_t gather(uint32_t mp, int want_data, uint8_t *buf, uint32_t cap, uint32_t *rest)
+{
+    uint32_t n = 0;
+    for (; mp; mp = LD32(mp + B_CONT)) {
+        int isdata = LDU8(LD32(mp + B_DATAP) + DB_TYPE) == M_DATA;
+        if (isdata != want_data) { if (want_data) continue; else break; }
+        uint32_t r = LD32(mp + B_RPTR), w = LD32(mp + B_WPTR);
+        uint32_t len = w > r ? w - r : 0;
+        if (n + len > cap) len = cap - n;
+        memcpy(buf + n, G2H(r), len);
+        n += len;
+    }
+    if (rest) *rest = 0;
+    return n;
+}
+
+/* ---- stream head read side: messages arriving from below */
+static uint32_t head_rput(CPU *C)
+{
+    uint32_t q = A(0), mp = A(1);
+    struct kstream *s = stream_of_head(q);
+    uint32_t type = LDU8(LD32(mp + B_DATAP) + DB_TYPE);
+    if (!s) { k_freemsg(mp); RETURN(0); }
+    static uint8_t ctl[XNS_MAXPKT], data[XNS_MAXPKT];
+    switch (type) {
+    case M_DATA: case M_PROTO: case M_PCPROTO: {
+        uint32_t cl = type == M_DATA ? 0 : gather(mp, 0, ctl, sizeof ctl, NULL);
+        uint32_t dl = gather(type == M_DATA ? mp : LD32(mp + B_CONT), 1, data, sizeof data, NULL);
+        send_pkt(s, X_MSG, type == M_DATA ? 0 : type == M_PROTO ? 1 : 2, LDU8(mp + B_BAND), ctl, cl, data, dl);
+        k_freemsg(mp);
+        break;
+    }
+    case M_IOCACK: case M_IOCNAK: {
+        uint32_t ioc = LD32(mp + B_RPTR);
+        if (!s->ioc_pending || LD32(ioc + IOC_ID) != s->ioc_id) { k_freemsg(mp); break; }
+        s->ioc_pending = 0;
+        int err = type == M_IOCNAK ? (LD32(ioc + IOC_ERROR) ? LD32(ioc + IOC_ERROR) : 22) : LD32(ioc + IOC_ERROR);
+        uint32_t rval = LD32(ioc + IOC_RVAL);
+        if (s->ioc_kind == 1) {        /* I_LINK / I_PLINK */
+            struct kstream *l = &streams[s->ioc_lower];
+            if (err) {                 /* restore the lower stream's head */
+                k_setq(l->head, head_rinit, head_winit);
+            } else {
+                l->linked = 1;
+                l->muxid = rval = l->muxid;
+                l->link_upper = s->id;
+            }
+        }
+        uint32_t dl = 0;
+        if (!err && LD32(mp + B_CONT)) {
+            dl = gather(LD32(mp + B_CONT), 1, data, sizeof data, NULL);
+            uint32_t cnt = LD32(ioc + IOC_COUNT);
+            if (cnt != TRANSPARENT && dl > cnt) dl = cnt;
+        }
+        send_pkt(s, X_IOCREPLY, rval, err, NULL, 0, data, dl);
+        k_freemsg(mp);
+        break;
+    }
+    case M_FLUSH: {
+        uint8_t f = LDU8(LD32(mp + B_RPTR));
+        if (f & FLUSHW) {
+            ST8(LD32(mp + B_RPTR), f & ~FLUSHR);
+            k_qreply(q, mp);
+        } else k_freemsg(mp);
+        break;
+    }
+    case M_ERROR: case M_HANGUP:
+        s->error = type == M_HANGUP ? 6 : LDU8(LD32(mp + B_RPTR));   /* ENXIO for hangup */
+        send_pkt(s, X_ERROR, s->error, type, NULL, 0, NULL, 0);
+        k_freemsg(mp);
+        break;
+    case M_COPYIN: case M_COPYOUT: {
+        /* transparent ioctls are not used by the Solaris XNS user code; fail them */
+        ST8(LD32(mp + B_DATAP) + DB_TYPE, M_IOCDATA);
+        uint32_t cr = LD32(mp + B_RPTR);
+        ST32(cr + 12, 1);   /* cp_rval != 0: failure */
+        k_qreply(q, mp);
+        break;
+    }
+    default:
+        k_freemsg(mp);
+    }
+    RETURN(0);
+}
+static uint32_t head_wput(CPU *C) { k_putnext(A(0), A(1)); RETURN(0); }
+
+/* ---- building and tearing down streams */
+static uint32_t top_wq(struct kstream *s) { return WRQ(s->nmods ? s->modq[s->nmods - 1] : s->drvq); }
+static uint32_t top_rq(struct kstream *s) { return s->nmods ? s->modq[s->nmods - 1] : s->drvq; }
+
+static void relink(struct kstream *s)
+{
+    /* write side: head -> top module ... -> driver; read side: driver -> ... -> head */
+    uint32_t below_w = WRQ(s->drvq);
+    for (int i = 0; i < s->nmods; i++) {
+        kern_set_next(WRQ(s->modq[i]), below_w);
+        below_w = WRQ(s->modq[i]);
+    }
+    kern_set_next(WRQ(s->head), below_w);
+    uint32_t prev_r = s->drvq;
+    for (int i = 0; i < s->nmods; i++) { kern_set_next(prev_r, s->modq[i]); prev_r = s->modq[i]; }
+    kern_set_next(prev_r, s->head);
+}
+
+static int push_module(struct kstream *s, const char *name)
+{
+    struct kfmod *f = kern_fmod(name);
+    if (!f || !f->streamtab) { rt_log("xnsk: no STREAMS module %s", name); return 22; }
+    if (s->nmods >= 8) return 34;
+    uint32_t st = f->streamtab;
+    uint32_t q = k_allocq_pair(LD32(st + ST_RDINIT), LD32(st + ST_WRINIT));
+    s->modq[s->nmods] = q;
+    snprintf(s->modname[s->nmods], 16, "%s", name);
+    s->nmods++;
+    relink(s);
+    uint32_t devp = rt_gmalloc(4);
+    ST32(devp, s->dev);
+    uint32_t qopen = LD32(LD32(st + ST_RDINIT) + QI_QOPEN);
+    int32_t r = qopen ? (int32_t)rt_call_guest(KC, qopen, 5, q, devp, 3, MODOPEN, s->cred) : 0;
+    rt_gfree(devp);
+    kern_run_queues();
+    if (r) {
+        rt_log("xnsk: open of module %s failed: %d", name, r);
+        s->nmods--;
+        relink(s);
+        kern_forget_queue(q); kern_forget_queue(q + Q_SIZE);
+        return r;
+    }
+    return 0;
+}
+
+static void close_queue_pair(uint32_t q, uint32_t cred)
+{
+    uint32_t qi = LD32(q + Q_QINFO);
+    uint32_t qclose = qi ? LD32(qi + QI_QCLOSE) : 0;
+    if (qclose) rt_call_guest(KC, qclose, 3, q, 3, cred);
+    kern_run_queues();
+    kern_forget_queue(q); kern_forget_queue(q + Q_SIZE);
+}
+
+static void pop_module(struct kstream *s)
+{
+    if (!s->nmods) return;
+    uint32_t q = s->modq[--s->nmods];
+    close_queue_pair(q, s->cred);
+    relink(s);
+}
+
+static void destroy_stream(struct kstream *s);
+static void unlink_lower(struct kstream *u, struct kstream *l)
+{
+    /* tell the multiplexor, then give the lower stream its head back */
+    uint32_t mp = k_allocb(IOCBLK_SIZE, M_IOCTL);
+    uint32_t ioc = LD32(mp + B_RPTR);
+    ST32(ioc + IOC_CMD, l->persistent ? I_PUNLINK : I_UNLINK);
+    ST32(ioc + IOC_CR, u->cred);
+    ST32(ioc + IOC_ID, next_ioc_id++);
+    ST32(ioc + IOC_COUNT, LINKBLK_SIZE);
+    ST32(mp + B_WPTR, ioc + IOCBLK_SIZE);
+    uint32_t lb = k_allocb(LINKBLK_SIZE, M_DATA);
+    uint32_t b = LD32(lb + B_RPTR);
+    ST32(b + L_QTOP, l->persistent ? 0 : WRQ(u->drvq));
+    ST32(b + L_QBOT, WRQ(l->head));
+    ST32(b + L_INDEX, l->muxid);
+    ST32(lb + B_WPTR, b + LINKBLK_SIZE);
+    ST32(mp + B_CONT, lb);
+    k_putnext(WRQ(u->head), mp);
+    kern_run_queues();
+    k_setq(l->head, head_rinit, head_winit);
+    l->linked = 0;
+    if (l->client_gone) destroy_stream(l);
+}
+
+static void destroy_stream(struct kstream *s)
+{
+    if (!s->used) return;
+    /* unlink streams linked under this one (non-persistent links) */
+    for (int i = 1; i < 512; i++)
+        if (streams[i].used && streams[i].linked && streams[i].link_upper == s->id && !streams[i].persistent)
+            unlink_lower(s, &streams[i]);
+    while (s->nmods) pop_module(s);
+    if (s->drvq) close_queue_pair(s->drvq, s->cred);
+    kern_forget_queue(s->head); kern_forget_queue(s->head + Q_SIZE);
+    if (s->sock >= 0) close(s->sock);
+    rt_log("xnsk: stream %d (%s) closed", s->id, s->drv ? s->drv->name : "?");
+    memset(s, 0, sizeof *s);
+}
+
+static struct kstream *new_stream(void)
+{
+    for (int i = 1; i < 512; i++)
+        if (!streams[i].used) {
+            struct kstream *s = &streams[i];
+            memset(s, 0, sizeof *s);
+            s->used = 1; s->id = i; s->sock = -1;
+            return s;
+        }
+    return NULL;
+}
+
+static int open_stream(struct kstream *s, const char *devname, uint32_t oflag, uint32_t uid, uint32_t gid)
+{
+    const char *drvname = devname;
+    for (int i = 0; i < ndevnames; i++) if (!strcmp(devnames[i].name, devname)) { drvname = devnames[i].driver; break; }
+    struct kdriver *d = kern_driver(drvname);
+    if (!d || !d->streamtab) return 2;   /* ENOENT */
+    s->drv = d;
+    s->cred = k_cred(uid, gid);
+    s->head = k_allocq_pair(head_rinit, head_winit);
+    ST32(s->head + Q_PTR, s->id);
+    ST32(s->head + Q_SIZE + Q_PTR, s->id);
+    uint32_t st = d->streamtab;
+    s->drvq = k_allocq_pair(LD32(st + ST_RDINIT), LD32(st + ST_WRINIT));
+    relink(s);
+    s->dev = (uint32_t)d->major << NMINORBITS;
+    uint32_t devp = rt_gmalloc(4);
+    ST32(devp, s->dev);
+    uint32_t qopen = LD32(LD32(st + ST_RDINIT) + QI_QOPEN);
+    int32_t r = qopen ? (int32_t)rt_call_guest(KC, qopen, 5, s->drvq, devp, oflag & 3, CLONEOPEN, s->cred) : 0;
+    s->dev = LD32(devp);
+    rt_gfree(devp);
+    kern_run_queues();
+    if (r) { rt_log("xnsk: open of %s failed: %d", devname, r); return r; }
+    /* autopush */
+    for (int i = 0; i < napush; i++)
+        if (!strcmp(apushes[i].driver, d->name))
+            for (int k = 0; k < apushes[i].n; k++) {
+                int pr = push_module(s, apushes[i].mods[k]);
+                if (pr) return pr;
+            }
+    rt_log("xnsk: stream %d: %s opened (dev %u,%u%s)", s->id, devname, s->dev >> NMINORBITS, s->dev & MAXMIN,
+           s->nmods ? ", modules pushed" : "");
+    return 0;
+}
+
+/* ---- requests from clients */
+static uint32_t mk_data(const uint8_t *p, uint32_t n, uint32_t type)
+{
+    uint32_t mp = k_allocb(n, type);
+    if (n) memcpy(G2H(LD32(mp + B_WPTR)), p, n);
+    ST32(mp + B_WPTR, LD32(mp + B_WPTR) + n);
+    return mp;
+}
+
+static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data)
+{
+    uint32_t cmd = h->a;
+    char name[32];
+    switch (cmd) {
+    case I_STR: {
+        uint32_t mp = k_allocb(IOCBLK_SIZE, M_IOCTL);
+        uint32_t ioc = LD32(mp + B_RPTR);
+        s->ioc_id = next_ioc_id++;
+        ST32(ioc + IOC_CMD, h->c);
+        ST32(ioc + IOC_CR, s->cred);
+        ST32(ioc + IOC_ID, s->ioc_id);
+        ST32(ioc + IOC_COUNT, h->data_len);
+        ST32(mp + B_WPTR, ioc + IOCBLK_SIZE);
+        if (h->data_len) ST32(mp + B_CONT, mk_data(data, h->data_len, M_DATA));
+        s->ioc_pending = 1; s->ioc_kind = 0;
+        s->ioc_deadline = kern_ticks() + 100 * ((int32_t)h->d > 0 ? h->d : 15);
+        k_putnext(WRQ(s->head), mp);
+        return;   /* reply when the M_IOCACK/M_IOCNAK arrives */
+    }
+    case I_LINK: case I_PLINK: {
+        int lid = h->b;
+        if (lid <= 0 || lid >= 512 || !streams[lid].used || streams[lid].linked || lid == s->id) break;
+        uint32_t st = s->drv->streamtab;
+        if (!LD32(st + ST_MUXRINIT)) break;
+        struct kstream *l = &streams[lid];
+        l->muxid = next_muxid++;
+        l->persistent = cmd == I_PLINK;
+        k_setq(l->head, LD32(st + ST_MUXRINIT), LD32(st + ST_MUXWINIT));
+        uint32_t mp = k_allocb(IOCBLK_SIZE, M_IOCTL);
+        uint32_t ioc = LD32(mp + B_RPTR);
+        s->ioc_id = next_ioc_id++;
+        ST32(ioc + IOC_CMD, cmd);
+        ST32(ioc + IOC_CR, s->cred);
+        ST32(ioc + IOC_ID, s->ioc_id);
+        ST32(ioc + IOC_COUNT, LINKBLK_SIZE);
+        ST32(mp + B_WPTR, ioc + IOCBLK_SIZE);
+        uint32_t lb = k_allocb(LINKBLK_SIZE, M_DATA);
+        uint32_t b = LD32(lb + B_RPTR);
+        ST32(b + L_QTOP, cmd == I_PLINK ? 0 : WRQ(s->drvq));
+        ST32(b + L_QBOT, WRQ(l->head));
+        ST32(b + L_INDEX, l->muxid);
+        ST32(lb + B_WPTR, b + LINKBLK_SIZE);
+        ST32(mp + B_CONT, lb);
+        s->ioc_pending = 1; s->ioc_kind = 1; s->ioc_lower = lid;
+        s->ioc_deadline = kern_ticks() + 1500;
+        rt_log("xnsk: %s stream %d (%s) under %d (%s), muxid %d", cmd == I_PLINK ? "I_PLINK" : "I_LINK",
+               lid, l->drv->name, s->id, s->drv->name, l->muxid);
+        k_putnext(WRQ(s->head), mp);
+        return;
+    }
+    case I_UNLINK: case I_PUNLINK: {
+        int muxid = (int32_t)h->b, n = 0;
+        for (int i = 1; i < 512; i++) {
+            struct kstream *l = &streams[i];
+            if (!l->used || !l->linked || l->link_upper != s->id) continue;
+            if (muxid != -1 && l->muxid != muxid) continue;
+            if ((cmd == I_PUNLINK) != (l->persistent != 0)) continue;
+            unlink_lower(s, l);
+            n++;
+        }
+        send_pkt(s, X_IOCREPLY, 0, n || muxid == -1 ? 0 : 22, NULL, 0, NULL, 0);
+        return;
+    }
+    case I_PUSH:
+        snprintf(name, sizeof name, "%.*s", (int)(h->data_len < 31 ? h->data_len : 31), (const char *)data);
+        send_pkt(s, X_IOCREPLY, 0, push_module(s, name), NULL, 0, NULL, 0);
+        return;
+    case I_POP:
+        if (!s->nmods) break;
+        pop_module(s);
+        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
+        return;
+    case I_LOOK: {
+        const char *n = s->nmods ? s->modname[s->nmods - 1] : NULL;
+        if (!n) break;
+        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, n, strlen(n) + 1);
+        return;
+    }
+    case I_FIND: {
+        snprintf(name, sizeof name, "%.*s", (int)(h->data_len < 31 ? h->data_len : 31), (const char *)data);
+        int found = 0;
+        for (int i = 0; i < s->nmods; i++) if (!strcmp(s->modname[i], name)) found = 1;
+        send_pkt(s, X_IOCREPLY, found, kern_fmod(name) ? 0 : 22, NULL, 0, NULL, 0);
+        return;
+    }
+    case I_FLUSH: {
+        uint32_t mp = k_allocb(1, M_FLUSH);
+        ST8(LD32(mp + B_WPTR), h->b & 3);
+        ST32(mp + B_WPTR, LD32(mp + B_WPTR) + 1);
+        k_putnext(WRQ(s->head), mp);
+        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
+        return;
+    }
+    case I_SRDOPT: s->rdopt = h->b; send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0); return;
+    case I_GRDOPT: send_pkt(s, X_IOCREPLY, s->rdopt, 0, NULL, 0, NULL, 0); return;
+    case I_CANPUT: send_pkt(s, X_IOCREPLY, 1, 0, NULL, 0, NULL, 0); return;
+    case 0x58494400: send_pkt(s, X_IOCREPLY, s->id, 0, NULL, 0, NULL, 0); return;   /* 'XID': stream id */
+    }
+    send_pkt(s, X_IOCREPLY, (uint32_t)-1, 22, NULL, 0, NULL, 0);
+}
+
+static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
+{
+    if (n < (ssize_t)sizeof(struct xmsg)) return;
+    struct xmsg *h = (struct xmsg *)pkt;
+    if (sizeof *h + (size_t)h->ctl_len + h->data_len > (size_t)n) return;
+    const uint8_t *ctl = pkt + sizeof *h, *data = ctl + h->ctl_len;
+    switch (h->op) {
+    case X_OPEN: {
+        char dn[64];
+        snprintf(dn, sizeof dn, "%.*s", (int)(h->data_len < 63 ? h->data_len : 63), (const char *)data);
+        int err = open_stream(s, dn, h->a, h->b, h->c);
+        send_pkt(s, X_OPENED, err, s->id, NULL, 0, NULL, 0);
+        if (err) { int sk = s->sock; s->sock = -1; destroy_stream(s); close(sk); }
+        break;
+    }
+    case X_PUTMSG: {
+        uint32_t mp = 0;
+        if (h->ctl_len || h->a) mp = mk_data(ctl, h->ctl_len, h->a ? M_PCPROTO : M_PROTO);
+        if (h->data_len || !mp) {
+            uint32_t d = mk_data(data, h->data_len, M_DATA);
+            if (mp) ST32(mp + B_CONT, d); else mp = d;
+        }
+        ST8(mp + B_BAND, h->b);
+        k_putnext(WRQ(s->head), mp);
+        break;
+    }
+    case X_WRITE:
+        k_putnext(WRQ(s->head), mk_data(data, h->data_len, M_DATA));
+        break;
+    case X_IOCTL:
+        do_ioctl(s, h, data);
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------ loopback DLPI Ethernet (/dev/le) */
+#define DL_INFO_REQ 0x00
+#define DL_BIND_REQ 0x01
+#define DL_UNBIND_REQ 0x02
+#define DL_INFO_ACK 0x03
+#define DL_BIND_ACK 0x04
+#define DL_ERROR_ACK 0x05
+#define DL_OK_ACK 0x06
+#define DL_UNITDATA_REQ 0x07
+#define DL_UNITDATA_IND 0x08
+#define DL_ATTACH_REQ 0x0b
+#define DL_DETACH_REQ 0x0c
+#define DL_ENABMULTI_REQ 0x1d
+#define DL_DISABMULTI_REQ 0x1e
+#define DL_PROMISCON_REQ 0x1f
+#define DL_PROMISCOFF_REQ 0x20
+#define DL_PHYS_ADDR_REQ 0x31
+#define DL_PHYS_ADDR_ACK 0x32
+struct leep { int used; uint32_t rq; uint32_t sap; int attached, bound; };
+static struct leep leeps[32];
+static uint8_t le_mac[6];
+
+static uint32_t le_reply(uint32_t q, uint32_t len, uint32_t prim)
+{
+    uint32_t mp = k_allocb(len, M_PCPROTO);
+    uint32_t p = LD32(mp + B_RPTR);
+    memset(G2H(p), 0, len);
+    ST32(p, prim);
+    ST32(mp + B_WPTR, p + len);
+    (void)q;
+    return mp;
+}
+static void le_ok(uint32_t q, uint32_t prim)
+{
+    uint32_t mp = le_reply(q, 8, DL_OK_ACK);
+    ST32(LD32(mp + B_RPTR) + 4, prim);
+    k_qreply(q, mp);
+}
+static void le_err(uint32_t q, uint32_t prim, uint32_t dlerr)
+{
+    uint32_t mp = le_reply(q, 16, DL_ERROR_ACK);
+    uint32_t p = LD32(mp + B_RPTR);
+    ST32(p + 4, prim); ST32(p + 8, dlerr); ST32(p + 12, 0);
+    k_qreply(q, mp);
+}
+static struct leep *le_ep(uint32_t q) { int i = LD32(RDQ(q) + Q_PTR); return i > 0 && i < 32 ? &leeps[i] : NULL; }
+static uint32_t le_open(CPU *C)
+{
+    uint32_t q = A(0), devp = A(1);
+    int i;
+    for (i = 1; i < 32 && leeps[i].used; i++) {}
+    if (i == 32) RETURN(12);
+    leeps[i] = (struct leep){1, q, 0, 0, 0};
+    ST32(q + Q_PTR, i); ST32(q + Q_SIZE + Q_PTR, i);
+    ST32(devp, (LD32(devp) & ~MAXMIN) | i);
+    RETURN(0);
+}
+static uint32_t le_close(CPU *C) { struct leep *e = le_ep(A(0)); if (e) e->used = 0; RETURN(0); }
+static uint32_t le_rput(CPU *C) { k_putnext(A(0), A(1)); RETURN(0); }
+static uint32_t le_wput(CPU *C)
+{
+    uint32_t q = A(0), mp = A(1);
+    struct leep *e = le_ep(q);
+    uint32_t type = LDU8(LD32(mp + B_DATAP) + DB_TYPE);
+    if (type == M_FLUSH) {
+        uint8_t f = LDU8(LD32(mp + B_RPTR));
+        if (f & FLUSHR) { ST8(LD32(mp + B_RPTR), f & ~FLUSHW); k_qreply(q, mp); } else k_freemsg(mp);
+        RETURN(0);
+    }
+    if (type == M_IOCTL) {
+        ST8(LD32(mp + B_DATAP) + DB_TYPE, M_IOCNAK);
+        ST32(LD32(mp + B_RPTR) + IOC_ERROR, 22);
+        k_qreply(q, mp);
+        RETURN(0);
+    }
+    if (type != M_PROTO && type != M_PCPROTO) { k_freemsg(mp); RETURN(0); }
+    uint32_t p = LD32(mp + B_RPTR), prim = LD32(p);
+    switch (prim) {
+    case DL_INFO_REQ: {
+        uint32_t r = le_reply(q, 76 + 8 + 6, DL_INFO_ACK);
+        uint32_t a = LD32(r + B_RPTR);
+        ST32(a + 4, 1500); ST32(a + 8, 46); ST32(a + 12, 8); ST32(a + 16, 4 /* DL_ETHER */);
+        ST32(a + 24, e && e->bound ? 3 /* DL_IDLE */ : e && e->attached ? 1 /* DL_UNBOUND */ : 2 /* DL_UNATTACHED */);
+        ST32(a + 28, (uint32_t)-2); ST32(a + 32, 1 /* DL_CLDLS */);
+        ST32(a + 52, 0x2 /* DL_STYLE2 */); ST32(a + 56, 76); ST32(a + 60, 2 /* DL_VERSION_2 */);
+        ST32(a + 64, 6); ST32(a + 68, 84);
+        memcpy(G2H(a + 76), le_mac, 6); ST16(a + 82, e ? e->sap : 0);
+        memset(G2H(a + 84), 0xff, 6);
+        k_freemsg(mp); k_qreply(q, r);
+        break;
+    }
+    case DL_ATTACH_REQ: if (e) e->attached = 1; k_freemsg(mp); le_ok(q, prim); break;
+    case DL_DETACH_REQ: if (e) e->attached = 0; k_freemsg(mp); le_ok(q, prim); break;
+    case DL_BIND_REQ: {
+        if (e) { e->sap = LD32(p + 4); e->bound = 1; }
+        uint32_t r = le_reply(q, 24 + 8, DL_BIND_ACK);
+        uint32_t a = LD32(r + B_RPTR);
+        ST32(a + 4, e ? e->sap : 0); ST32(a + 8, 8); ST32(a + 12, 24);
+        memcpy(G2H(a + 24), le_mac, 6); ST16(a + 30, e ? e->sap : 0);
+        rt_log("xnsk: le: bound sap %#x", e ? e->sap : 0);
+        k_freemsg(mp); k_qreply(q, r);
+        break;
+    }
+    case DL_UNBIND_REQ: if (e) e->bound = 0; k_freemsg(mp); le_ok(q, prim); break;
+    case DL_PHYS_ADDR_REQ: {
+        uint32_t r = le_reply(q, 12 + 6, DL_PHYS_ADDR_ACK);
+        uint32_t a = LD32(r + B_RPTR);
+        ST32(a + 4, 6); ST32(a + 8, 12);
+        memcpy(G2H(a + 12), le_mac, 6);
+        k_freemsg(mp); k_qreply(q, r);
+        break;
+    }
+    case DL_ENABMULTI_REQ: case DL_DISABMULTI_REQ: case DL_PROMISCON_REQ: case DL_PROMISCOFF_REQ:
+        k_freemsg(mp); le_ok(q, prim); break;
+    case DL_UNITDATA_REQ: {
+        /* a loopback segment with only this host on it: deliver to the other bound
+           endpoints with the same SAP (for example a second XNS router instance) */
+        uint32_t dlen = LD32(p + 4), doff = LD32(p + 8);
+        uint8_t dst[8] = {0};
+        memcpy(dst, G2H(p + doff), dlen < 8 ? dlen : 8);
+        uint32_t data = LD32(mp + B_CONT);
+        for (int i = 1; i < 32; i++) {
+            struct leep *o = &leeps[i];
+            if (!o->used || !o->bound || o == e || (e && o->sap != e->sap)) continue;
+            uint32_t ind = le_reply(q, 28 + 16, DL_UNITDATA_IND);
+            uint32_t a = LD32(ind + B_RPTR);
+            ST32(a + 4, 8); ST32(a + 8, 28); ST32(a + 12, 8); ST32(a + 16, 36);
+            ST32(a + 20, dst[0] & 1);
+            memcpy(G2H(a + 28), dst, 6); ST16(a + 34, o->sap);
+            memcpy(G2H(a + 36), le_mac, 6); ST16(a + 42, o->sap);
+            ST8(LD32(ind + B_DATAP) + DB_TYPE, M_PROTO);
+            if (data) ST32(ind + B_CONT, LD32(LD32(data + B_DATAP) + DB_REF) ? 0 : 0);
+            ST32(ind + B_CONT, data ? k_allocb(0, M_DATA) : 0);
+            if (data) {   /* copy the payload */
+                uint32_t n = k_msgdsize(data);
+                uint32_t c = k_allocb(n, M_DATA), w = LD32(c + B_WPTR);
+                for (uint32_t b = data; b; b = LD32(b + B_CONT)) {
+                    uint32_t len = LD32(b + B_WPTR) - LD32(b + B_RPTR);
+                    memcpy(G2H(w), G2H(LD32(b + B_RPTR)), len);
+                    w += len;
+                }
+                ST32(c + B_WPTR, w);
+                k_freemsg(LD32(ind + B_CONT));
+                ST32(ind + B_CONT, c);
+            }
+            k_putnext(o->rq, ind);
+        }
+        k_freemsg(mp);
+        break;
+    }
+    default:
+        k_freemsg(mp);
+        le_err(q, prim, 0x12 /* DL_NOTSUPPORTED */);
+    }
+    RETURN(0);
+}
+
+static void le_install(void)
+{
+    uint32_t rinit = k_native_qinit(le_rput, NULL), winit = k_native_qinit(le_wput, NULL);
+    /* open/close procedures */
+    extern uint32_t rt_find_free(uint32_t, uint32_t, uint32_t);
+    uint32_t ostub = rt_find_free(0x2000, 0x40000000u, 0x2000);
+    rt_map_fixed(ostub, 0x2000, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    rt_add_import(ostub, le_open);
+    rt_add_import(ostub + 8, le_close);
+    ST32(rinit + QI_QOPEN, ostub);
+    ST32(rinit + QI_QCLOSE, ostub + 8);
+    uint32_t st = rt_gmalloc(16);
+    memset(G2H(st), 0, 16);
+    ST32(st + ST_RDINIT, rinit); ST32(st + ST_WRINIT, winit);
+    kern_add_native_driver("le", st);
+    /* locally administered MAC address derived from the host id */
+    uint32_t h = (uint32_t)gethostid();
+    le_mac[0] = 0x02; le_mac[1] = 0x00; le_mac[2] = 0xaa;
+    le_mac[3] = h >> 16; le_mac[4] = h >> 8; le_mac[5] = h;
+}
+
+/* ------------------------------------------------------------------ main loop */
+void rt_native_main(CPU *C, int argc, char **argv)
+{
+    KC = C;
+    const char *drvdir = "/opt/XSoft/Comm/drv", *apfile = "/opt/XSoft/Comm/bin/install.ap";
+    int fg = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-d") && i + 1 < argc) drvdir = argv[++i];
+        else if (!strcmp(argv[i], "-a") && i + 1 < argc) apfile = argv[++i];
+        else if (!strcmp(argv[i], "-f")) fg = 1;
+    }
+    signal(SIGPIPE, SIG_IGN);
+    kern_init();
+    head_rinit = k_native_qinit(head_rput, NULL);
+    head_winit = k_native_qinit(head_wput, NULL);
+    static const char *mods[] = {"courmux", "xr", "pexti", "pextim_xpe", "xpe_xr", "xs_xr", "xecho_xr", "nulls", NULL};
+    for (int i = 0; mods[i]; i++) {
+        char p[512];
+        snprintf(p, sizeof p, "%s/%s", drvdir, mods[i]);
+        struct kmod *m = kobj_load(p);
+        if (!m) { fprintf(stderr, "xnskernel: cannot load %s\n", p); _exit(1); }
+        kern_install_module(m);
+    }
+    le_install();
+    /* /dev names: every driver by name, plus the devlink.tab aliases XIST adds */
+    add_devname("xecho", "xecho_xr");
+    add_devname("xpe", "xpe_xr");
+    add_devname("xs", "xs_xr");
+    add_devname("pextim", "pextim_xpe");
+    load_autopush(apfile);
+    int ls = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", XNSK_SOCKET);
+    unlink(XNSK_SOCKET);
+    if (bind(ls, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(ls, 64) < 0) {
+        fprintf(stderr, "xnskernel: cannot listen on %s: %s\n", XNSK_SOCKET, strerror(errno));
+        _exit(1);
+    }
+    chmod(XNSK_SOCKET, 0666);
+    rt_log("xnsk: ready: %d drivers, %d STREAMS modules, listening on %s", nkdrivers, nkfmods, XNSK_SOCKET);
+    fprintf(stderr, "xnskernel: XNS STREAMS host ready (%d drivers, %d modules)\n", nkdrivers, nkfmods);
+    if (!fg) {
+        if (fork() > 0) _exit(0);
+        setsid();
+    }
+    static uint8_t pkt[XNS_MAXPKT + sizeof(struct xmsg) + XNS_MAXPKT];
+    for (;;) {
+        struct pollfd pf[513];
+        int map[513], np = 0;
+        pf[np].fd = ls; pf[np].events = POLLIN; map[np++] = 0;
+        for (int i = 1; i < 512; i++)
+            if (streams[i].used && streams[i].sock >= 0) { pf[np].fd = streams[i].sock; pf[np].events = POLLIN; map[np++] = i; }
+        int to = kern_run_timers();
+        /* pending ioctl timeouts */
+        uint32_t now = kern_ticks();
+        for (int i = 1; i < 512; i++) {
+            struct kstream *s = &streams[i];
+            if (s->used && s->ioc_pending && (int32_t)(now - s->ioc_deadline) >= 0) {
+                s->ioc_pending = 0;
+                if (s->ioc_kind == 1) k_setq(streams[s->ioc_lower].head, head_rinit, head_winit);
+                send_pkt(s, X_IOCREPLY, (uint32_t)-1, 62 /* ETIME */, NULL, 0, NULL, 0);
+            } else if (s->used && s->ioc_pending) {
+                int ms = (int32_t)(s->ioc_deadline - now) * 10;
+                if (to < 0 || ms < to) to = ms;
+            }
+        }
+        if (poll(pf, np, to) < 0 && errno != EINTR) break;
+        if (pf[0].revents & POLLIN) {
+            int c = accept(ls, NULL, NULL);
+            if (c >= 0) {
+                struct kstream *s = new_stream();
+                if (s) s->sock = c; else close(c);
+            }
+        }
+        for (int k = 1; k < np; k++) {
+            struct kstream *s = &streams[map[k]];
+            if (!(pf[k].revents & (POLLIN | POLLHUP | POLLERR)) || !s->used) continue;
+            ssize_t n = recv(s->sock, pkt, sizeof pkt, 0);
+            if (n <= 0) {                 /* every holder of the descriptor has closed it */
+                close(s->sock);
+                s->sock = -1;
+                s->client_gone = 1;
+                if (!s->linked) destroy_stream(s);
+                continue;
+            }
+            handle_packet(s, pkt, n);
+            kern_run_queues();
+        }
+        kern_run_queues();
+    }
+}
+
+/* the runtime expects these tables from a translated executable; a native host has none */
+const uint32_t rt_ntab = 0;
+const struct rt_entry rt_tab[1];
+const uint32_t rt_nsym = 0;
+const struct rt_sym rt_syms[1];
+const uint32_t rt_nimp = 0;
+const struct { uint32_t pc; const char *name; } rt_imps[1];
+const uint32_t rt_ncopy = 0;
+const struct { uint32_t addr, size; const char *name; } rt_copies[1];
+__asm__(".section .rodata\n.globl rt_image\n.globl rt_image_end\nrt_image:\nrt_image_end:\n.previous");

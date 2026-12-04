@@ -412,10 +412,22 @@ rt_thunk_fn rt_find_thunk(const char *name)
     return t_missing;
 }
 
+/* host functions callable from guest code at chosen addresses (native hosts such as
+   xnskernel use them for kernel entry points) */
+static struct { uint32_t pc; rt_thunk_fn fn; } *dimp;
+static uint32_t ndimp, adimp;
+void rt_add_import(uint32_t pc, rt_thunk_fn fn)
+{
+    if (ndimp == adimp) { adimp = adimp ? 2 * adimp : 256; dimp = realloc(dimp, adimp * sizeof *dimp); }
+    dimp[ndimp].pc = pc; dimp[ndimp].fn = fn; ndimp++;
+}
+
 rt_thunk_fn rt_import_at(uint32_t pc)
 {
     for (uint32_t i = 0; i < rt_nimp; i++)
         if (rt_imps[i].pc == pc) return rt_find_thunk(rt_imps[i].name);
+    for (uint32_t i = 0; i < ndimp; i++)
+        if (dimp[i].pc == pc) return dimp[i].fn;
     return 0;
 }
 

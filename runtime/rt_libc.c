@@ -237,6 +237,7 @@ static uint32_t gsize(uint32_t p) { return LD32(p - 8 + 4) - 8; }
 static uint32_t gstrdup(const char *s) { uint32_t p = rt_gmalloc(strlen(s) + 1); strcpy((char *)G2H(p), s); return p; }
 static uint32_t t_malloc(CPU *C) { uint32_t p = rt_gmalloc(A(0) ? A(0) : 1); if (!p) return fail_errno(C, ENOMEM); RETURN(p); }
 static uint32_t t_calloc(CPU *C) { uint32_t n = A(0) * A(1), p = rt_gmalloc(n ? n : 1); if (p) memset(G2H(p), 0, n); RETURN(p); }
+void rt_gfree(uint32_t p) { gfree(p); }
 static uint32_t t_free(CPU *C) { gfree(A(0)); RETURN(0); }
 static uint32_t t_realloc(CPU *C)
 {

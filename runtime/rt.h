@@ -27,6 +27,13 @@ void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t 
 gfn rt_lookup(uint32_t pc);
 gfn rt_dyn_lookup(uint32_t pc);
 void rt_precall(CPU *C);
+/* native host programs (e.g. xnskernel) define this to run instead of a guest image */
+extern void rt_native_main(CPU *C, int argc, char **argv) __attribute__((weak));
+void rt_add_import(uint32_t pc, rt_thunk_fn fn);
+uint32_t rt_gmalloc(uint32_t n);
+void rt_gfree(uint32_t p);
+int rt_module_register_image(const uint8_t *img, size_t n, const uint32_t *bases, const uint32_t *sizes,
+                             const uint8_t *isexec, int nsec, const char *name);
 const char *rt_mod_symname(uint32_t pc, uint32_t *off, const char **mod);
 void rt_hook_il_loaded(CPU *C, uint32_t pc);
 void rt_hook_lm_checkout(CPU *C, uint32_t pc);
