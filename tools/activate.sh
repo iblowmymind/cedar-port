@@ -139,6 +139,12 @@ if [ -f "$BWS/IBMUS101Keyboard.data" ] && [ -f "$BWS/SunType5Keyboard.data" ] &&
         chown --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data" &&
         chmod --reference="$BWS/IBMUS101Keyboard.data" "$BWS/LinuxPC101Keyboard.data"
 fi
+# startgvx turns a local display ":N" into "unix:0", dropping the display number (on a
+# Sun the console was always :0).  Keep the number: "unix:N".
+SGVX="$ROOT/opt/XSoft/bin/startgvx"
+if [ -f "$SGVX" ] && grep -q '^		setenv DISPLAY unix:0$' "$SGVX"; then
+    sed -i 's/^		setenv DISPLAY unix:0$/		setenv DISPLAY "unix$DISPLAY"/' "$SGVX"
+fi
 GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
 # Display: GlobalView 2.x draws for monochrome and 8-bit PseudoColor framebuffers with
 # Sun's default colormap (white is pixel 0, black pixel 1) and cannot initialise a 24-bit

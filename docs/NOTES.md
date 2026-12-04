@@ -211,3 +211,25 @@ resumed at o7+8 with o0 = -1, which is exactly every crash signature: `select` a
 (o7 adccf4), XR_SetThreadReady at 6e7d8 (o7 6e7d0), and so on.  sigsuspend now
 continues at the redirected pc and leaves the signal mask as the resumed context
 restored it.  Crash-rate harness, 12 boots each: before 4 failures in 11, after 0 in 12.
+
+## 24-bit (TrueColor) displays without Xephyr: x8proxy (Dec 4, 19:45)
+x8proxy (x8proxy/x8proxy.c) is an X protocol proxy that gives GlobalView an 8-bit
+PseudoColor screen with Sun's colormap (white 0, black 1) on any TrueColor display.
+GlobalView's windows are ordinary windows on the desktop, managed by the user's window
+manager (docs/truecolor-x8proxy.png: Xvfb at depth 24 with mwm).
+- Setup: root depth 8; one PseudoColor visual that reuses the server's root visual id;
+  pixmap formats 1 and 8; max request length cut so that PutImage still fits at 32 bpp.
+- Colormaps live in the proxy (Alloc*/Store*/QueryColors).  A request handled locally
+  goes upstream as NoOperation or GetInputFocus, so sequence numbers stay aligned, and
+  its reply is replaced.
+- Pixels in window attributes and GCs are translated, including the GC defaults (0/1).
+  GXxor ink becomes white^ink, so inverted selections stay black/white.  Plane masks
+  become all ones.
+- Depth-8 pixmaps and images are expanded through the colormap; GetImage maps back to
+  cells.
+- MIT-SHM, BIG-REQUESTS, RENDER, Composite and GLX are hidden.
+The gvx wrapper sources native/gvx-display.sh, which starts the proxy when $DISPLAY is not
+already a Sun-style 8-bit screen (GVX_DISPLAY_MODE=proxy|xephyr|no).  The proxy's socket
+is mode 0777 because gvx.initiator runs as xwssysu, and DISPLAY is unix:N because
+gvx.initiator insists on host:N.  Separately, startgvx used to rewrite any local ":N"
+to unix:0; activation now patches it to keep the display number.

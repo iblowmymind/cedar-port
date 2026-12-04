@@ -946,7 +946,11 @@ int main(int argc, char **argv)
         snprintf(lock, sizeof lock, "/tmp/.X%d-lock", n);
         if (num < 0 && (access(sa.sun_path, F_OK) == 0 || access(lock, F_OK) == 0)) continue;
         unlink(sa.sun_path);
-        if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0) { num = n; break; }
+        if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0) {
+            chmod(sa.sun_path, 0777);   /* like an X server: any local user may connect */
+            num = n;
+            break;
+        }
         if (num >= 0) die("cannot listen on %s: %s", sa.sun_path, strerror(errno));
     }
     if (listen(lfd, 16) < 0) die("listen: %s", strerror(errno));

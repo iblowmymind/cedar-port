@@ -34,7 +34,7 @@ proxy)
     fi
     if [ -n "$n" ]; then
         echo "GVX: 8-bit display :$n (x8proxy) on $DISPLAY"
-        DISPLAY=:$n; export DISPLAY
+        DISPLAY=unix:$n; export DISPLAY   # gvx.initiator wants host:N
     else
         echo "GVX: x8proxy did not start (see /tmp/.gvx-x8proxy.`id -u`.log)" >&2
     fi

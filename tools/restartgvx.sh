@@ -7,9 +7,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 pkill -9 -f 'GVXPackage -vp' 2>/dev/null
 pkill -9 -f '/opt/XSoft/GVX/native/exec-' 2>/dev/null
 sleep 1
+# activate first: after a reboot /opt/XSoft is not mounted yet
+sh "$HERE/activate.sh" "$(dirname "$(readlink -f /xws)")" >/dev/null 2>&1 || true
 cd /opt/XSoft/logs || exit 1
 for f in gvxport.log pcr.log; do [ -f $f ] && mv $f $f.$TAG; done
-sh "$HERE/activate.sh" "$(dirname "$(readlink -f /xws)")" >/dev/null 2>&1 || true
 yes y | env -i HOME=/ PATH=/usr/local/sunos/bin:/usr/bin:/bin:/usr/sbin:/opt/XSoft/bin DISPLAY=${DISPLAY:-:0} TERM=xterm \
     /opt/XSoft/bin/gvx -cleanup >/dev/null 2>&1
 setsid "$HERE/rungvx.sh" > /tmp/rungvx.out 2>&1 < /dev/null &
