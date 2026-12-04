@@ -12,5 +12,5 @@ exec env -i \
     PATH=/usr/local/sunos/bin:/usr/bin:/bin:/usr/sbin:/usr/openwin/bin:/opt/XSoft/bin \
     OPENWINHOME=/usr/openwin TZ=${TZ:-US/Pacific} LANG=C \
     DISPLAY=${DISPLAY:-:0} GVX_VPS=${GVX_VPS:-1} \
-    ${GVX_TRACE:+GVX_TRACE=$GVX_TRACE} ${GVX_BREAK:+GVX_BREAK=$GVX_BREAK} ${GVX_BREAK_STR:+GVX_BREAK_STR=$GVX_BREAK_STR} GVX_LOG=$LOG \
+    ${GVX_TRACE:+GVX_TRACE=$GVX_TRACE} ${GVX_BREAK:+GVX_BREAK=$GVX_BREAK} ${GVX_BREAK_STR:+GVX_BREAK_STR=$GVX_BREAK_STR} ${GVX_BREAK_PEEK:+GVX_BREAK_PEEK=$GVX_BREAK_PEEK} GVX_LOG=$LOG \
     /opt/XSoft/bin/startgvx "$@"

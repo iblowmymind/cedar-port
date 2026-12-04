@@ -370,7 +370,32 @@ static int fslot(uint32_t gfp)
     if (extra_files && gfp >= extra_files && gfp < extra_files + 16 * MAXF) return 20 + (gfp - extra_files) / 16;
     return -1;
 }
-static FILE *hf(uint32_t gfp) { int s = fslot(gfp); return (s >= 0 && s < MAXF) ? hfile[s] : NULL; }
+/* Solaris programs (FLEXlm's l_lfseek, for one) reposition a stream behind stdio's back:
+ * lseek(fp->_file, ...) and then clear _IOEOF|_IOERR (0x10|0x20) in fp->_flag.  The host
+ * FILE mirrors those bits into the guest FILE; when the guest has cleared them, the host
+ * stream drops its EOF/error state and buffer and continues at the descriptor's offset. */
+#define G_IOEOF 0x10
+#define G_IOERR 0x20
+static FILE *hf(uint32_t gfp)
+{
+    int s = fslot(gfp);
+    FILE *f = (s >= 0 && s < MAXF) ? hfile[s] : NULL;
+    if (f && s > 2 && (feof(f) || ferror(f)) && !(LDU8(gfp + 12) & (G_IOEOF | G_IOERR))) {
+        off_t o = lseek(fileno(f), 0, SEEK_CUR);
+        clearerr(f);
+        if (o >= 0) fseeko(f, o, SEEK_SET);
+    }
+    return f;
+}
+/* after a read: reflect the host stream's EOF/error state in the guest FILE flags */
+static void gfl(uint32_t gfp, FILE *f)
+{
+    if (!f) return;
+    uint32_t fl = LDU8(gfp + 12) & ~(G_IOEOF | G_IOERR);
+    if (feof(f)) fl |= G_IOEOF;
+    if (ferror(f)) fl |= G_IOERR;
+    ST8(gfp + 12, fl);
+}
 static uint32_t gfp_of(int slot) { return slot < 20 ? iob_base + 16 * slot : extra_files + 16 * (slot - 20); }
 static uint32_t t_fopen(CPU *C)
 {
@@ -394,14 +419,20 @@ static uint32_t t_fopen(CPU *C)
 }
 static uint32_t t_fclose(CPU *C) { int s = fslot(A(0)); if (s < 0 || !hfile[s]) RETURN(-1); int r = fclose(hfile[s]); if (s >= 3) hfile[s] = 0; RETURN(r); }
 static uint32_t t_fflush(CPU *C) { if (!A(0)) RETURN(fflush(NULL)); FILE *f = hf(A(0)); RETURN(f ? fflush(f) : 0); }
-static uint32_t t_fgets(CPU *C) { FILE *f = hf(A(2)); if (!f || !fgets((char *)G2H(A(0)), SA(1), f)) RETURN(0); RETURN(A(0)); }
+static uint32_t t_fgets(CPU *C)
+{
+    FILE *f = hf(A(2));
+    char *r = f ? fgets((char *)G2H(A(0)), SA(1), f) : NULL;
+    gfl(A(2), f);
+    RETURN(r ? A(0) : 0);
+}
 static uint32_t t_fputs(CPU *C) { FILE *f = hf(A(1)); RETURN(f ? fputs(gstr(A(0)), f) : -1); }
 static uint32_t t_puts(CPU *C) { RETURN(puts(gstr(A(0)))); }
 static uint32_t t_fputc(CPU *C) { FILE *f = hf(A(1)); RETURN(f ? fputc(SA(0), f) : -1); }
-static uint32_t t_fgetc(CPU *C) { FILE *f = hf(A(0)); RETURN(f ? fgetc(f) : -1); }
-static uint32_t t_fread(CPU *C) { FILE *f = hf(A(3)); RETURN(f ? fread(G2H(A(0)), A(1), A(2), f) : 0); }
+static uint32_t t_fgetc(CPU *C) { FILE *f = hf(A(0)); int c = f ? fgetc(f) : -1; gfl(A(0), f); RETURN(c); }
+static uint32_t t_fread(CPU *C) { FILE *f = hf(A(3)); size_t n = f ? fread(G2H(A(0)), A(1), A(2), f) : 0; gfl(A(3), f); RETURN(n); }
 static uint32_t t_fwrite(CPU *C) { FILE *f = hf(A(3)); RETURN(f ? fwrite(G2H(A(0)), A(1), A(2), f) : 0); }
-static uint32_t t_fseek(CPU *C) { FILE *f = hf(A(0)); RETURN(f ? fseek(f, SA(1), SA(2)) : -1); }
+static uint32_t t_fseek(CPU *C) { FILE *f = hf(A(0)); int r = f ? fseek(f, SA(1), SA(2)) : -1; gfl(A(0), f); RETURN(r); }
 static uint32_t t_ftell(CPU *C) { FILE *f = hf(A(0)); RETURN(f ? ftell(f) : -1); }
 static uint32_t t_fileno(CPU *C) { FILE *f = hf(A(0)); RETURN(f ? fileno(f) : -1); }
 static uint32_t t_fprintf(CPU *C)
@@ -448,12 +479,18 @@ static int gscan(CPU *C, const char *in, FILE *fin, const char *f, uint32_t (*sr
         if (isspace((unsigned char)*f)) { int c; while ((c = GETC()) != EOF && isspace(c)); UNGETC(c); f++; continue; }
         if (*f != '%') { int c = GETC(); if (c != (unsigned char)*f) { UNGETC(c); break; } f++; continue; }
         f++;
-        int skip = 0, width = 0, lng = 0;
+        int skip = 0, width = 0, lng = 0, half = 0;
         if (*f == '*') { skip = 1; f++; }
         while (isdigit((unsigned char)*f)) width = width * 10 + (*f++ - '0');
-        while (*f == 'l' || *f == 'h') { if (*f == 'l') lng++; f++; }
+        while (*f == 'l' || *f == 'h' || *f == 'L') { if (*f == 'h') half = 1; else lng++; f++; }
         char cv = *f++;
         int c;
+        if (cv == '%') {   /* literal percent */
+            while ((c = GETC()) != EOF && isspace(c));
+            if (c != '%') { UNGETC(c); break; }
+            continue;
+        }
+        if (cv == 'n') { if (!skip) ST32(src(C, ctx, k++), fin ? 0 : (uint32_t)(p - in)); continue; }
         if (cv != 'c' && cv != '[') { while ((c = GETC()) != EOF && isspace(c)); UNGETC(c); }
         int i = 0;
         if (!width) width = cv == 'c' ? 1 : (int)sizeof tmp - 1;
@@ -467,21 +504,52 @@ static int gscan(CPU *C, const char *in, FILE *fin, const char *f, uint32_t (*sr
             if (c != EOF && !(set[c] ^ neg)) UNGETC(c);
         } else if (cv == 'c') {
             while (i < width && (c = GETC()) != EOF) tmp[i++] = c;
-        } else {
+        } else if (cv == 's') {
             while (i < width && (c = GETC()) != EOF && !isspace(c)) tmp[i++] = c;
             UNGETC(c);
+        } else {
+            /* numeric field: consume only characters that can extend the number */
+            int base = cv == 'x' || cv == 'X' || cv == 'p' ? 16 : cv == 'o' ? 8 : cv == 'i' ? 0 : 10;
+            int flt = cv == 'f' || cv == 'e' || cv == 'g' || cv == 'E' || cv == 'G';
+            int ndig = 0, dot = 0, exp = 0;
+            c = GETC();
+            if (i < width && (c == '+' || c == '-')) { tmp[i++] = c; c = GETC(); }
+            if (!flt && (base == 0 || base == 16) && c == '0' && i < width) {
+                tmp[i++] = c; ndig++; c = GETC();
+                if ((c == 'x' || c == 'X') && i < width) { tmp[i++] = c; c = GETC(); base = 16; ndig = 0; }
+                else if (base == 0) base = 8;
+            }
+            if (base == 0) base = 10;
+            while (i < width && c != EOF) {
+                int ok;
+                if (flt) {
+                    ok = isdigit(c) || (c == '.' && !dot && !exp) ||
+                         ((c == 'e' || c == 'E') && ndig && !exp) ||
+                         ((c == '+' || c == '-') && i && (tmp[i - 1] == 'e' || tmp[i - 1] == 'E'));
+                    if (c == '.') dot = 1;
+                    if (c == 'e' || c == 'E') exp = 1;
+                } else ok = base == 16 ? isxdigit(c) : base == 8 ? (c >= '0' && c <= '7') : isdigit(c);
+                if (!ok) break;
+                if (isdigit(c) || isxdigit(c)) ndig++;
+                tmp[i++] = c;
+                c = GETC();
+            }
+            UNGETC(c);
+            if (!ndig) i = 0;
         }
         tmp[i] = 0;
-        if (!i) break;
-        if (cv == '%') continue;
+        if (!i) { if (n == 0 && c == EOF) n = -1; break; }
         if (skip) continue;
         uint32_t dst = src(C, ctx, k++);
         char *e = tmp;
         switch (cv) {
-        case 'd': case 'u': case 'i': { long v = strtol(tmp, &e, cv == 'i' ? 0 : 10); if (lng == 0 && (*f, 0)) {} if (cv == 'h') ST16(dst, v); else ST32(dst, (uint32_t)v); break; }
-        case 'x': case 'X': ST32(dst, (uint32_t)strtoul(tmp, &e, 16)); break;
-        case 'o': ST32(dst, (uint32_t)strtoul(tmp, &e, 8)); break;
-        case 'f': case 'e': case 'g': {
+        case 'd': case 'u': case 'i': case 'x': case 'X': case 'o': case 'p': {
+            int b = cv == 'x' || cv == 'X' || cv == 'p' ? 16 : cv == 'o' ? 8 : cv == 'i' ? 0 : 10;
+            unsigned long long v = (cv == 'd' || cv == 'i') ? (unsigned long long)strtoll(tmp, &e, b) : strtoull(tmp, &e, b);
+            if (half) ST16(dst, (uint32_t)v); else ST32(dst, (uint32_t)v);
+            break;
+        }
+        case 'f': case 'e': case 'g': case 'E': case 'G': {
             double d = strtod(tmp, &e);
             if (lng) { uint64_t u; memcpy(&u, &d, 8); ST32(dst, u >> 32); ST32(dst + 4, (uint32_t)u); }
             else { float fl = (float)d; uint32_t u; memcpy(&u, &fl, 4); ST32(dst, u); }
@@ -498,7 +566,7 @@ static int gscan(CPU *C, const char *in, FILE *fin, const char *f, uint32_t (*sr
 #undef UNGETC
 }
 static uint32_t t_sscanf(CPU *C) { RETURN(gscan(C, gstr(A(0)), NULL, gstr(A(1)), src_regs, 2)); }
-static uint32_t t_fscanf(CPU *C) { FILE *f = hf(A(0)); if (!f) RETURN(-1); RETURN(gscan(C, NULL, f, gstr(A(1)), src_regs, 2)); }
+static uint32_t t_fscanf(CPU *C) { FILE *f = hf(A(0)); if (!f) RETURN(-1); int r = gscan(C, NULL, f, gstr(A(1)), src_regs, 2); gfl(A(0), f); RETURN(r); }
 
 /* ------------------------------------------------------------------ time */
 static uint32_t tm_buf, asc_buf;
@@ -1017,6 +1085,103 @@ static uint32_t t_closedir(CPU *C)
     RETURN(0);
 }
 
+/* ------------------------------------------------------------------ FLEXlm Y2K fix */
+/* FLEXlm 2.x l_date(char *expdate) checks a FEATURE expiration date "d-mon-y".  The
+ * original takes a 2-digit year literally (05 -> 1905), so every expiring license written
+ * with a 2-digit year after 1999 is reported expired (LM_LONGGONE).  This replacement keeps
+ * its semantics (year 0 = permanent, 4-digit years, LM_BADDATE/LM_LONGGONE in
+ * lm_cur_job->lm_errno) and windows 2-digit years: 00-69 -> 20xx, 70-99 -> 19xx.
+ * sparc2c substitutes it for the guest l_date (see OVERRIDES in sparc2c.py). */
+static uint32_t guest_sym(const char *n)
+{
+    extern const uint32_t rt_nsym;
+    extern const struct rt_sym rt_syms[];
+    for (uint32_t i = 0; i < rt_nsym; i++) if (!strcmp(rt_syms[i].name, n)) return rt_syms[i].pc;
+    return 0;
+}
+static uint32_t flexlm_err(int e)
+{
+    static uint32_t cur_job;
+    if (!cur_job) cur_job = guest_sym("lm_cur_job");
+    uint32_t job = cur_job ? LD32(cur_job) : 0;
+    if (job) { ST32(job + 0xc, (uint32_t)e); ST32(job + 0x10, 0); }
+    return (uint32_t)e;
+}
+static uint32_t t_flexlm_l_date(CPU *C)
+{
+    static const char *mons[] = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"};
+    const char *s = gstr(A(0));
+    int day = 0, year = 0, m = -1;
+    char mon[64] = "";
+    int n = sscanf(s, "%d-%63[^-]-%d", &day, mon, &year);
+    if (n == 3 && year == 0) RETURN(0);                  /* permanent */
+    if (n != 3) RETURN(flexlm_err(-11));                 /* LM_BADDATE */
+    if (year >= 1900) year -= 1900;
+    else if (year < 70) year += 100;                     /* Y2K: 2-digit years 00-69 are 20xx */
+    for (char *q = mon; *q; q++) *q = tolower((unsigned char)*q);
+    for (int i = 0; i < 12; i++) if (!strcmp(mon, mons[i])) m = i;
+    if (m < 0) RETURN(flexlm_err(-11));
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    long today = tmv.tm_year * 372L + tmv.tm_mon * 31L + tmv.tm_mday;
+    long exp = year * 372L + m * 31L + day;
+    if (rt_trace & TR_THUNKS) rt_log("l_date(\"%s\"): expires %04d-%02d-%02d -> %s", s, year + 1900, m + 1, day, today <= exp ? "valid" : "expired");
+    if (today <= exp) RETURN(0);
+    RETURN(flexlm_err(-10));                              /* LM_LONGGONE */
+}
+
+/* GVX license broker (gvx.initiator) visibility: every checkout it performs for
+ * GlobalView is logged with its FLEXlm result, and the broker's grace fallback (a failed
+ * checkout is accepted for 6 days after installation) is logged loudly when used. */
+static const char *flexlm_errname(int e)
+{
+    switch (e) {
+    case 0: return "ok";
+    case -1: return "LM_NOCONFFILE (no license file)";
+    case -2: return "LM_BADFILE (bad license file)";
+    case -3: return "LM_NOSERVER (cannot reach license server)";
+    case -4: return "LM_MAXUSERS (all licenses in use)";
+    case -5: return "LM_NOFEATURE (no such feature)";
+    case -8: return "LM_BADCODE (license key invalid)";
+    case -9: return "LM_NOTTHISHOST (wrong hostid)";
+    case -10: return "LM_LONGGONE (license expired)";
+    case -11: return "LM_BADDATE (bad date in license)";
+    case -21: return "LM_OLDVER (version too old)";
+    case -31: return "LM_NOTSTARTED (start date in the future)";
+    default: return "FLEXlm error";
+    }
+}
+void rt_hook_lm_checkout_demo(CPU *C, uint32_t pc)
+{
+    (void)pc;
+    int r = (int32_t)C->w[0];
+    if (r == -5) rt_log("license: no GVX_demo feature in the license file -> full (non-demo) product");
+    else rt_log("license: checkout GVX_demo -> %d %s", r, flexlm_errname(r));
+}
+void rt_hook_lm_checkout(CPU *C, uint32_t pc)
+{
+    (void)pc;
+    int r = (int32_t)C->w[0];
+    rt_log("license: checkout %s -> %d %s", gstr(C->w[16]), r, flexlm_errname(r));
+}
+static uint32_t t_gvx_timeStamp(CPU *C)
+{
+    /* original: if time() < installationTime + 6 days, *status = 0 (accept failed checkout) */
+    static uint32_t inst_sym;
+    if (!inst_sym) inst_sym = guest_sym("installationTime");
+    uint32_t inst = inst_sym ? LD32(inst_sym) : 0;
+    uint32_t now = (uint32_t)time(NULL);
+    int st = (int32_t)LD32(A(0));
+    if ((int32_t)now < (int32_t)(inst + 0x7e900)) {
+        rt_log("license: WARNING checkout failed (%d %s) - accepted under the 6-day post-install GRACE PERIOD "
+               "(ends %u, now %u)", st, flexlm_errname(st), inst + 0x7e900, now);
+        ST32(A(0), 0);
+    } else
+        rt_log("license: checkout failed (%d %s); grace period over - feature refused", st, flexlm_errname(st));
+    RETURN(0);
+}
+
 /* ------------------------------------------------------------------ registry */
 struct lthunk { const char *name; rt_thunk_fn fn; };
 static const struct lthunk lthunks[] = {
@@ -1042,7 +1207,7 @@ static const struct lthunk lthunks[] = {
     T(XCreateBitmapFromData), T(XCreateGC), T(XFreeGC), T(XSetForeground), T(XSetFont), T(XSetLineAttributes),
     T(XSetDashes), T(XDrawString), T(XMapWindow), T(XMoveWindow), T(XSelectInput), T(XListFonts),
     T(XLoadQueryFont), T(XTextWidth), T(XUnloadFont), T(XStringListToTextProperty), T(XSetWMProperties),
-    T(XNextEvent), T(opendir), T(readdir), T(closedir),
+    T(XNextEvent), T(opendir), T(readdir), T(closedir), T(flexlm_l_date), T(gvx_timeStamp),
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},
     {"__priocntl", t_priocntl}, {"__priocntlset", t_priocntl}, {"putc", t_fputc}, {"getc", t_fgetc},
     {"_filbuf", t_fgetc}, {"__filbuf", t_fgetc},

@@ -110,4 +110,19 @@ exec python3 $REPO/tools/modport.py one "\$@"
 MODEOF
 chmod 755 "$ROOT/opt/XSoft/GVX/native/modport"
 
+# SPARC executables outside the ported tree (helpers stored in the NS volume) run through
+# binfmt_misc: the handler executes their cached native translation
+sed "s|@REPO@|$REPO|" "$REPO/tools/sparcexec" > "$ROOT/opt/XSoft/GVX/native/sparcexec"
+chmod 755 "$ROOT/opt/XSoft/GVX/native/sparcexec"
+if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
+    mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true
+fi
+if [ -e /proc/sys/fs/binfmt_misc/register ]; then
+    [ -e /proc/sys/fs/binfmt_misc/sparcsol ] && echo -1 > /proc/sys/fs/binfmt_misc/sparcsol
+    printf '%s' ':sparcsol:M::\x7fELF\x01\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02:\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff:/opt/XSoft/GVX/native/sparcexec:P' \
+        > /proc/sys/fs/binfmt_misc/register || echo "warning: could not register the SPARC binfmt handler"
+else
+    echo "warning: binfmt_misc unavailable; SPARC helpers in the NS volume cannot run"
+fi
+
 echo "GVX activated from $ROOT"

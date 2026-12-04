@@ -206,6 +206,7 @@ class Translator:
         self.call_targets = set()
         self.module = None
         self.hooks = {}
+        self.overrides = {}   # region start -> native thunk name
 
     # ------------------------------------------------------------------ helpers
     def region_of(self, a):
@@ -733,6 +734,13 @@ class Translator:
         fn = f'F_{r:x}'
         decl.append(fn)
         names = self.img.names.get(r, [])
+        ov = self.overrides.get(r)
+        if ov:
+            # replaced by a native implementation in the runtime (a fixed library routine)
+            o.append(f'/* region {r:#x} {" ".join(names[:3])}: replaced by native {ov} */')
+            o.append(f'uint32_t {fn}(CPU *C, uint32_t ep) {{ (void)ep; return CALL_IMPORT(C, {json.dumps(ov)}); }}')
+            o.append('')
+            return 1
         o.append(f'/* region {r:#x}..{end:#x} {" ".join(names[:3])} */')
         o.append(f'uint32_t {fn}(CPU *C, uint32_t ep) {{')
         o.append('  uint32_t *w = C->w; uint32_t cc_a = 0, cc_b = 0, cc_r = 0; uint32_t r_; (void)cc_a; (void)cc_b; (void)cc_r; (void)r_;')
@@ -993,11 +1001,43 @@ class Translator:
         return files
 
 
+# Guest library routines replaced by native implementations (bug fixes), applied when the
+# symbol is present: {symbol: (thunk name, required string in the image)}
+OVERRIDES = {
+    # FLEXlm 2.x expiration-date check: 2-digit years after 1999 read as 19xx (Y2K)
+    'l_date': ('flexlm_l_date', b'%d-%[^-]-%d'),
+    # GVX license broker grace fallback: same behaviour, but logged
+    'timeStamp': ('gvx_timeStamp', b'GVX_demo'),
+}
+
+
+def auto_overrides(img, t):
+    if img.module:
+        return
+    data = img.elf.data
+    for y in img.syms:
+        ov = OVERRIDES.get(y.name)
+        if ov and y.type == STT_FUNC and ov[1] in data and y.value in t.entries.get(y.value, ()):
+            t.overrides[y.value] = ov[0]
+            print(f'  override {y.name} at {y.value:#x} -> native {ov[0]}')
+
+
 def auto_hooks(img, t):
     """Runtime hooks PCR needs: register translated modules once XR_ILElfRelocate succeeded."""
     if img.module:
         return
     syms = {y.name: y for y in img.syms if y.name}
+    # license broker: log each FLEXlm checkout made by do_checkout
+    dc, lc = syms.get('do_checkout'), syms.get('lm_checkout')
+    if dc and lc:
+        for a in range(dc.value, dc.value + dc.size, 4):
+            x = t.insn(a)
+            if x is not None and x.kind == 'call' and x.target == lc.value:
+                # the first checkout in do_checkout probes for the GVX_demo feature
+                h = 'rt_hook_lm_checkout' if any(v.startswith('rt_hook_lm_checkout') for v in t.hooks.values()) \
+                    else 'rt_hook_lm_checkout_demo'
+                t.hooks[a + 8] = h
+                print(f'  hook {h} at {a + 8:#x}')
     f, r = syms.get('XR_IncrementalLoadELF'), syms.get('XR_ILElfRelocate')
     if not f or not r:
         return
@@ -1036,6 +1076,7 @@ def main():
     auto_hooks(img, t)
     print(f'translating {a.elf}: {len(t.starts)} region starts, {len(img.imports)} imports')
     t.analyze()
+    auto_overrides(img, t)
     t.emit(a.outdir, a.max_per_file)
     if a.object:
         return

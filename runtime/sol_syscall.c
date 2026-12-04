@@ -6,6 +6,8 @@
  */
 #define _GNU_SOURCE
 #include "rt.h"
+#include <net/if.h>
+#include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -61,6 +63,19 @@ static const char *groot;
 const char *rt_path(uint32_t gp, char *buf, size_t n)
 {
     const char *p = gstr(gp);
+    /* Solaris file locations that differ on Linux */
+    static const struct { const char *sol, *lin; } remap[] = {
+        {"/usr/share/lib/zoneinfo/", "/usr/share/zoneinfo/"},
+        {"/usr/lib/locale/", "/usr/share/i18n/locales/"},
+    };
+    for (unsigned i = 0; i < sizeof remap / sizeof remap[0]; i++) {
+        size_t l = strlen(remap[i].sol);
+        if (!strncmp(p, remap[i].sol, l)) {
+            snprintf(buf, n, "%s%s", remap[i].lin, p + l);
+            struct stat st;
+            if (stat(buf, &st) == 0) return buf;
+        }
+    }
     if (!groot || p[0] != '/') return p;
     /* Solaris locations that live elsewhere on the Linux host */
     if (!strncmp(p, "/dev/", 5) || !strncmp(p, "/proc", 5) || !strncmp(p, "/tmp", 4)) return p;
@@ -429,6 +444,8 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 37: {
         int s = sol2linux_sig(SA(1));
         if (A(1) && !s) { errno = EINVAL; goto err; }
+        if (s == SIGKILL || s == SIGTERM || (int32_t)A(0) <= 0)
+            rt_log("kill(%d, %s) at %08x", SA(0), strsignal(s), pc);
         CHK(kill(SA(0), s));
     }
     case 39:    /* pgrpsys */
@@ -619,6 +636,40 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         }
         case 0x20006601: CHK(fcntl(fd, F_SETFD, FD_CLOEXEC));   /* FIOCLEX */
         case 0x20006602: CHK(fcntl(fd, F_SETFD, 0));            /* FIONCLEX */
+        case 0xc020690d: case 0xc0206911: case 0xc0206919: case 0xc0206917: {
+            /* SIOCGIFADDR / SIOCGIFFLAGS / SIOCGIFNETMASK / SIOCGIFBRDADDR on struct ifreq
+               {char name[16]; union {struct sockaddr; short flags;}} (big-endian sockaddr) */
+            struct ifreq r; memset(&r, 0, sizeof r);
+            memcpy(r.ifr_name, G2H(arg), 16); r.ifr_name[15] = 0;
+            int s2 = socket(AF_INET, SOCK_DGRAM, 0);
+            unsigned long hreq = req == 0xc020690d ? SIOCGIFADDR : req == 0xc0206911 ? SIOCGIFFLAGS :
+                                 req == 0xc0206919 ? SIOCGIFNETMASK : SIOCGIFBRDADDR;
+            int rr = ioctl(s2, hreq, &r);
+            int e = errno;
+            close(s2);
+            if (rr < 0) { errno = e; goto err; }
+            if (req == 0xc0206911) { ST16(arg + 16, r.ifr_flags); RET(0); }
+            struct sockaddr_in *sin = (struct sockaddr_in *)&r.ifr_addr;
+            ST16(arg + 16, 2); memcpy(G2H(arg + 18), &sin->sin_port, 2); memcpy(G2H(arg + 20), &sin->sin_addr, 4);
+            memset(G2H(arg + 24), 0, 8);
+            RET(0);
+        }
+        case 0xc0086914: {  /* SIOCGIFCONF: struct ifconf {int len; char *buf} of 32-byte ifreqs */
+            uint32_t len = LD32(arg), buf = LD32(arg + 4), out = 0;
+            struct ifreq rq[32]; struct ifconf ic = {.ifc_len = sizeof rq, .ifc_req = rq};
+            int s2 = socket(AF_INET, SOCK_DGRAM, 0);
+            int rr = ioctl(s2, SIOCGIFCONF, &ic);
+            close(s2);
+            if (rr < 0) goto err;
+            for (int i = 0; i < (int)(ic.ifc_len / sizeof(struct ifreq)) && out + 32 <= len; i++, out += 32) {
+                memset(G2H(buf + out), 0, 32);
+                memcpy(G2H(buf + out), rq[i].ifr_name, 16);
+                struct sockaddr_in *sin = (struct sockaddr_in *)&rq[i].ifr_addr;
+                ST16(buf + out + 16, 2); memcpy(G2H(buf + out + 20), &sin->sin_addr, 4);
+            }
+            ST32(arg, out);
+            RET(0);
+        }
         case 0x5309: {  /* I_SETSIG: emulate SIGPOLL via O_ASYNC */
             int fl = fcntl(fd, F_GETFL);
             fcntl(fd, F_SETOWN, getpid());

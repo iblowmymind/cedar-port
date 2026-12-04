@@ -585,6 +585,7 @@ static void *guest_main(void *unused)
     rt_signals_init(C);
     rt_imports_init(C);
     if (rt_trace) rt_log("starting guest at %08x, sp=%08x, %u translated entries", rt_entry_pc, sp, rt_ntab);
+    rt_precall(C);
     rt_run_until(C, rt_entry_pc, 0xffffffffu);
     return NULL;
 }

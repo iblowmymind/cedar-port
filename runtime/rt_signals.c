@@ -164,6 +164,9 @@ enum { REG_PSR, REG_PC, REG_nPC, REG_Y, REG_G1 };
 
 void rt_getcontext(CPU *C, uint32_t uc, uint32_t resume_pc)
 {
+    /* like the Solaris kernel: flush the register windows to the stack so that a later
+       setcontext can refill the context's frame (locals/ins) from its %sp */
+    rt_flush_windows(C);
     memset(G2H(uc), 0, UC_SIZE);
     ST32(uc + UC_FLAGS, UCF_SIGMASK | UCF_STACK | UCF_CPU | UCF_FPU);
     for (int i = 0; i < 4; i++) ST32(uc + UC_SIGMASK + 4 * i, gmask[i]);
@@ -296,6 +299,62 @@ static void break_init(void)
     if (nbrk) rt_cpu.sigpending = 1;
 }
 
+/* GVX_BREAK_PEEK="chain[;chain...]": at a breakpoint, follow pointer chains and log
+ * each word.  A chain is START:off:off..., START a hex address or a register name
+ * (o0-o7, l0-l7, i0-i7, g1-g7); each step loads the word at (value + off).  A trailing
+ * "+N" dumps N words at the final address. */
+static uint32_t reg_by_name(CPU *C, const char *t, int *ok)
+{
+    *ok = 1;
+    if (t[0] && t[1] >= '0' && t[1] <= '7' && !t[2]) {
+        int n = t[1] - '0';
+        switch (t[0]) {
+        case 'g': return n ? C->g[n] : 0;
+        case 'o': return C->w[n];
+        case 'l': return C->w[8 + n];
+        case 'i': return C->w[16 + n];
+        }
+    }
+    if (!strcmp(t, "sp")) return C->w[6];
+    if (!strcmp(t, "fp")) return C->w[22];
+    *ok = 0;
+    return 0;
+}
+static void break_peek(CPU *C)
+{
+    const char *spec = getenv("GVX_BREAK_PEEK");
+    if (!spec) return;
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s", spec);
+    char *save1;
+    for (char *chain = strtok_r(buf, ";", &save1); chain; chain = strtok_r(NULL, ";", &save1)) {
+        char *dump = strchr(chain, '+');
+        int ndump = 0;
+        if (dump) { *dump = 0; ndump = atoi(dump + 1); }
+        char *save2, *t = strtok_r(chain, ":", &save2);
+        int ok;
+        uint32_t v = reg_by_name(C, t, &ok);
+        if (!ok) v = strtoul(t, NULL, 16);
+        char line[512];
+        int n = snprintf(line, sizeof line, "peek %s=%08x", t, v);
+        for (t = strtok_r(NULL, ":", &save2); t; t = strtok_r(NULL, ":", &save2)) {
+            uint32_t a = v + strtoul(t, NULL, 16);
+            if (!rt_is_mapped(a, 4)) { n += snprintf(line + n, sizeof line - n, " [%08x]=unmapped", a); v = 0; break; }
+            v = LD32(a);
+            uint32_t off;
+            n += snprintf(line + n, sizeof line - n, " [%08x]=%08x(%s+%#x)", a, v, rt_symname(v, &off), off);
+            if (n > 400) break;
+        }
+        rt_log("%s", line);
+        for (int k = 0; k < ndump && k < 64; k += 4) {
+            char l2[256]; int m = snprintf(l2, sizeof l2, "  %08x:", v + 4 * k);
+            for (int j = k; j < k + 4 && j < ndump; j++)
+                m += snprintf(l2 + m, sizeof l2 - m, rt_is_mapped(v + 4 * j, 4) ? " %08x" : " ????????", rt_is_mapped(v + 4 * j, 4) ? LD32(v + 4 * j) : 0);
+            rt_log("%s", l2);
+        }
+    }
+}
+
 uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
 {
     C->sigpending = 0;
@@ -310,6 +369,7 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
                 for (int k = 0; printable && k < 64 && LDU8(a + k); k++) if (LDU8(a + k) < 32 || LDU8(a + k) > 126) printable = 0;
                 if (filt && (!printable || !strstr(gstr(a), filt))) continue;
                 if (printable) rt_log("breakpoint %08x: o0 = \"%.200s\"", resume_pc, gstr(a));
+                break_peek(C);
                 rt_backtrace(C, "breakpoint");
             }
     }

@@ -49,3 +49,28 @@ printer engine (and GVDS print-service engine): **HP LaserJet III** (PCL5).
   SysV shm attached at guest addresses.
 * Signals: host handler marks pending; guest delivery at safe points with a synthesized
   Solaris siginfo/ucontext; return via setcontext.
+
+## Licensing (FLEXlm 2.x client inside gvx.initiator)
+
+* `gvx.initiator` is GVX's license broker.  `LicenseBrokerInitialization` sets up the
+  vendor code (`LMcode`) and calls `lm_init`; GVXPackage asks it for features over the
+  command channel and `do_checkout` calls `lm_checkout(feature, 1.0, 1, 0, &LMcode, 0x4000)`.
+* The supplied `license.dat` has only uncounted (`0`), permanent (`1-jan-0`), hostid `ANY`
+  FEATURE lines and no SERVER/DAEMON lines: FLEXlm validates them locally from the file.
+  No lmgrd/xsoft_lmd is started and no socket is opened (verified: 53/53 features check
+  out, zero socket/connect syscalls).  CRLF line endings in the file are fine.
+* Grace: if `lm_checkout` fails, `timeStamp()` accepts it anyway while
+  `time() < installationTime + 6 days` (installationTime = timestamp.tmp XOR 0x32f4f75).
+  Before the fixes below *every* checkout failed, so GVX silently ran on that grace period.
+* Bugs found and fixed:
+  1. runtime stdio: FLEXlm rewinds the license file behind stdio's back (`lseek` on
+     `fp->_file`, then clears `_IOEOF|_IOERR` in `fp->_flag`).  Guest FILE flags now mirror
+     the host stream and a guest-side clear resynchronises it (`LM_NOFEATURE` before).
+  2. runtime scanf: numeric conversions consumed whole words, so `"%d-%[^-]-%d"` failed
+     on `1-jan-0` (`LM_BADDATE` before).
+  3. Y2K in FLEXlm `l_date`: 2-digit expiry years were taken as 19xx.  sparc2c replaces
+     it (OVERRIDES) with a native version that windows 00-69 -> 20xx (permanent licenses
+     were not affected).  `l_start_ok` compares against `tm_year` and is Y2K-safe.
+* Logging: every broker checkout and any use of the grace fallback is written to
+  gvxport.log (`license: ...`).  Test harness without starting GVX:
+  `GVX_PRECALL_EXIT=1 GVX_PRECALL='environ_init("/opt/XSoft/GVX/bin/gvx.initiator");LicenseBrokerInitialization();do_checkout("GVX_Write")' /opt/XSoft/GVX/bin/gvx.initiator`
