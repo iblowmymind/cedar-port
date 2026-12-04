@@ -740,8 +740,13 @@ class Installer:
 
 # Mutually exclusive choices in the XIST GUI: a workstation (and a GVDS print
 # server) drives exactly one local printer engine.  We keep the HP LaserJet III
-# (PCL5) engine because its output can be fed to any modern PCL/CUPS printer.
+# (PCL5) engine because its output can be fed to any modern PCL/CUPS printer and is what
+# the virtual printer (tools/gvx-printd.py) renders to PDF.  --printer picks another engine
+# of the PCL family (4213_Laser_Jet_IIID, HP_Laser_Jet_IIISi, ...); SparcPrinter (/dev/lpvi),
+# XES_Printer and Newsprinter_20 speak other protocols the virtual printer does not render.
 CHOSEN_PRINTER = 'HP_Laser_Jet_III'
+PCL_PRINTERS = ('HP_Laser_Jet_III', '4213_Laser_Jet_IIID', 'HP_Laser_Jet_IIISi',
+                'HP_Laser_Jet_IIISi_LEF', 'HP_Laser_Jet_IIISi_Long')
 PRINTER_CHOICE = re.compile(r'^\*tag-(Local_Printing_with|GVDS_Print_Service_with)_(.*)$')
 
 
@@ -776,7 +781,13 @@ def main():
                          'file services, and its NAL help) - a plain GVX workstation')
     ap.add_argument('--standalone', action='store_true',
                     help='XNS: no (standalone workstation, boot switch U); same as GVX_STANDALONE=yes')
+    ap.add_argument('--printer', default=os.environ.get('GVX_PRINTER_MODEL', 'HP_Laser_Jet_III'),
+                    help='Local Printing engine (default HP_Laser_Jet_III; PCL family: ' + ', '.join(PCL_PRINTERS) +
+                         '; also SparcPrinter, XES_Printer, Newsprinter_20, which the virtual printer cannot render)')
     a = ap.parse_args()
+    globals()['CHOSEN_PRINTER'] = a.printer
+    if a.printer not in PCL_PRINTERS:
+        print(f'warning: {a.printer} is not a PCL engine; the virtual printer will not render its jobs')
 
     os.makedirs(a.root, exist_ok=True)
     os.makedirs(os.path.join(a.root, 'opt'), exist_ok=True)
@@ -794,6 +805,16 @@ def main():
                'organ:' + os.environ.get('GVX_XNS_ORG', 'Xerox'), 'lsdatdir:' + lic]
 
     if a.stage in ('all', '21'):
+        # the Xerox Type 1 printer fonts of the 2.1 CD (PostScriptPrinterFonts, beside
+        # installdir.Solaris), which tools/gvx-lp.py embeds in UNIX Printing jobs
+        psf = os.path.join(os.path.dirname(os.path.abspath(a.cd21)), 'PostScriptPrinterFonts')
+        if os.path.isdir(psf):
+            dst = os.path.join(a.root, 'opt/XSoft/GVX/psfonts')
+            os.makedirs(dst, exist_ok=True)
+            for f in glob.glob(os.path.join(psf, '*')):
+                if f.lower().endswith(('.pfb', '.pfa', '.afm')):
+                    shutil.copy2(f, os.path.join(dst, os.path.basename(f).lower()))
+            ins.log(f'== PostScript printer fonts copied to /opt/XSoft/GVX/psfonts')
         ins.log('######## GVX 2.1 (media 2.1j) full installation ########')
         # family GVX: every package and module offered by GVX.menu (Custom install, all checked)
         ins.begin_session(a.cd21, 'GVX', gvx_cfg)

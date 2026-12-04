@@ -73,6 +73,10 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
         {"/usr/lib/libc.a", "/opt/XSoft/GVX/native/sunlib/libc.a"},
         {"/usr/lib/libm.a", "/opt/XSoft/GVX/native/sunlib/libm.a"},
         {"/usr/ccs/lib/libm.a", "/opt/XSoft/GVX/native/sunlib/libm.a"},
+        /* UNIX Printing: the Solaris LP print service GlobalView talks to is played by
+           tools/gvx-lp.py (lp) and a printer list kept in step with the host's printers */
+        {"/usr/bin/lp", "/opt/XSoft/GVX/native/lp"},
+        {"/etc/lp/printers/", "/opt/XSoft/GVX/lp/printers/"},
     };
     for (unsigned i = 0; i < sizeof remap / sizeof remap[0]; i++) {
         size_t l = strlen(remap[i].sol);

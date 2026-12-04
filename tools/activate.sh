@@ -159,6 +159,15 @@ if [ -f "$REPO/x8proxy/x8proxy.c" ] && { [ ! -x "$NATIVE/x8proxy" ] || [ "$REPO/
 fi
 cp "$REPO/tools/gvx-display.sh" "$NATIVE/gvx-display.sh"
 cp "$REPO/tools/gvx-printd.py" "$REPO/tools/pcl2pdf.py" "$NATIVE/"
+# UNIX Printing: the runtime resolves /usr/bin/lp to native/lp (tools/gvx-lp.py, which
+# embeds the CD's Xerox Type 1 fonts and prints through the host's lp or to a PDF) and
+# /etc/lp/printers/ to GVX/lp/printers (tools/gvx-printers.sh keeps it in step with CUPS).
+cp "$REPO/tools/gvx-lp.py" "$REPO/tools/gvx-printers.sh" "$NATIVE/"
+chmod +x "$NATIVE/gvx-printers.sh"
+printf '#!/bin/sh\nexec %s /opt/XSoft/GVX/native/gvx-lp.py "$@"\n' "$(command -v python3 || echo python3)" > "$NATIVE/lp"
+chmod 755 "$NATIVE/lp"
+mkdir -p "$ROOT/opt/XSoft/GVX/lp/printers" && chmod 1777 "$ROOT/opt/XSoft/GVX/lp/printers"
+sh "$NATIVE/gvx-printers.sh" "$ROOT/opt/XSoft/GVX/lp/printers"
 if [ -f "$GVXW" ] && grep -q 'gvx-port: display' "$GVXW" && ! grep -q 'gvx-display.sh' "$GVXW"; then
     # an older inline display block: replace it
     tmpw=$(mktemp)

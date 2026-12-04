@@ -72,4 +72,7 @@ if [ "${GVX_PRINTER:-yes}" != no ] && [ -f $gvx_native/gvx-printd.py ] && comman
         echo "GVX: virtual printer started (log /tmp/.gvx-printd.`id -u`.log)"
     fi
 fi
+# UNIX Printing's printer list follows the host's printers
+[ -x $gvx_native/gvx-printers.sh ] && $gvx_native/gvx-printers.sh
+GVX_HOST_DISPLAY=$gvx_updpy; export GVX_HOST_DISPLAY   # for gvx-lp.py's print dialog
 unset gvx_mode gvx_dpy gvx_state gvx_native gvx_pid gvx_updpy n up i
