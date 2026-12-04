@@ -591,6 +591,9 @@ static __attribute__((noinline)) void run_on_stack(void *top, void (*fn)(void))
 #endif
 }
 
+__attribute__((weak)) int rt_has_native_main = 0;
+__attribute__((weak)) void rt_native_main(CPU *C, int argc, char **argv) { (void)C; (void)argc; (void)argv; }
+
 static void guest_main_uc(void) { guest_main(NULL); }
 
 static void *guest_main(void *unused)
@@ -631,7 +634,7 @@ static void *guest_main(void *unused)
     rt_imports_init(C);
     if (rt_trace) rt_log("starting guest at %08x, sp=%08x, %u translated entries", rt_entry_pc, sp, rt_ntab);
     rt_precall(C);
-    if (rt_native_main) { rt_native_main(C, g_argc, g_argv); return NULL; }
+    if (rt_has_native_main) { rt_native_main(C, g_argc, g_argv); return NULL; }
     rt_run_until(C, rt_entry_pc, 0xffffffffu);
     return NULL;
 }

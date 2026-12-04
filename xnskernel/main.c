@@ -784,6 +784,7 @@ static void le_install(void)
 }
 
 /* ------------------------------------------------------------------ main loop */
+int rt_has_native_main = 1;
 void rt_native_main(CPU *C, int argc, char **argv)
 {
     KC = C;

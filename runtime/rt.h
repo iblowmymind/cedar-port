@@ -28,7 +28,11 @@ gfn rt_lookup(uint32_t pc);
 gfn rt_dyn_lookup(uint32_t pc);
 void rt_precall(CPU *C);
 /* native host programs (e.g. xnskernel) define this to run instead of a guest image */
-extern void rt_native_main(CPU *C, int argc, char **argv) __attribute__((weak));
+/* a native program linked with the runtime (xnskernel) defines rt_native_main and sets
+   rt_has_native_main; the runtime's weak defaults stand in elsewhere (weak definitions,
+   which ELF and Mach-O linkers both resolve) */
+extern void rt_native_main(CPU *C, int argc, char **argv);
+extern int rt_has_native_main;
 void rt_add_import(uint32_t pc, rt_thunk_fn fn);
 /* rt_xnsdev.c: XNS STREAMS devices served by xnskernel */
 const char *rt_xns_devname(const char *path);
