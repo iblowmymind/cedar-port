@@ -1,0 +1,906 @@
+/*
+ * sol_syscall.c - Solaris 2.6 (SPARC, 32-bit) system calls implemented on Linux.
+ *
+ * ABI: number in %g1, arguments %o0..%o5, results %o0 (and %o1); on error the
+ * carry bit is set and %o0 holds the (Solaris) errno.
+ */
+#define _GNU_SOURCE
+#include "rt.h"
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <time.h>
+#include <poll.h>
+#include <dirent.h>
+#include <signal.h>
+#include <termios.h>
+#include <utime.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <sys/time.h>
+#include <sys/times.h>
+#include <sys/uio.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/utsname.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <grp.h>
+
+uint32_t sol_sigaction(CPU *C, int s, uint32_t act, uint32_t oact);
+uint32_t sol_sigaltstack(CPU *C, uint32_t ss, uint32_t oss);
+uint32_t sol_sigpending_set(uint32_t set);
+uint32_t sol_sigsuspend(CPU *C, uint32_t maskp);
+const char *rt_guest_execname;
+
+/* ------------------------------------------------------------------ errno */
+static const uint8_t e_l2s[134] = {
+    [1] = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+    31, 32, 33, 34, [35] = 45, [36] = 78, [37] = 46, [38] = 89, [39] = 93, [40] = 90, [42] = 35, [43] = 36,
+    [44] = 37, [45] = 38, [46] = 39, [47] = 40, [48] = 41, [49] = 42, [50] = 43, [51] = 44, [52] = 50, [53] = 51,
+    [54] = 52, [55] = 53, [56] = 54, [57] = 55, [59] = 57, [60] = 60, [61] = 61, [62] = 62, [63] = 63, [64] = 64,
+    [65] = 65, [66] = 66, [67] = 67, [68] = 68, [69] = 69, [70] = 70, [71] = 71, [72] = 74, [74] = 77, [75] = 79,
+    [76] = 80, [77] = 81, [78] = 82, [79] = 83, [80] = 84, [81] = 85, [82] = 86, [83] = 87, [84] = 88, [85] = 91,
+    [86] = 92, [87] = 94, [88] = 95, [89] = 96, [90] = 97, [91] = 98, [92] = 99, [93] = 120, [94] = 121, [95] = 122,
+    [96] = 123, [97] = 124, [98] = 125, [99] = 126, [100] = 127, [101] = 128, [102] = 129, [103] = 130,
+    [104] = 131, [105] = 132, [106] = 133, [107] = 134, [108] = 143, [109] = 144, [110] = 145, [111] = 146,
+    [112] = 147, [113] = 148, [114] = 149, [115] = 150, [116] = 151, [122] = 49, [125] = 47};
+int linux2sol_errno(int e) { return (e > 0 && e < 134 && e_l2s[e]) ? e_l2s[e] : (e ? 5 /*EIO*/ : 0); }
+
+/* ------------------------------------------------------------------ paths */
+static const char *groot;
+const char *rt_path(uint32_t gp, char *buf, size_t n)
+{
+    const char *p = gstr(gp);
+    if (!groot || p[0] != '/') return p;
+    /* Solaris locations that live elsewhere on the Linux host */
+    if (!strncmp(p, "/dev/", 5) || !strncmp(p, "/proc", 5) || !strncmp(p, "/tmp", 4)) return p;
+    snprintf(buf, n, "%s%s", groot, p);
+    struct stat st;
+    if (lstat(buf, &st) == 0) return buf;
+    /* creation in a directory that exists only in the GVX root */
+    char *sl = strrchr(buf, '/');
+    if (sl && sl != buf + strlen(groot)) {
+        *sl = 0;
+        int ok = stat(buf, &st) == 0;
+        *sl = '/';
+        if (ok) {
+            char hp[4096];
+            snprintf(hp, sizeof hp, "%.*s", (int)(strrchr(p, '/') - p), p);
+            if (hp[0] && stat(hp, &st) != 0) return buf;
+        }
+    }
+    return p;
+}
+
+#define PATH(i) rt_path(A(i), pbuf##i, sizeof pbuf##i)
+
+/* ------------------------------------------------------------------ helpers */
+static int sol2linux_oflags(uint32_t f)
+{
+    int l = f & 3;
+    if (f & 0x04) l |= O_NDELAY;
+    if (f & 0x08) l |= O_APPEND;
+    if (f & 0x10) l |= O_SYNC;
+    if (f & 0x40) l |= O_DSYNC;
+    if (f & 0x80) l |= O_NONBLOCK;
+    if (f & 0x100) l |= O_CREAT;
+    if (f & 0x200) l |= O_TRUNC;
+    if (f & 0x400) l |= O_EXCL;
+    if (f & 0x800) l |= O_NOCTTY;
+    if (f & 0x2000) l |= O_LARGEFILE;
+    return l;
+}
+static uint32_t linux2sol_oflags(int l)
+{
+    uint32_t f = l & 3;
+    if (l & O_APPEND) f |= 0x08;
+    if (l & O_SYNC) f |= 0x10;
+    if (l & O_NONBLOCK) f |= 0x80;
+    if (l & O_LARGEFILE) f |= 0x2000;
+    return f;
+}
+
+static void put_ts(uint32_t a, struct timespec ts) { ST32(a, (uint32_t)ts.tv_sec); ST32(a + 4, (uint32_t)ts.tv_nsec); }
+
+static uint32_t sol_dev(dev_t d) { return (uint32_t)((major(d) & 0x3fff) << 18 | (minor(d) & 0x3ffff)); }
+
+static void put_stat(uint32_t a, struct stat *st)
+{
+    memset(G2H(a), 0, 136);
+    ST32(a + 0, sol_dev(st->st_dev));
+    ST32(a + 16, (uint32_t)st->st_ino);
+    ST32(a + 20, st->st_mode);
+    ST32(a + 24, (uint32_t)st->st_nlink);
+    ST32(a + 28, st->st_uid);
+    ST32(a + 32, st->st_gid);
+    ST32(a + 36, sol_dev(st->st_rdev));
+    ST32(a + 48, st->st_size > 0x7fffffff ? 0x7fffffff : (uint32_t)st->st_size);
+    put_ts(a + 56, st->st_atim);
+    put_ts(a + 64, st->st_mtim);
+    put_ts(a + 72, st->st_ctim);
+    ST32(a + 80, (uint32_t)st->st_blksize);
+    ST32(a + 84, (uint32_t)st->st_blocks);
+    strcpy((char *)G2H(a + 88), "ufs");
+}
+
+static void put_stat64(uint32_t a, struct stat *st)
+{
+    memset(G2H(a), 0, 152);
+    ST32(a + 0, sol_dev(st->st_dev));
+    ST32(a + 16, (uint32_t)((uint64_t)st->st_ino >> 32)); ST32(a + 20, (uint32_t)st->st_ino);
+    ST32(a + 24, st->st_mode);
+    ST32(a + 28, (uint32_t)st->st_nlink);
+    ST32(a + 32, st->st_uid);
+    ST32(a + 36, st->st_gid);
+    ST32(a + 40, sol_dev(st->st_rdev));
+    ST32(a + 56, (uint32_t)((uint64_t)st->st_size >> 32)); ST32(a + 60, (uint32_t)st->st_size);
+    put_ts(a + 64, st->st_atim);
+    put_ts(a + 72, st->st_mtim);
+    put_ts(a + 80, st->st_ctim);
+    ST32(a + 88, (uint32_t)st->st_blksize);
+    ST32(a + 96, (uint32_t)((uint64_t)st->st_blocks >> 32)); ST32(a + 100, (uint32_t)st->st_blocks);
+    strcpy((char *)G2H(a + 104), "ufs");
+}
+
+static void put_statvfs(uint32_t a, struct statvfs *v)
+{
+    memset(G2H(a), 0, 152);
+    ST32(a + 0, (uint32_t)v->f_bsize);
+    ST32(a + 4, (uint32_t)v->f_frsize);
+    uint64_t sc = v->f_frsize ? 1 : 1;
+    ST32(a + 8, (uint32_t)(v->f_blocks / sc > 0xffffffffu ? 0xffffffffu : v->f_blocks));
+    ST32(a + 12, (uint32_t)(v->f_bfree > 0x7fffffffu ? 0x7fffffffu : v->f_bfree));
+    ST32(a + 16, (uint32_t)(v->f_bavail > 0x7fffffffu ? 0x7fffffffu : v->f_bavail));
+    ST32(a + 20, (uint32_t)v->f_files);
+    ST32(a + 24, (uint32_t)v->f_ffree);
+    ST32(a + 28, (uint32_t)v->f_favail);
+    ST32(a + 32, (uint32_t)v->f_fsid);
+    strcpy((char *)G2H(a + 36), "ufs");
+    ST32(a + 52, (uint32_t)v->f_flag);
+    ST32(a + 56, (uint32_t)v->f_namemax);
+}
+
+static int sol_poll_to_linux(int e)
+{
+    int l = e & (POLLIN | POLLPRI | POLLOUT | POLLERR | POLLHUP | POLLNVAL | POLLRDNORM);
+    if (e & 0x80) l |= POLLRDBAND;
+    if (e & 0x100) l |= POLLWRBAND;
+    return l;
+}
+static int linux_poll_to_sol(int l)
+{
+    int e = l & (POLLIN | POLLPRI | POLLOUT | POLLERR | POLLHUP | POLLNVAL | POLLRDNORM);
+    if (l & POLLWRNORM) e |= 4;
+    if (l & POLLRDBAND) e |= 0x80;
+    if (l & POLLWRBAND) e |= 0x100;
+    return e;
+}
+
+/* termios: Solaris struct { u32 iflag, oflag, cflag, lflag; u8 cc[19]; } */
+static const int cc_s2l[16] = {VINTR, VQUIT, VERASE, VKILL, VEOF, VEOL, VEOL2, -1, VSTART, VSTOP, VSUSP, -1, VREPRINT, VDISCARD, VWERASE, VLNEXT};
+static void put_termios(uint32_t a, struct termios *t)
+{
+    ST32(a, t->c_iflag); ST32(a + 4, t->c_oflag); ST32(a + 8, t->c_cflag);
+    uint32_t lf = t->c_lflag & ~0x1000u;
+    if (t->c_lflag & FLUSHO) lf |= 0x2000;
+    ST32(a + 12, lf);
+    for (int i = 0; i < 19; i++) ST8(a + 16 + i, 0);
+    for (int i = 0; i < 16; i++) if (cc_s2l[i] >= 0) ST8(a + 16 + i, t->c_cc[cc_s2l[i]]);
+    if (!(t->c_lflag & ICANON)) { ST8(a + 16 + 4, t->c_cc[VMIN]); ST8(a + 16 + 5, t->c_cc[VTIME]); }
+}
+static void get_termios(uint32_t a, struct termios *t)
+{
+    t->c_iflag = LD32(a); t->c_oflag = LD32(a + 4); t->c_cflag = LD32(a + 8);
+    uint32_t lf = LD32(a + 12);
+    t->c_lflag = lf & ~0x3000u;
+    if (lf & 0x2000) t->c_lflag |= FLUSHO;
+    for (int i = 0; i < 16; i++) if (cc_s2l[i] >= 0) t->c_cc[cc_s2l[i]] = LDU8(a + 16 + i);
+    if (!(t->c_lflag & ICANON)) { t->c_cc[VMIN] = LDU8(a + 16 + 4); t->c_cc[VTIME] = LDU8(a + 16 + 5); }
+}
+
+static int fix_status(int st)
+{
+    if (WIFSIGNALED(st)) return (st & ~0x7f) | linux2sol_sig(WTERMSIG(st));
+    if (WIFSTOPPED(st)) return (linux2sol_sig(WSTOPSIG(st)) << 8) | 0x7f;
+    return st;
+}
+
+/* ------------------------------------------------------------------ the dispatcher */
+#define A(i) (C->w[i])
+#define SA(i) ((int32_t)C->w[i])
+#define RET(v) do { r0 = (uint32_t)(v); goto ok; } while (0)
+#define CHK(e) do { long _v = (long)(e); if (_v < 0) goto err; r0 = (uint32_t)_v; goto ok; } while (0)
+
+static const char *scname(int n);
+
+uint32_t sol_syscall(CPU *C, uint32_t pc)
+{
+    uint32_t n = C->g[1], r0 = 0, r1 = C->w[1];
+    char pbuf0[4096], pbuf1[4096];
+    int e = 0;
+    if (rt_trace & TR_SYSCALLS)
+        rt_log("syscall %u %s(%#x, %#x, %#x, %#x, %#x) pc=%08x", n, scname(n), A(0), A(1), A(2), A(3), A(4), pc);
+    switch (n) {
+    case 0: {   /* indirect syscall */
+        C->g[1] = A(0);
+        memmove(&C->w[0], &C->w[1], 5 * 4);
+        return sol_syscall(C, pc);
+    }
+    case 1:     /* exit */
+        if (rt_trace) rt_log("exit(%d)", SA(0));
+        fflush(NULL);
+        _exit(SA(0));
+    case 2: case 143: case 119: {   /* fork, fork1, vfork */
+        fflush(NULL);
+        pid_t p = fork();
+        if (p < 0) goto err;
+        if (p == 0) { rt_sig_after_fork(); r0 = getppid(); r1 = 1; goto ok2; }
+        r0 = p; r1 = 0; goto ok2;
+    }
+    case 3: CHK(read(SA(0), G2H(A(1)), A(2)));
+    case 4: CHK(write(SA(0), G2H(A(1)), A(2)));
+    case 5: case 225: {
+        const char *p = PATH(0);
+        int fl = sol2linux_oflags(A(1));
+        long r = open(p, fl, A(2));
+        if (rt_trace & TR_FILES) rt_log("open(\"%s\", %#x) = %ld", p, A(1), r < 0 ? -(long)errno : r);
+        CHK(r);
+    }
+    case 6: CHK(close(SA(0)));
+    case 7: {   /* wait */
+        int st;
+        pid_t p = wait(&st);
+        if (p < 0) goto err;
+        r0 = p; r1 = fix_status(st); goto ok2;
+    }
+    case 8: case 224: CHK(creat(PATH(0), A(1)));
+    case 9: { const char *a = PATH(0), *b = PATH(1); CHK(link(a, b)); }
+    case 10: CHK(unlink(PATH(0)));
+    case 12: CHK(chdir(PATH(0)));
+    case 13: RET(time(NULL));
+    case 14: CHK(mknod(PATH(0), A(1), A(2)));
+    case 15: CHK(chmod(PATH(0), A(1)));
+    case 16: CHK(chown(PATH(0), SA(1), SA(2)));
+    case 17: {  /* brk */
+        uint32_t nb = A(0);
+        if (nb < rt_brk_start) RET(0);
+        uint32_t oldp = (rt_brk_cur + 0xfff) & ~0xfffu, newp = (nb + 0xfff) & ~0xfffu;
+        if (newp > oldp) {
+            if (rt_map_fixed(oldp, newp - oldp, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) {
+                errno = ENOMEM; goto err;
+            }
+        }
+        rt_brk_cur = nb;
+        RET(0);
+    }
+    case 18: case 88: case 28: {
+        struct stat st;
+        int r = n == 28 ? fstat(SA(0), &st) : n == 18 ? stat(PATH(0), &st) : lstat(PATH(0), &st);
+        if (rt_trace & TR_FILES && n != 28) rt_log("%sstat(\"%s\") = %d", n == 88 ? "l" : "", gstr(A(0)), r < 0 ? -errno : r);
+        if (r < 0) goto err;
+        put_stat(A(1), &st);
+        RET(0);
+    }
+    case 215: case 216: case 217: {
+        struct stat st;
+        int r = n == 217 ? fstat(SA(0), &st) : n == 215 ? stat(PATH(0), &st) : lstat(PATH(0), &st);
+        if (r < 0) goto err;
+        put_stat64(A(1), &st);
+        RET(0);
+    }
+    case 19: CHK(lseek(SA(0), SA(1), SA(2)));
+    case 175: {  /* llseek: fd, offset hi, offset lo, whence */
+        off_t o = ((off_t)A(1) << 32) | A(2);
+        off_t r = lseek(SA(0), o, SA(3));
+        if (r < 0) goto err;
+        r0 = (uint32_t)((uint64_t)r >> 32); r1 = (uint32_t)r; goto ok2;
+    }
+    case 20: r0 = getpid(); r1 = getppid(); goto ok2;
+    case 23: CHK(setuid(A(0)));
+    case 24: r0 = getuid(); r1 = geteuid(); goto ok2;
+    case 47: r0 = getgid(); r1 = getegid(); goto ok2;
+    case 46: CHK(setgid(A(0)));
+    case 27: RET(alarm(A(0)));
+    case 29: pause(); errno = EINTR; goto err;
+    case 30: {
+        if (A(1)) {
+            struct utimbuf u = {.actime = LD32(A(1)), .modtime = LD32(A(1) + 4)};
+            CHK(utime(PATH(0), &u));
+        }
+        CHK(utime(PATH(0), NULL));
+    }
+    case 33: CHK(access(PATH(0), A(1)));
+    case 36: sync(); RET(0);
+    case 37: {
+        int s = sol2linux_sig(SA(1));
+        if (A(1) && !s) { errno = EINVAL; goto err; }
+        CHK(kill(SA(0), s));
+    }
+    case 39:    /* pgrpsys */
+        switch (A(0)) {
+        case 0: RET(getpgrp());
+        case 1: CHK(setpgid(0, 0) == 0 ? getpgrp() : -1);
+        case 2: CHK(getsid(SA(1)));
+        case 3: CHK(setsid());
+        case 4: CHK(getpgid(SA(1)));
+        case 5: CHK(setpgid(SA(1), SA(2)));
+        }
+        errno = EINVAL; goto err;
+    case 41: CHK(dup(SA(0)));
+    case 42: {
+        int fds[2];
+        if (pipe(fds) < 0) goto err;
+        r0 = fds[0]; r1 = fds[1]; goto ok2;
+    }
+    case 43: {
+        struct tms t;
+        clock_t c = times(&t);
+        if (A(0)) { ST32(A(0), t.tms_utime); ST32(A(0) + 4, t.tms_stime); ST32(A(0) + 8, t.tms_cutime); ST32(A(0) + 12, t.tms_cstime); }
+        RET(c);
+    }
+    case 44: RET(0);    /* profil */
+    case 52: {  /* shmsys */
+        switch (A(0)) {
+        case 0: {   /* shmat(id, addr, flg) */
+            uint32_t addr = A(2);
+            struct shmid_ds ds;
+            if (shmctl(SA(1), IPC_STAT, &ds) < 0) goto err;
+            uint32_t len = (ds.shm_segsz + 0xfff) & ~0xfffu;
+            if (!addr) addr = rt_find_free(len, 0xef000000u, 1 << 16);
+            if (A(3) & 020000 /*SHM_RND*/) addr &= ~(uint32_t)0xffff;
+            void *h = shmat(SA(1), G2H(addr), SHM_REMAP | ((A(3) & 010000) ? SHM_RDONLY : 0));
+            if (h == (void *)-1) goto err;
+            rt_mark(addr, len, 1);
+            if (rt_trace & TR_MMAP) rt_log("shmat(%d) at %08x len %#x", SA(1), addr, len);
+            RET(addr);
+        }
+        case 1: {   /* shmctl(id, cmd, buf) */
+            int cmd = SA(2);
+            int lc = cmd == 10 ? IPC_RMID : cmd == 11 ? IPC_SET : cmd == 12 ? IPC_STAT : cmd == 3 ? SHM_LOCK : cmd == 4 ? SHM_UNLOCK : -1;
+            if (lc == IPC_STAT) {
+                struct shmid_ds ds;
+                if (shmctl(SA(1), IPC_STAT, &ds) < 0) goto err;
+                uint32_t b = A(3);
+                memset(G2H(b), 0, 112);
+                ST32(b + 0, ds.shm_perm.uid); ST32(b + 4, ds.shm_perm.gid); ST32(b + 8, ds.shm_perm.cuid);
+                ST32(b + 12, ds.shm_perm.cgid); ST32(b + 16, ds.shm_perm.mode);
+                ST32(b + 24, ds.shm_perm.__key);
+                ST32(b + 44, (uint32_t)ds.shm_segsz);
+                ST32(b + 56, ds.shm_lpid); ST32(b + 60, ds.shm_cpid); ST32(b + 64, (uint32_t)ds.shm_nattch);
+                RET(0);
+            }
+            if (lc == IPC_SET) {
+                struct shmid_ds ds;
+                if (shmctl(SA(1), IPC_STAT, &ds) < 0) goto err;
+                ds.shm_perm.uid = LD32(A(3)); ds.shm_perm.gid = LD32(A(3) + 4); ds.shm_perm.mode = LD32(A(3) + 16) & 0777;
+                CHK(shmctl(SA(1), IPC_SET, &ds));
+            }
+            if (lc < 0) { errno = EINVAL; goto err; }
+            CHK(shmctl(SA(1), lc, NULL));
+        }
+        case 2: {   /* shmdt(addr) */
+            CHK(shmdt(G2H(A(1))));
+        }
+        case 3: {   /* shmget(key, size, flg) */
+            long r = shmget(SA(1), A(2), SA(3));
+            if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#x, flg=%#o) = %ld", A(1), A(2), A(3), r);
+            CHK(r);
+        }
+        }
+        errno = EINVAL; goto err;
+    }
+    case 53: {  /* semsys */
+        switch (A(0)) {
+        case 0: {   /* semctl(id, num, cmd, arg) */
+            int cmd = SA(3), lc;
+            switch (cmd) {
+            case 3: lc = GETNCNT; break; case 4: lc = GETPID; break; case 5: lc = GETVAL; break;
+            case 6: lc = GETALL; break; case 7: lc = GETZCNT; break; case 8: lc = SETVAL; break;
+            case 9: lc = SETALL; break; case 10: lc = IPC_RMID; break; case 11: lc = IPC_SET; break;
+            case 12: lc = IPC_STAT; break; default: errno = EINVAL; goto err;
+            }
+            union semun { int val; struct semid_ds *buf; unsigned short *array; } u;
+            if (lc == SETVAL) { u.val = SA(4); CHK(semctl(SA(1), SA(2), SETVAL, u)); }
+            if (lc == GETALL || lc == SETALL) {
+                struct semid_ds ds; u.buf = &ds;
+                if (semctl(SA(1), 0, IPC_STAT, u) < 0) goto err;
+                unsigned short arr[1024]; int ns = ds.sem_nsems > 1024 ? 1024 : ds.sem_nsems;
+                if (lc == SETALL) for (int i = 0; i < ns; i++) arr[i] = LDU16(A(4) + 2 * i);
+                u.array = arr;
+                if (semctl(SA(1), 0, lc, u) < 0) goto err;
+                if (lc == GETALL) for (int i = 0; i < ns; i++) ST16(A(4) + 2 * i, arr[i]);
+                RET(0);
+            }
+            if (lc == IPC_STAT) {
+                struct semid_ds ds; u.buf = &ds;
+                if (semctl(SA(1), 0, IPC_STAT, u) < 0) goto err;
+                uint32_t b = A(4);
+                memset(G2H(b), 0, 80);
+                ST32(b, ds.sem_perm.uid); ST32(b + 4, ds.sem_perm.gid); ST32(b + 8, ds.sem_perm.cuid);
+                ST32(b + 12, ds.sem_perm.cgid); ST32(b + 16, ds.sem_perm.mode); ST32(b + 24, ds.sem_perm.__key);
+                ST16(b + 48, ds.sem_nsems);
+                RET(0);
+            }
+            if (lc == IPC_SET) {
+                struct semid_ds ds; u.buf = &ds;
+                if (semctl(SA(1), 0, IPC_STAT, u) < 0) goto err;
+                ds.sem_perm.uid = LD32(A(4)); ds.sem_perm.gid = LD32(A(4) + 4); ds.sem_perm.mode = LD32(A(4) + 16) & 0777;
+                CHK(semctl(SA(1), 0, IPC_SET, u));
+            }
+            CHK(semctl(SA(1), SA(2), lc));
+        }
+        case 1: {
+            long r = semget(SA(1), SA(2), SA(3));
+            if (rt_trace & TR_MMAP) rt_log("semget(key=%#x, n=%d, flg=%#o) = %ld", A(1), SA(2), A(3), r);
+            CHK(r);
+        }
+        case 2: {   /* semop(id, sops, nsops) */
+            int ns = SA(3);
+            struct sembuf b[64];
+            if (ns > 64 || ns < 0) { errno = E2BIG; goto err; }
+            for (int i = 0; i < ns; i++) {
+                uint32_t a = A(2) + 6 * i;
+                b[i].sem_num = LDU16(a); b[i].sem_op = (short)LDU16(a + 2); b[i].sem_flg = (short)LDU16(a + 4);
+            }
+            CHK(semop(SA(1), b, ns));
+        }
+        }
+        errno = EINVAL; goto err;
+    }
+    case 54: {  /* ioctl */
+        int fd = SA(0);
+        uint32_t req = A(1), arg = A(2);
+        switch (req) {
+        case 0x540d: case 0x5401: {   /* TCGETS / TCGETA */
+            struct termios t;
+            if (tcgetattr(fd, &t) < 0) goto err;
+            if (req == 0x540d) put_termios(arg, &t);
+            else { /* termio: u16 flags x4, u8 line, u8 cc[8] */
+                ST16(arg, t.c_iflag); ST16(arg + 2, t.c_oflag); ST16(arg + 4, t.c_cflag); ST16(arg + 6, t.c_lflag);
+                ST8(arg + 8, 0);
+                for (int i = 0; i < 8; i++) ST8(arg + 9 + i, cc_s2l[i] >= 0 ? t.c_cc[cc_s2l[i]] : 0);
+            }
+            RET(0);
+        }
+        case 0x540e: case 0x540f: case 0x5410: {
+            struct termios t;
+            if (tcgetattr(fd, &t) < 0) goto err;
+            get_termios(arg, &t);
+            CHK(tcsetattr(fd, req == 0x540e ? TCSANOW : req == 0x540f ? TCSADRAIN : TCSAFLUSH, &t));
+        }
+        case 0x5468: {  /* TIOCGWINSZ */
+            struct winsize ws;
+            if (ioctl(fd, TIOCGWINSZ, &ws) < 0) goto err;
+            ST16(arg, ws.ws_row); ST16(arg + 2, ws.ws_col); ST16(arg + 4, ws.ws_xpixel); ST16(arg + 6, ws.ws_ypixel);
+            RET(0);
+        }
+        case 0x5467: {  /* TIOCSWINSZ */
+            struct winsize ws = {LDU16(arg), LDU16(arg + 2), LDU16(arg + 4), LDU16(arg + 6)};
+            CHK(ioctl(fd, TIOCSWINSZ, &ws));
+        }
+        case 0x7414: case 0x5414: { /* TIOCGPGRP */
+            pid_t p = tcgetpgrp(fd);
+            if (p < 0) goto err;
+            ST32(arg, p); RET(0);
+        }
+        case 0x7415: case 0x5415: CHK(tcsetpgrp(fd, LD32(arg)));
+        case 0x4004667f: {  /* FIONREAD */
+            int v;
+            if (ioctl(fd, FIONREAD, &v) < 0) goto err;
+            ST32(arg, v); RET(0);
+        }
+        case 0x8004667e: { int v = LD32(arg); CHK(ioctl(fd, FIONBIO, &v)); }
+        case 0x8004667d: { int v = LD32(arg); CHK(ioctl(fd, FIOASYNC, &v)); }
+        case 0x8004667c: case 0x80047308: {  /* FIOSETOWN / SIOCSPGRP */
+            int v = LD32(arg);
+            CHK(fcntl(fd, F_SETOWN, v));
+        }
+        case 0x4004667b: case 0x40047309: { /* FIOGETOWN / SIOCGPGRP */
+            int v = fcntl(fd, F_GETOWN);
+            ST32(arg, v); RET(0);
+        }
+        case 0x20006601: CHK(fcntl(fd, F_SETFD, FD_CLOEXEC));   /* FIOCLEX */
+        case 0x20006602: CHK(fcntl(fd, F_SETFD, 0));            /* FIONCLEX */
+        case 0x5309: {  /* I_SETSIG: emulate SIGPOLL via O_ASYNC */
+            int fl = fcntl(fd, F_GETFL);
+            fcntl(fd, F_SETOWN, getpid());
+            CHK(fcntl(fd, F_SETFL, arg ? (fl | O_ASYNC) : (fl & ~O_ASYNC)));
+        }
+        case 0x5301: {  /* I_NREAD */
+            int v;
+            if (ioctl(fd, FIONREAD, &v) < 0) goto err;
+            ST32(arg, v); RET(v > 0 ? 1 : 0);
+        }
+        case 0x5308: case 0x530b: case 0x5302: case 0x5303:   /* I_FLUSH, I_FIND, I_PUSH, I_POP */
+            if (req == 0x530b) RET(1);
+            RET(0);
+        }
+        rt_log("unimplemented ioctl(%d, %#x, %#x)", fd, req, arg);
+        errno = EINVAL; goto err;
+    }
+    case 58: CHK(A(1) & 0x40 ? fdatasync(SA(0)) : fsync(SA(0)));
+    case 59: {  /* execve */
+        char *argv[256], *envp[512];
+        int i;
+        for (i = 0; i < 255 && LD32(A(1) + 4 * i); i++) argv[i] = (char *)gstr(LD32(A(1) + 4 * i));
+        argv[i] = 0;
+        for (i = 0; i < 511 && A(2) && LD32(A(2) + 4 * i); i++) envp[i] = (char *)gstr(LD32(A(2) + 4 * i));
+        envp[i] = 0;
+        const char *p = PATH(0);
+        if (rt_trace) rt_log("execve(\"%s\")", p);
+        fflush(NULL);
+        execve(p, argv, envp);
+        goto err;
+    }
+    case 60: RET(umask(A(0)));
+    case 61: CHK(chroot(PATH(0)));
+    case 62: {  /* fcntl */
+        int fd = SA(0), cmd = SA(1);
+        switch (cmd) {
+        case 0: CHK(fcntl(fd, F_DUPFD, SA(2)));
+        case 1: CHK(fcntl(fd, F_GETFD));
+        case 2: CHK(fcntl(fd, F_SETFD, SA(2)));
+        case 3: { int r = fcntl(fd, F_GETFL); if (r < 0) goto err; RET(linux2sol_oflags(r)); }
+        case 4: CHK(fcntl(fd, F_SETFL, sol2linux_oflags(A(2))));
+        case 9: CHK(dup2(fd, SA(2)));   /* F_DUP2FD */
+        case 23: CHK(fcntl(fd, F_GETOWN));
+        case 24: CHK(fcntl(fd, F_SETOWN, SA(2)));
+        case 6: case 7: case 14: {
+            uint32_t a = A(2);
+            struct flock fl;
+            int t = (short)LDU16(a);
+            fl.l_type = t == 1 ? F_RDLCK : t == 2 ? F_WRLCK : F_UNLCK;
+            fl.l_whence = (short)LDU16(a + 2);
+            fl.l_start = (int32_t)LD32(a + 4);
+            fl.l_len = (int32_t)LD32(a + 8);
+            int lc = cmd == 6 ? F_SETLK : cmd == 7 ? F_SETLKW : F_GETLK;
+            if (fcntl(fd, lc, &fl) < 0) goto err;
+            if (lc == F_GETLK) {
+                ST16(a, fl.l_type == F_RDLCK ? 1 : fl.l_type == F_WRLCK ? 2 : 3);
+                ST16(a + 2, fl.l_whence); ST32(a + 4, fl.l_start); ST32(a + 8, fl.l_len);
+                ST32(a + 12, 0); ST32(a + 16, fl.l_pid);
+            }
+            RET(0);
+        }
+        }
+        rt_log("unimplemented fcntl cmd %d", cmd);
+        errno = EINVAL; goto err;
+    }
+    case 79: CHK(rmdir(PATH(0)));
+    case 80: CHK(mkdir(PATH(0), A(1)));
+    case 81: {  /* getdents(fd, buf, n) -> Solaris dirent {ino, off, reclen u16, name} */
+        char hb[16384];
+        int fd = SA(0);
+        uint32_t out = A(1), cap = A(2), used = 0;
+        off_t pos = lseek(fd, 0, SEEK_CUR);
+        long nr = syscall(SYS_getdents64, fd, hb, cap < sizeof hb ? cap : sizeof hb);
+        if (nr < 0) goto err;
+        for (long o = 0; o < nr;) {
+            struct { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[]; } *d = (void *)(hb + o);
+            size_t nl = strlen(d->name);
+            uint32_t rl = (10 + nl + 1 + 3) & ~3u;
+            if (used + rl > cap) { lseek(fd, pos, SEEK_SET); break; }
+            ST32(out + used, (uint32_t)d->ino);
+            ST32(out + used + 4, (uint32_t)d->off);
+            ST16(out + used + 8, rl);
+            memcpy(G2H(out + used + 10), d->name, nl + 1);
+            used += rl;
+            pos = d->off;
+            o += d->reclen;
+        }
+        RET(used);
+    }
+    case 85: case 86:
+        rt_log("STREAMS %s on fd %d not supported", n == 85 ? "getmsg" : "putmsg", SA(0));
+        errno = ENOSYS; goto err;
+    case 87: {  /* poll(fds, n, timeout) */
+        int nf = SA(1);
+        struct pollfd pf[1024];
+        if (nf > 1024) { errno = EINVAL; goto err; }
+        for (int i = 0; i < nf; i++) {
+            pf[i].fd = (int32_t)LD32(A(0) + 8 * i);
+            pf[i].events = sol_poll_to_linux((short)LDU16(A(0) + 8 * i + 4));
+            pf[i].revents = 0;
+        }
+        int r = poll(pf, nf, SA(2));
+        if (r < 0) goto err;
+        for (int i = 0; i < nf; i++) ST16(A(0) + 8 * i + 6, linux_poll_to_sol(pf[i].revents));
+        RET(r);
+    }
+    case 89: { const char *a = gstr(A(0)), *b = PATH(1); CHK(symlink(a, b)); }
+    case 90: CHK(readlink(PATH(0), (char *)G2H(A(1)), A(2)));
+    case 91: CHK(setgroups(0, NULL));
+    case 92: {
+        gid_t gs[64];
+        int nn = getgroups(SA(0) > 64 ? 64 : SA(0), gs);
+        if (nn < 0) goto err;
+        for (int i = 0; i < nn && A(0); i++) ST32(A(1) + 4 * i, gs[i]);
+        RET(nn);
+    }
+    case 93: CHK(fchmod(SA(0), A(1)));
+    case 94: CHK(fchown(SA(0), SA(1), SA(2)));
+    case 95: {  /* sigprocmask(how, set, oset) */
+        uint32_t old[4], m[4];
+        for (int i = 0; i < 4; i++) old[i] = rt_sig_mask_get(i);
+        if (A(1)) {
+            for (int i = 0; i < 4; i++) {
+                uint32_t s = LD32(A(1) + 4 * i);
+                m[i] = A(0) == 1 ? old[i] | s : A(0) == 2 ? old[i] & ~s : s;
+            }
+            if (A(0) < 1 || A(0) > 3) { errno = EINVAL; goto err; }
+            rt_sig_mask_set(m);
+        }
+        if (A(2)) for (int i = 0; i < 4; i++) ST32(A(2) + 4 * i, old[i]);
+        RET(0);
+    }
+    case 96: e = sol_sigsuspend(C, A(0)); goto errno_e;
+    case 97: e = sol_sigaltstack(C, A(0), A(1)); if (e) goto errno_e; RET(0);
+    case 98: e = sol_sigaction(C, SA(0), A(1), A(2)); if (e) goto errno_e; RET(0);
+    case 99: {  /* sigpending(subcode, set): 1 = sigpending, 2 = sigfillset */
+        if (A(0) == 1) { sol_sigpending_set(A(1)); RET(0); }
+        ST32(A(1), 0xffffffffu); ST32(A(1) + 4, 0x3fffu); ST32(A(1) + 8, 0); ST32(A(1) + 12, 0);
+        RET(0);
+    }
+    case 100: { /* context(flag, ucp): 0 getcontext, 1 setcontext */
+        if (A(0) == 0) { rt_getcontext(C, A(1), C->w[7] + 8); RET(0); }
+        return rt_setcontext(C, A(1));   /* icc/registers restored from the context */
+    }
+    case 103: case 104: {
+        struct statvfs v;
+        int r = n == 104 ? fstatvfs(SA(0), &v) : statvfs(PATH(0), &v);
+        if (r < 0) goto err;
+        put_statvfs(A(1), &v);
+        RET(0);
+    }
+    case 35: case 38: {     /* statfs (old SVR3 struct, 4 shorts/longs) */
+        struct statfs sf;
+        int r = n == 38 ? fstatfs(SA(0), &sf) : statfs(PATH(0), &sf);
+        if (r < 0) goto err;
+        uint32_t b = A(1);
+        ST16(b, 0); ST32(b + 4, sf.f_bsize); ST32(b + 8, sf.f_bsize); ST32(b + 12, sf.f_blocks);
+        ST32(b + 16, sf.f_bfree); ST32(b + 20, sf.f_files); ST32(b + 24, sf.f_ffree);
+        RET(0);
+    }
+    case 107: { /* waitid(idtype, id, siginfo, options) */
+        idtype_t it = A(0) == 0 ? P_PID : A(0) == 2 ? P_PGID : P_ALL;
+        int opt = 0;
+        if (A(3) & 1) opt |= WEXITED;
+        if (A(3) & 2) opt |= WSTOPPED;
+        if (A(3) & 4) opt |= WSTOPPED;
+        if (A(3) & 8) opt |= WCONTINUED;
+        if (A(3) & 0x40) opt |= WNOHANG;
+        if (A(3) & 0x80) opt |= WNOWAIT;
+        siginfo_t si;
+        memset(&si, 0, sizeof si);
+        if (waitid(it, A(1), &si, opt) < 0) goto err;
+        uint32_t b = A(2);
+        memset(G2H(b), 0, 128);
+        if (si.si_pid) {
+            ST32(b, 18); ST32(b + 4, si.si_code); ST32(b + 12, si.si_pid);
+            ST32(b + 20, si.si_code == CLD_EXITED ? si.si_status : linux2sol_sig(si.si_status));
+        }
+        RET(0);
+    }
+    case 114: { /* mincore */
+        unsigned char v[4096];
+        uint32_t len = A(1), np = (len + 8191) / 8192;
+        for (uint32_t i = 0; i < np; i++) ST8(A(2) + i, 1);
+        (void)v;
+        RET(0);
+    }
+    case 115: { /* mmap(addr, len, prot, flags, fd, off) */
+        uint32_t addr = A(0), len = A(1), fl = A(3);
+        int prot = A(2) & 7, lf = 0;
+        if ((fl & 0xf) == 1) lf |= MAP_SHARED; else lf |= MAP_PRIVATE;
+        if (fl & 0x40) lf |= MAP_NORESERVE;
+        int fd = SA(4);
+        if (fl & 0x100) { lf |= MAP_ANONYMOUS; fd = -1; }
+        uint32_t alen = (len + 0xfff) & ~0xfffu;
+        if (!(fl & 0x10)) {
+            /* Solaris treats a non-MAP_FIXED address only as a hint */
+            int free_hint = addr && !(addr & 0xfff) && (uint64_t)addr + alen <= 0xef000000u;
+            for (uint32_t q = 0; free_hint && q < alen; q += 4096) if (rt_is_mapped(addr + q, 1)) free_hint = 0;
+            if (!free_hint) addr = rt_find_free(alen, 0xef000000u, 8192);
+            if (!addr) { errno = ENOMEM; goto err; }
+        }
+        void *h = rt_map_fixed(addr, alen, prot, lf, fd, (off_t)A(5));
+        if (h == MAP_FAILED) goto err;
+        if (rt_trace & TR_MMAP) rt_log("mmap(%08x, %#x, prot %d, flags %#x, fd %d, off %#x) = %08x", A(0), len, prot, fl, fd, A(5), addr);
+        RET((fl & 0x80000000u) ? addr : 0);
+    }
+    case 116: {
+        uint32_t a = A(0) & ~0xfffu, l = (A(1) + (A(0) & 0xfff) + 0xfff) & ~0xfffu;
+        if (rt_trace & TR_MMAP) rt_log("mprotect(%08x, %#x, %d)", A(0), A(1), A(2));
+        CHK(mprotect(G2H(a), l, A(2) & 7));
+    }
+    case 117: {
+        uint32_t l = (A(1) + 0xfff) & ~0xfffu;
+        if (rt_trace & TR_MMAP) rt_log("munmap(%08x, %#x)", A(0), A(1));
+        if (mmap(G2H(A(0)), l, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) goto err;
+        rt_mark(A(0), l, 0);
+        RET(0);
+    }
+    case 121: case 122: {
+        int cnt = SA(2);
+        struct iovec iv[64];
+        if (cnt > 64 || cnt < 0) { errno = EINVAL; goto err; }
+        for (int i = 0; i < cnt; i++) { iv[i].iov_base = G2H(LD32(A(1) + 8 * i)); iv[i].iov_len = LD32(A(1) + 8 * i + 4); }
+        CHK(n == 121 ? readv(SA(0), iv, cnt) : writev(SA(0), iv, cnt));
+    }
+    case 128: case 129: {
+        static const int res[] = {RLIMIT_CPU, RLIMIT_FSIZE, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_CORE, RLIMIT_NOFILE, RLIMIT_AS};
+        if (A(0) > 6) { errno = EINVAL; goto err; }
+        struct rlimit rl;
+        if (n == 129) {
+            if (getrlimit(res[A(0)], &rl) < 0) goto err;
+            ST32(A(1), rl.rlim_cur > 0x7fffffff ? 0x7fffffffu : (uint32_t)rl.rlim_cur);
+            ST32(A(1) + 4, rl.rlim_max > 0x7fffffff ? 0x7fffffffu : (uint32_t)rl.rlim_max);
+            RET(0);
+        }
+        rl.rlim_cur = LD32(A(1)) == 0x7fffffffu ? RLIM_INFINITY : LD32(A(1));
+        rl.rlim_max = LD32(A(1) + 4) == 0x7fffffffu ? RLIM_INFINITY : LD32(A(1) + 4);
+        if (res[A(0)] == RLIMIT_STACK || res[A(0)] == RLIMIT_AS || res[A(0)] == RLIMIT_DATA) RET(0);
+        CHK(setrlimit(res[A(0)], &rl));
+    }
+    case 131: RET(0);   /* memcntl */
+    case 134: { const char *a = PATH(0), *b = PATH(1); CHK(rename(a, b)); }
+    case 137: { /* sysconfig */
+        switch (A(0)) {
+        case 2: RET(16);
+        case 3: RET(sysconf(_SC_CHILD_MAX));
+        case 4: RET(sysconf(_SC_OPEN_MAX) > 1024 ? 1024 : sysconf(_SC_OPEN_MAX));
+        case 5: RET(199506);
+        case 6: RET(8192);
+        case 7: RET(100);
+        case 8: RET(4);
+        case 10: RET(100);
+        case 11: case 12: RET(1);   /* we run one virtual processor per process */
+        case 26: RET(sysconf(_SC_PHYS_PAGES) / 2);
+        case 27: RET(sysconf(_SC_AVPHYS_PAGES) / 2);
+        }
+        RET(0);
+    }
+    case 139: { /* systeminfo(cmd, buf, count) */
+        char tmp[257];
+        struct utsname u;
+        uname(&u);
+        const char *s = NULL;
+        switch (A(0)) {
+        case 1: s = "SunOS"; break;
+        case 2: s = u.nodename; break;
+        case 3: s = "5.6"; break;
+        case 4: s = "Generic_105181-05"; break;
+        case 5: s = "sun4u"; break;
+        case 6: s = "sparc"; break;
+        case 7: { snprintf(tmp, sizeof tmp, "%u", (unsigned)(gethostid() & 0x7fffffff)); s = tmp; break; }
+        case 8: s = "Sun_Microsystems"; break;
+        case 9: s = u.domainname[0] && strcmp(u.domainname, "(none)") ? u.domainname : ""; break;
+        case 513: s = "SUNW,Ultra-1"; break;
+        case 514: s = "sparcv8plus sparcv8 sparcv8-fsmuld sparcv7 sparc"; break;
+        default: errno = EINVAL; goto err;
+        }
+        size_t l = strlen(s) + 1;
+        if (A(2)) { size_t c = l < A(2) ? l : A(2); memcpy(G2H(A(1)), s, c); ST8(A(1) + c - 1, 0); }
+        RET(l);
+    }
+    case 57: {  /* utssys(buf, ., 0=uname) */
+        if (A(2) == 0) {
+            struct utsname u;
+            uname(&u);
+            uint32_t b = A(0);
+            memset(G2H(b), 0, 257 * 5);
+            strcpy((char *)G2H(b), "SunOS");
+            snprintf((char *)G2H(b + 257), 257, "%s", u.nodename);
+            strcpy((char *)G2H(b + 514), "5.6");
+            strcpy((char *)G2H(b + 771), "Generic_105181-05");
+            strcpy((char *)G2H(b + 1028), "sun4u");
+            RET(1);
+        }
+        errno = EINVAL; goto err;
+    }
+    case 144: { /* sigtimedwait */
+        errno = ENOSYS; goto err;
+    }
+    case 156: { /* gettimeofday */
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        ST32(A(0), tv.tv_sec); ST32(A(0) + 4, tv.tv_usec);
+        RET(0);
+    }
+    case 157: case 158: {   /* getitimer / setitimer */
+        static const int w[] = {ITIMER_REAL, ITIMER_VIRTUAL, ITIMER_PROF};
+        if (A(0) > 2) { errno = EINVAL; goto err; }
+        struct itimerval nv, ov;
+        if (n == 157) {
+            if (getitimer(w[A(0)], &ov) < 0) goto err;
+            ST32(A(1), ov.it_interval.tv_sec); ST32(A(1) + 4, ov.it_interval.tv_usec);
+            ST32(A(1) + 8, ov.it_value.tv_sec); ST32(A(1) + 12, ov.it_value.tv_usec);
+            RET(0);
+        }
+        nv.it_interval.tv_sec = LD32(A(1)); nv.it_interval.tv_usec = LD32(A(1) + 4);
+        nv.it_value.tv_sec = LD32(A(1) + 8); nv.it_value.tv_usec = LD32(A(1) + 12);
+        if (setitimer(w[A(0)], &nv, &ov) < 0) goto err;
+        if (A(2)) {
+            ST32(A(2), ov.it_interval.tv_sec); ST32(A(2) + 4, ov.it_interval.tv_usec);
+            ST32(A(2) + 8, ov.it_value.tv_sec); ST32(A(2) + 12, ov.it_value.tv_usec);
+        }
+        RET(0);
+    }
+    case 173: CHK(pread(SA(0), G2H(A(1)), A(2), (int32_t)A(3)));
+    case 174: CHK(pwrite(SA(0), G2H(A(1)), A(2), (int32_t)A(3)));
+    case 191: {
+        struct timespec ts;
+        clockid_t c = A(0) == 3 ? CLOCK_REALTIME : CLOCK_MONOTONIC;
+        if (clock_gettime(c, &ts) < 0) goto err;
+        put_ts(A(1), ts);
+        RET(0);
+    }
+    case 193: { struct timespec ts = {0, 10000000}; put_ts(A(1), ts); RET(0); }
+    case 199: { /* nanosleep */
+        struct timespec rq = {LD32(A(0)), LD32(A(0) + 4)}, rm;
+        int r = nanosleep(&rq, &rm);
+        if (r < 0) { if (A(1)) put_ts(A(1), rm); goto err; }
+        RET(0);
+    }
+    case 190: CHK(kill(SA(0), sol2linux_sig(SA(1))));
+    case 245: case 246: {   /* so_getsockopt / so_setsockopt are handled by libxnet thunks */
+        errno = ENOSYS; goto err;
+    }
+    }
+    rt_log("unimplemented Solaris syscall %u (%s) args %#x %#x %#x %#x at pc %08x", n, scname(n), A(0), A(1), A(2), A(3), pc);
+    errno = ENOSYS;
+err:
+    e = errno;
+errno_e:
+    C->w[0] = linux2sol_errno(e);
+    icc_set(C, 1);   /* carry = error */
+    if (rt_trace & TR_SYSCALLS) rt_log("  -> error %d (sol %d)", e, C->w[0]);
+    return pc + 4;
+ok:
+    C->w[0] = r0;
+    icc_set(C, 0);
+    if (rt_trace & TR_SYSCALLS) rt_log("  -> %#x", r0);
+    return pc + 4;
+ok2:
+    C->w[0] = r0;
+    C->w[1] = r1;
+    icc_set(C, 0);
+    if (rt_trace & TR_SYSCALLS) rt_log("  -> %#x, %#x", r0, r1);
+    return pc + 4;
+}
+
+void rt_host_init(int argc, char **argv)
+{
+    groot = getenv("GVX_ROOT");
+    if (groot && !*groot) groot = NULL;
+    rt_guest_execname = getenv("GVX_EXECNAME");
+    (void)argc; (void)argv;
+}
+
+static const char *scname(int n)
+{
+    static const char *t[256] = {
+        [0] = "syscall", "exit", "fork", "read", "write", "open", "close", "wait", "creat", "link", "unlink",
+        [12] = "chdir", "time", "mknod", "chmod", "chown", "brk", "stat", "lseek", "getpid", [23] = "setuid",
+        "getuid", [27] = "alarm", "fstat", "pause", "utime", [33] = "access", [35] = "statfs", "sync", "kill",
+        "fstatfs", "pgrpsys", [41] = "dup", "pipe", "times", "profil", [46] = "setgid", "getgid", [52] = "shmsys",
+        "semsys", "ioctl", [57] = "utssys", "fdsync", "execve", "umask", "chroot", "fcntl", [79] = "rmdir", "mkdir",
+        "getdents", [85] = "getmsg", "putmsg", "poll", "lstat", "symlink", "readlink", "setgroups", "getgroups",
+        "fchmod", "fchown", "sigprocmask", "sigsuspend", "sigaltstack", "sigaction", "sigpending", "context",
+        [103] = "statvfs", "fstatvfs", [107] = "waitid", [114] = "mincore", "mmap", "mprotect", "munmap",
+        [119] = "vfork", [121] = "readv", "writev", [128] = "setrlimit", "getrlimit", [131] = "memcntl",
+        [134] = "rename", [137] = "sysconfig", [139] = "systeminfo", [143] = "fork1", "sigtimedwait",
+        [156] = "gettimeofday", "getitimer", "setitimer", [173] = "pread", "pwrite", "llseek", [190] = "sigqueue",
+        "clock_gettime", "clock_settime", "clock_getres", [199] = "nanosleep", [215] = "stat64", "lstat64",
+        "fstat64", [224] = "creat64", "open64", [245] = "so_getsockopt", "so_setsockopt"};
+    return (n >= 0 && n < 256 && t[n]) ? t[n] : "?";
+}

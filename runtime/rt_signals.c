@@ -1,0 +1,373 @@
+/*
+ * rt_signals.c - Solaris signal semantics for translated guests.
+ *
+ * Asynchronous host signals are recorded and delivered to the guest at safe points
+ * (translated POLL sites at function entries and loop heads, and right after any
+ * trap).  Delivery builds the frame the Solaris 2.6 kernel builds (register windows
+ * flushed, siginfo_t + ucontext_t on the guest stack) and runs the guest handler; the
+ * guest returns with setcontext(2), which we turn into "continue at uc PC".
+ *
+ * Synchronous faults raised by guest memory accesses (SIGSEGV/SIGBUS) are delivered on
+ * the host signal stack.  If the guest handler fixes the cause and resumes at the
+ * faulting block, the host access is retried; if it redirects control elsewhere
+ * (Cedar address faults → exceptions), we siglongjmp to the innermost dispatcher.
+ */
+#define _GNU_SOURCE
+#include "rt.h"
+#include <signal.h>
+#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/mman.h>
+
+#define NSOLSIG 46
+/* Solaris -> Linux signal numbers */
+static const int s2l[NSOLSIG] = {
+    0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, 0 /*EMT*/, SIGFPE, SIGKILL, SIGBUS, SIGSEGV,
+    SIGSYS, SIGPIPE, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2, SIGCHLD, SIGPWR, SIGWINCH, SIGURG, SIGIO,
+    SIGSTOP, SIGTSTP, SIGCONT, SIGTTIN, SIGTTOU, SIGVTALRM, SIGPROF, SIGXCPU, SIGXFSZ,
+    0 /*WAITING*/, 0 /*LWP*/, 0 /*FREEZE*/, 0 /*THAW*/, 0 /*CANCEL*/, 0 /*LOST*/,
+    0, 0, 0, 0, 0, 0, 0, 0};
+
+int sol2linux_sig(int s) { return (s > 0 && s < NSOLSIG) ? s2l[s] : 0; }
+int linux2sol_sig(int l)
+{
+    for (int s = 1; s < NSOLSIG; s++) if (s2l[s] == l) return s;
+    return 0;
+}
+
+struct gaction { uint32_t flags, handler, mask[4]; };
+static struct gaction acts[NSOLSIG];
+static uint32_t gmask[4];               /* guest blocked set */
+static volatile uint32_t pending[2];    /* guest signals pending (bit s-1) */
+static siginfo_t pinfo[NSOLSIG];
+static uint32_t altstack_sp, altstack_size, altstack_flags;   /* guest sigaltstack */
+static int on_altstack;
+
+#define SOL_SA_ONSTACK 1
+#define SOL_SA_RESETHAND 2
+#define SOL_SA_RESTART 4
+#define SOL_SA_SIGINFO 8
+#define SOL_SA_NODEFER 0x10
+/* armed ucontexts: a setcontext() on one of these ends a delivery */
+#define MAXARM 256
+static uint32_t armed[MAXARM];
+static int narmed;
+uint32_t rt_sync_target;
+static void arm(uint32_t uc) { if (narmed < MAXARM) armed[narmed++] = uc; else rt_fatal(&rt_cpu, "too many nested signal deliveries"); }
+static int disarm(uint32_t uc)
+{
+    for (int i = narmed - 1; i >= 0; i--)
+        if (armed[i] == uc) { armed[i] = armed[--narmed]; return 1; }
+    return 0;
+}
+
+uint32_t rt_sig_mask_get(int w) { return gmask[w]; }
+void rt_sig_mask_set(const uint32_t m[4])
+{
+    memcpy(gmask, m, sizeof gmask);
+    gmask[0] &= ~((1u << (9 - 1)) | (1u << (23 - 1)));   /* KILL, STOP unblockable */
+    if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1]) rt_cpu.sigpending = 1;
+}
+
+static int blocked(int s) { return (gmask[(s - 1) / 32] >> ((s - 1) % 32)) & 1; }
+
+/* ------------------------------------------------------------------ host side */
+static void host_handler(int hs, siginfo_t *si, void *uc);
+
+static void install_host(int s)
+{
+    int l = sol2linux_sig(s);
+    if (!l || l == SIGKILL || l == SIGSTOP) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    if (acts[s].handler == 0) sa.sa_handler = SIG_DFL;
+    else if (acts[s].handler == 1) sa.sa_handler = SIG_IGN;
+    else {
+        sa.sa_sigaction = host_handler;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK | ((acts[s].flags & SOL_SA_RESTART) ? SA_RESTART : 0);
+    }
+    /* SEGV/BUS always go through us so faults are diagnosed */
+    if ((l == SIGSEGV || l == SIGBUS || l == SIGILL || l == SIGFPE) && acts[s].handler <= 1) {
+        sa.sa_sigaction = host_handler;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    }
+    sigemptyset(&sa.sa_mask);
+    sigaction(l, &sa, NULL);
+}
+
+/* jump buffers of nested dispatchers for fault redirection */
+#define MAXJB 64
+static sigjmp_buf *jbstack[MAXJB];
+static int jbtop;
+static uint32_t jb_target;
+int rt_push_jb(sigjmp_buf *jb) { int l = jbtop; if (jbtop < MAXJB) jbstack[jbtop++] = jb; return l; }
+void rt_set_jb_level(int l) { jbtop = l; }
+uint32_t rt_jb_target(void) { return jb_target; }
+
+static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync);
+
+static void host_handler(int hs, siginfo_t *si, void *ucv)
+{
+    int s = linux2sol_sig(hs);
+    CPU *C = &rt_cpu;
+    int saved_errno = errno;
+    if ((hs == SIGSEGV || hs == SIGBUS) && si->si_code > 0) {
+        uint64_t a = (uint64_t)si->si_addr;
+        if (a >= GUEST_BASE && a < GUEST_BASE + (1ull << 32)) {
+            uint32_t ga = (uint32_t)(a - GUEST_BASE);
+            if (rt_trace & TR_SIGNALS) rt_log("guest fault sig %d addr %08x near pc %08x", s, ga, C->pc);
+            if (acts[s].handler <= 1)
+                rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", hs == SIGSEGV ? "SIGSEGV" : "SIGBUS", ga, C->pc);
+            uint32_t fpc = C->pc;
+            uint32_t r = deliver(C, s, si, fpc, ga, 1);
+            if (r == fpc) { C->pc = fpc; errno = saved_errno; return; }   /* retry the host access */
+            jb_target = r;
+            if (jbtop) siglongjmp(*jbstack[jbtop - 1], 1);
+            rt_fatal(C, "fault redirect without dispatcher");
+        }
+        rt_fatal(C, "host fault at %p (signal %d) – translator/runtime bug", si->si_addr, hs);
+    }
+    if (hs == SIGILL || hs == SIGFPE)
+        rt_fatal(C, "host signal %d inside runtime", hs);
+    if (!s) return;
+    pinfo[s] = *si;
+    __atomic_or_fetch(&pending[(s - 1) / 32], 1u << ((s - 1) % 32), __ATOMIC_SEQ_CST);
+    if (!blocked(s)) C->sigpending = 1;
+    errno = saved_errno;
+}
+
+void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = 0; }
+
+/* ------------------------------------------------------------------ guest frame */
+/* ucontext offsets (Solaris 2.6, 32-bit SPARC) */
+#define UC_FLAGS 0x00
+#define UC_LINK 0x04
+#define UC_SIGMASK 0x08
+#define UC_STACK 0x18
+#define UC_GREGS 0x28
+#define UC_GWINS 0x74
+#define UC_FPREGS 0x78
+#define UC_FSR 0xfc
+#define UC_FPQCNT 0x100
+#define UC_FPEN 0x102
+#define UC_SIZE 0x1d0
+#define SI_SIZE 128
+enum { REG_PSR, REG_PC, REG_nPC, REG_Y, REG_G1 };
+#define UCF_SIGMASK 1
+#define UCF_STACK 2
+#define UCF_CPU 4
+#define UCF_FPU 8
+
+void rt_getcontext(CPU *C, uint32_t uc, uint32_t resume_pc)
+{
+    memset(G2H(uc), 0, UC_SIZE);
+    ST32(uc + UC_FLAGS, UCF_SIGMASK | UCF_STACK | UCF_CPU | UCF_FPU);
+    for (int i = 0; i < 4; i++) ST32(uc + UC_SIGMASK + 4 * i, gmask[i]);
+    ST32(uc + UC_STACK, altstack_sp);
+    ST32(uc + UC_STACK + 4, altstack_size);
+    ST32(uc + UC_STACK + 8, on_altstack ? 1 : (altstack_flags & 2));
+    uint32_t g = uc + UC_GREGS;
+    ST32(g + 4 * REG_PSR, icc_flags(C) << 20);
+    ST32(g + 4 * REG_PC, resume_pc);
+    ST32(g + 4 * REG_nPC, resume_pc + 4);
+    ST32(g + 4 * REG_Y, C->y);
+    for (int i = 1; i < 8; i++) ST32(g + 4 * (REG_G1 + i - 1), C->g[i]);
+    for (int i = 0; i < 8; i++) ST32(g + 4 * (11 + i), C->w[i]);
+    ST32(uc + UC_GWINS, 0);
+    for (int i = 0; i < 32; i++) ST32(uc + UC_FPREGS + 4 * i, C->f[i]);
+    ST32(uc + UC_FSR, C->fsr);
+    ST8(uc + UC_FPEN, 1);
+}
+
+uint32_t rt_setcontext(CPU *C, uint32_t uc)
+{
+    uint32_t fl = LD32(uc + UC_FLAGS);
+    uint32_t g = uc + UC_GREGS;
+    if (fl & UCF_SIGMASK) {
+        uint32_t m[4];
+        for (int i = 0; i < 4; i++) m[i] = LD32(uc + UC_SIGMASK + 4 * i);
+        rt_sig_mask_set(m);
+    }
+    if (fl & UCF_STACK) on_altstack = LD32(uc + UC_STACK + 8) & 1;
+    uint32_t pc = LD32(g + 4 * REG_PC);
+    if (fl & UCF_CPU) {
+        icc_set(C, LD32(g + 4 * REG_PSR) >> 20);
+        C->y = LD32(g + 4 * REG_Y);
+        for (int i = 1; i < 8; i++) C->g[i] = LD32(g + 4 * (REG_G1 + i - 1));
+        /* the current window becomes the context's window: outs from gregs, locals and
+         * ins refilled from the stack frame at its %sp (as the kernel does) */
+        rt_flush_windows(C);
+        uint32_t *w = C->w;
+        for (int i = 0; i < 8; i++) w[i] = LD32(g + 4 * (11 + i));
+        if (LD32(uc + UC_GWINS)) rt_log("warning: setcontext with gwins (ignored)");
+        uint32_t sp = w[6];
+        for (int i = 0; i < 16; i++) w[8 + i] = LD32(sp + 4 * i);
+        C->wtop = w;
+        uint32_t npc = LD32(g + 4 * REG_nPC);
+        if (npc != pc + 4) rt_log("warning: setcontext npc %08x != pc+4 (%08x)", npc, pc);
+    }
+    if (fl & UCF_FPU) {
+        for (int i = 0; i < 32; i++) C->f[i] = LD32(uc + UC_FPREGS + 4 * i);
+        rt_set_fsr(C, LD32(uc + UC_FSR));
+    }
+    if (rt_trace & TR_SIGNALS) rt_log("setcontext -> pc %08x sp %08x", pc, C->w[6]);
+    if (disarm(uc)) { rt_sync_target = pc; return SYNC_DONE; }
+    return pc;
+}
+
+static void fill_siginfo(uint32_t a, int s, siginfo_t *si, uint32_t fault_addr)
+{
+    memset(G2H(a), 0, SI_SIZE);
+    ST32(a, s);
+    int code = si ? si->si_code : 0;
+    if (si && code <= 0) code = si->si_code == SI_USER ? 0 : si->si_code;   /* SI_USER 0 on Solaris */
+    if (si && si->si_code == SI_QUEUE) code = -2;
+    ST32(a + 4, (uint32_t)code);
+    ST32(a + 8, si ? linux2sol_errno(si->si_errno) : 0);
+    if (s == 11 || s == 10 || s == 4 || s == 8) ST32(a + 12, fault_addr);
+    else if (si) {
+        ST32(a + 12, si->si_pid);
+        ST32(a + 16, si->si_uid);
+        if (s == 18) {   /* SIGCHLD: pid, status at +20 */
+            ST32(a + 20, si->si_status);
+        }
+    }
+}
+
+static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync)
+{
+    struct gaction *a = &acts[s];
+    if (rt_trace & TR_SIGNALS) rt_log("deliver signal %d handler %08x resume %08x", s, a->handler, resume_pc);
+    rt_flush_windows(C);
+    uint32_t sp = C->w[6];
+    int use_alt = (a->flags & SOL_SA_ONSTACK) && altstack_sp && !on_altstack && !(altstack_flags & 2 /*SS_DISABLE*/);
+    if (use_alt) sp = altstack_sp + altstack_size;
+    uint32_t frame = (sp - (96 + SI_SIZE + UC_SIZE + 64)) & ~15u;
+    uint32_t sia = frame + 96, uca = sia + SI_SIZE;
+    rt_getcontext(C, uca, resume_pc);
+    if (use_alt) ST32(uca + UC_STACK + 8, 0);
+    fill_siginfo(sia, s, si, fault_addr);
+    /* new mask */
+    uint32_t nm[4];
+    for (int i = 0; i < 4; i++) nm[i] = gmask[i] | a->mask[i];
+    if (!(a->flags & SOL_SA_NODEFER)) nm[(s - 1) / 32] |= 1u << ((s - 1) % 32);
+    rt_sig_mask_set(nm);
+    uint32_t handler = a->handler;
+    if (a->flags & SOL_SA_RESETHAND) { a->handler = 0; install_host(s); }
+    int was_alt = on_altstack;
+    if (use_alt) on_altstack = 1;
+    /* kernel-style entry: %o0 sig, %o1 siginfo, %o2 ucontext, %sp frame */
+    C->w[0] = s;
+    C->w[1] = (a->flags & SOL_SA_SIGINFO) ? sia : 0;
+    C->w[2] = uca;
+    C->w[6] = frame;
+    C->w[7] = SIG_RET_SENTINEL - 8;
+    /* run the handler until it setcontext()s this frame (or returns to the sentinel) */
+    arm(uca);
+    rt_run_until(C, handler, SYNC_DONE);
+    on_altstack = was_alt;
+    (void)sync;
+    if (rt_trace & TR_SIGNALS) rt_log("signal %d handled, continue at %08x", s, rt_sync_target);
+    return rt_sync_target;
+}
+
+uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
+{
+    C->sigpending = 0;
+    for (int s = 1; s < NSOLSIG; s++) {
+        uint32_t bit = 1u << ((s - 1) % 32);
+        volatile uint32_t *pw = &pending[(s - 1) / 32];
+        if (!(*pw & bit) || blocked(s)) continue;
+        __atomic_and_fetch(pw, ~bit, __ATOMIC_SEQ_CST);
+        if (acts[s].handler <= 1) continue;
+        uint32_t r = deliver(C, s, &pinfo[s], resume_pc, 0, 0);
+        if (r != resume_pc) return r;
+    }
+    if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1]) C->sigpending = 1;
+    return resume_pc;
+}
+
+uint32_t rt_raise_sync(CPU *C, int s, int code, uint32_t addr, uint32_t pc)
+{
+    if (acts[s].handler <= 1 || blocked(s))
+        rt_fatal(C, "synchronous signal %d (code %d) at pc %08x addr %08x with no guest handler", s, code, pc, addr);
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    si.si_code = code;
+    return deliver(C, s, &si, pc + 4, addr, 1);
+}
+
+/* the guest handler returned normally (no setcontext): emulate sigreturn */
+uint32_t rt_sigreturn_sentinel(CPU *C)
+{
+    /* a handler returned without setcontext: return through the innermost frame */
+    if (!narmed) rt_fatal(C, "signal return with no active delivery");
+    return rt_setcontext(C, armed[narmed - 1]);
+}
+
+/* ------------------------------------------------------------------ syscalls */
+uint32_t sol_sigaction(CPU *C, int s, uint32_t act, uint32_t oact)
+{
+    if (s <= 0 || s >= NSOLSIG) return 22;
+    if (oact) {
+        ST32(oact, acts[s].flags);
+        ST32(oact + 4, acts[s].handler);
+        for (int i = 0; i < 4; i++) ST32(oact + 8 + 4 * i, acts[s].mask[i]);
+        ST32(oact + 24, 0); ST32(oact + 28, 0);
+    }
+    if (act) {
+        if (s == 9 || s == 23) return 22;
+        acts[s].flags = LD32(act);
+        acts[s].handler = LD32(act + 4);
+        for (int i = 0; i < 4; i++) acts[s].mask[i] = LD32(act + 8 + 4 * i);
+        if (rt_trace & TR_SIGNALS) rt_log("sigaction(%d) handler=%08x flags=%x", s, acts[s].handler, acts[s].flags);
+        install_host(s);
+    }
+    return 0;
+}
+
+uint32_t sol_sigaltstack(CPU *C, uint32_t ss, uint32_t oss)
+{
+    if (oss) {
+        ST32(oss, altstack_sp); ST32(oss + 4, altstack_size);
+        ST32(oss + 8, (altstack_flags & 2) | (on_altstack ? 1 : 0));
+    }
+    if (ss) {
+        altstack_sp = LD32(ss); altstack_size = LD32(ss + 4); altstack_flags = LD32(ss + 8);
+    }
+    return 0;
+}
+
+uint32_t sol_sigpending_set(uint32_t set)
+{
+    ST32(set, pending[0]); ST32(set + 4, pending[1]); ST32(set + 8, 0); ST32(set + 12, 0);
+    return 0;
+}
+
+/* sigsuspend: wait until a signal that the temporary mask does not block arrives */
+uint32_t sol_sigsuspend(CPU *C, uint32_t maskp)
+{
+    uint32_t old[4], nm[4];
+    memcpy(old, gmask, sizeof old);
+    for (int i = 0; i < 4; i++) nm[i] = LD32(maskp + 4 * i);
+    rt_sig_mask_set(nm);
+    sigset_t empty;
+    sigemptyset(&empty);
+    while (!((pending[0] & ~gmask[0]) || (pending[1] & ~gmask[1]))) sigsuspend(&empty);
+    /* deliver with the temporary mask in effect, then restore */
+    uint32_t r = rt_deliver_signals(C, C->pc + 4);
+    (void)r;
+    rt_sig_mask_set(old);
+    return 4;   /* EINTR */
+}
+
+static uint8_t hstack[1 << 20];
+void rt_signals_init(CPU *C)
+{
+    stack_t ss = {.ss_sp = hstack, .ss_size = sizeof hstack, .ss_flags = 0};
+    sigaltstack(&ss, NULL);
+    for (int s = 1; s < NSOLSIG; s++) install_host(s);
+}

@@ -1,0 +1,65 @@
+/* rt.h - internal runtime interfaces (not used by translated code) */
+#ifndef GVX_RT_H
+#define GVX_RT_H
+#include "cpu.h"
+#include <stdio.h>
+#include <sys/types.h>
+
+enum { TR_CALLS = 1, TR_SYSCALLS = 2, TR_SIGNALS = 4, TR_MMAP = 8, TR_THUNKS = 16, TR_FILES = 32 };
+extern unsigned rt_trace;
+extern CPU rt_cpu;
+extern uint32_t rt_brk_start, rt_brk_cur, rt_entry_pc;
+extern const char *rt_guest_execname;
+extern const char *rt_progname;
+
+void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void rt_fatal(CPU *C, const char *fmt, ...) __attribute__((noreturn, format(printf, 2, 3)));
+void rt_backtrace(CPU *C, const char *why);
+const char *rt_symname(uint32_t pc, uint32_t *off);
+
+/* address space */
+void rt_mark(uint32_t a, uint32_t len, int v);
+int rt_is_mapped(uint32_t a, uint32_t len);
+uint32_t rt_find_free(uint32_t len, uint32_t below, uint32_t align);
+void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t off);
+
+/* control */
+gfn rt_lookup(uint32_t pc);
+void rt_run_until(CPU *C, uint32_t pc, uint32_t stop);
+uint32_t rt_call_guest(CPU *C, uint32_t fn, int nargs, ...);
+void rt_init_cpu(CPU *C);
+
+/* syscalls / signals */
+uint32_t sol_syscall(CPU *C, uint32_t pc);
+uint32_t rt_raise_sync(CPU *C, int gsig, int code, uint32_t addr, uint32_t pc);
+void rt_signals_init(CPU *C);
+uint32_t rt_setcontext(CPU *C, uint32_t uc);
+void rt_getcontext(CPU *C, uint32_t uc, uint32_t resume_pc);
+int sol2linux_sig(int s);
+int linux2sol_sig(int s);
+int linux2sol_errno(int e);
+uint32_t rt_sig_mask_get(int word);
+void rt_sig_mask_set(const uint32_t m[4]);
+void rt_sig_after_fork(void);
+
+/* imports (dynamic binaries) */
+void rt_imports_init(CPU *C);
+rt_thunk_fn rt_import_at(uint32_t pc);
+void rt_host_init(int argc, char **argv);
+
+#include <setjmp.h>
+#define SYNC_DONE 0xffffee00u
+#define SIG_RET_SENTINEL 0xffffef00u
+extern uint32_t rt_sync_target;
+int rt_push_jb(sigjmp_buf *jb);
+void rt_set_jb_level(int l);
+uint32_t rt_jb_target(void);
+uint32_t rt_sigreturn_sentinel(CPU *C);
+
+/* file system path mapping */
+const char *rt_path(uint32_t guest_ptr, char *buf, size_t n);
+
+/* guest string helpers */
+static inline const char *gstr(uint32_t a) { return (const char *)G2H(a); }
+
+#endif
