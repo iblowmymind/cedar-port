@@ -43,7 +43,12 @@ void rt_log(const char *fmt, ...)
 {
     va_list ap;
     FILE *f = rt_logf ? rt_logf : stderr;
-    fprintf(f, "[%s %d] ", rt_progname, (int)getpid());
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tmv;
+    localtime_r(&ts.tv_sec, &tmv);
+    fprintf(f, "%02d:%02d:%02d.%03ld [%s %d] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ts.tv_nsec / 1000000,
+            rt_progname, (int)getpid());
     va_start(ap, fmt);
     vfprintf(f, fmt, ap);
     va_end(ap);

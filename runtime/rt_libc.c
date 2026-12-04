@@ -30,6 +30,7 @@
 #include <arpa/inet.h>
 #include <X11/Xlib.h>
 #include <X11/Xresource.h>
+#include <X11/Xutil.h>
 
 #define A(i) (C->w[i])
 #define SA(i) ((int32_t)C->w[i])
@@ -673,6 +674,8 @@ static uint32_t t_abort(CPU *C) { rt_fatal(C, "guest abort()"); }
 
 /* ------------------------------------------------------------------ X11 (display checks, resources) */
 static Display *xdpy[16];
+static void fill_guest_display(uint32_t g, Display *d, int idx);
+static uint32_t gstrdup(const char *s);
 static XrmDatabase xdb[256];
 static int nxdb = 1;
 static uint32_t t_XOpenDisplay(CPU *C)
@@ -682,10 +685,9 @@ static uint32_t t_XOpenDisplay(CPU *C)
     if (!d) RETURN(0);
     for (int i = 1; i < 16; i++) if (!xdpy[i]) {
         xdpy[i] = d;
-        uint32_t g = rt_gmalloc(1024);   /* opaque guest Display (fields zeroed) */
+        uint32_t g = rt_gmalloc(1024);   /* guest Display: Solaris ILP32 public fields */
         memset(G2H(g), 0, 1024);
-        ST32(g, i);
-        ST32(g + 8, ConnectionNumber(d));
+        fill_guest_display(g, d, i);
         RETURN(g);
     }
     XCloseDisplay(d);
@@ -754,6 +756,267 @@ static uint32_t t_XrmParseCommand(CPU *C)
     RETURN(0);
 }
 
+/* ------------------------------------------------------------------ X11 drawing (backstop_window)
+ * The guest sees ILP32 Solaris Xlib structures.  Display/Screen are mirrored into guest
+ * memory at the Solaris offsets; GCs and fonts are small handles; XEvents are converted. */
+#define GDPY_SIZE 0x100
+#define GSCR_SIZE 80
+static GC xgc[256];
+static int nxgc = 1;
+static uint32_t gc_handle(GC g) { for (int i = 1; i < nxgc; i++) if (xgc[i] == g) return i; if (nxgc < 256) { xgc[nxgc] = g; return nxgc++; } return 0; }
+static GC hgc(uint32_t h) { return h && h < 256 ? xgc[h] : NULL; }
+static void fill_guest_display(uint32_t g, Display *d, int idx)
+{
+    ST32(g, idx);
+    ST32(g + 8, ConnectionNumber(d));
+    ST32(g + 16, ProtocolVersion(d)); ST32(g + 20, ProtocolRevision(d));
+    ST32(g + 24, gstrdup(ServerVendor(d)));
+    ST32(g + 48, ImageByteOrder(d)); ST32(g + 52, BitmapUnit(d)); ST32(g + 56, BitmapPad(d));
+    ST32(g + 60, BitmapBitOrder(d)); ST32(g + 76, VendorRelease(d));
+    ST32(g + 116, XMaxRequestSize(d));
+    ST32(g + 128, gstrdup(DisplayString(d)));
+    int ns = ScreenCount(d);
+    ST32(g + 132, DefaultScreen(d)); ST32(g + 136, ns);
+    uint32_t scr = rt_gmalloc(GSCR_SIZE * ns);
+    memset(G2H(scr), 0, GSCR_SIZE * ns);
+    ST32(g + 140, scr);
+    for (int i = 0; i < ns; i++) {
+        Screen *s = ScreenOfDisplay(d, i);
+        uint32_t o = scr + GSCR_SIZE * i;
+        ST32(o + 4, g); ST32(o + 8, RootWindowOfScreen(s));
+        ST32(o + 12, WidthOfScreen(s)); ST32(o + 16, HeightOfScreen(s));
+        ST32(o + 20, WidthMMOfScreen(s)); ST32(o + 24, HeightMMOfScreen(s));
+        ST32(o + 36, DefaultDepthOfScreen(s));
+        ST32(o + 40, 0);   /* root_visual: opaque, unused by guests here */
+        ST32(o + 44, gc_handle(DefaultGCOfScreen(s)));
+        ST32(o + 48, DefaultColormapOfScreen(s));
+        ST32(o + 52, WhitePixelOfScreen(s)); ST32(o + 56, BlackPixelOfScreen(s));
+        ST32(o + 60, MaxCmapsOfScreen(s)); ST32(o + 64, MinCmapsOfScreen(s));
+        ST32(o + 68, DoesBackingStore(s)); ST32(o + 72, DoesSaveUnders(s));
+        ST32(o + 76, EventMaskOfScreen(s));
+    }
+}
+static uint32_t t_XDefaultScreenOfDisplay(CPU *C) { uint32_t g = A(0); RETURN(LD32(g + 140) + GSCR_SIZE * LD32(g + 132)); }
+static uint32_t t_XCreateSimpleWindow(CPU *C)
+{
+    /* (dpy, parent, x, y, w, h, border_width, border, background) */
+    uint32_t sp = C->w[6];
+    Window w = XCreateSimpleWindow(gdpy(A(0)), A(1), (int)A(2), (int)A(3), A(4), A(5),
+                                   LD32(sp + 92), LD32(sp + 96), LD32(sp + 100));
+    if (rt_trace & TR_THUNKS) rt_log("XCreateSimpleWindow(%d,%d %ux%u) = 0x%lx", (int)A(2), (int)A(3), A(4), A(5), w);
+    RETURN(w);
+}
+static uint32_t t_XCreateBitmapFromData(CPU *C) { RETURN(XCreateBitmapFromData(gdpy(A(0)), A(1), (const char *)G2H(A(2)), A(3), A(4))); }
+static uint32_t t_XCreateGC(CPU *C)
+{
+    /* XGCValues (ILP32): function, plane_mask, foreground, background, line_width, line_style,
+       cap_style, join_style, fill_style, fill_rule, arc_mode, tile, stipple, ts_x, ts_y, font,
+       subwindow_mode, graphics_exposures, clip_x, clip_y, clip_mask, dash_offset, dashes(char) */
+    XGCValues v; memset(&v, 0, sizeof v);
+    uint32_t m = A(2), p = A(3);
+    if (p) {
+        v.function = LD32(p); v.plane_mask = LD32(p + 4); v.foreground = LD32(p + 8); v.background = LD32(p + 12);
+        v.line_width = LD32(p + 16); v.line_style = LD32(p + 20); v.cap_style = LD32(p + 24); v.join_style = LD32(p + 28);
+        v.fill_style = LD32(p + 32); v.fill_rule = LD32(p + 36); v.arc_mode = LD32(p + 40); v.tile = LD32(p + 44);
+        v.stipple = LD32(p + 48); v.ts_x_origin = LD32(p + 52); v.ts_y_origin = LD32(p + 56); v.font = LD32(p + 60);
+        v.subwindow_mode = LD32(p + 64); v.graphics_exposures = LD32(p + 68); v.clip_x_origin = LD32(p + 72);
+        v.clip_y_origin = LD32(p + 76); v.clip_mask = LD32(p + 80); v.dash_offset = LD32(p + 84); v.dashes = *G2H(p + 88);
+    } else m = 0;
+    RETURN(gc_handle(XCreateGC(gdpy(A(0)), A(1), m, &v)));
+}
+static uint32_t t_XFreeGC(CPU *C) { GC g = hgc(A(1)); if (g) { XFreeGC(gdpy(A(0)), g); xgc[A(1)] = 0; } RETURN(0); }
+static uint32_t t_XSetForeground(CPU *C) { RETURN(XSetForeground(gdpy(A(0)), hgc(A(1)), A(2))); }
+static uint32_t t_XSetFont(CPU *C) { RETURN(XSetFont(gdpy(A(0)), hgc(A(1)), A(2))); }
+static uint32_t t_XSetLineAttributes(CPU *C) { RETURN(XSetLineAttributes(gdpy(A(0)), hgc(A(1)), A(2), A(3), A(4), A(5))); }
+static uint32_t t_XSetDashes(CPU *C) { RETURN(XSetDashes(gdpy(A(0)), hgc(A(1)), A(2), (const char *)G2H(A(3)), A(4))); }
+static uint32_t t_XDrawString(CPU *C)
+{
+    uint32_t sp = C->w[6];
+    RETURN(XDrawString(gdpy(A(0)), A(1), hgc(A(2)), (int)A(3), (int)A(4), (const char *)G2H(A(5)), (int)LD32(sp + 92)));
+}
+static uint32_t t_XMapWindow(CPU *C) { RETURN(XMapWindow(gdpy(A(0)), A(1))); }
+static uint32_t t_XMoveWindow(CPU *C) { RETURN(XMoveWindow(gdpy(A(0)), A(1), (int)A(2), (int)A(3))); }
+static uint32_t t_XSelectInput(CPU *C) { RETURN(XSelectInput(gdpy(A(0)), A(1), A(2))); }
+static uint32_t t_XListFonts(CPU *C)
+{
+    int n = 0;
+    char **l = XListFonts(gdpy(A(0)), gstr(A(1)), (int)A(2), &n);
+    ST32(A(3), n);
+    if (!l) RETURN(0);
+    uint32_t g = rt_gmalloc(4 * (n + 1));
+    for (int i = 0; i < n; i++) ST32(g + 4 * i, gstrdup(l[i]));
+    ST32(g + 4 * n, 0);
+    XFreeFontNames(l);
+    RETURN(g);
+}
+static void put_charstruct(uint32_t g, const XCharStruct *c)
+{
+    ST16(g, c->lbearing); ST16(g + 2, c->rbearing); ST16(g + 4, c->width);
+    ST16(g + 6, c->ascent); ST16(g + 8, c->descent); ST16(g + 10, c->attributes);
+}
+static XFontStruct *xfont[256];
+static uint32_t gfont[256];
+static uint32_t t_XLoadQueryFont(CPU *C)
+{
+    XFontStruct *f = XLoadQueryFont(gdpy(A(0)), gstr(A(1)));
+    if (rt_trace & TR_THUNKS) rt_log("XLoadQueryFont(%s) = %p", gstr(A(1)), (void *)f);
+    if (!f) RETURN(0);
+    /* XFontStruct (ILP32): ext_data, fid, direction, min_char_or_byte2, max_char_or_byte2,
+       min_byte1, max_byte1, all_chars_exist, default_char, n_properties, properties,
+       min_bounds@44, max_bounds@56, per_char@68, ascent@72, descent@76 */
+    uint32_t g = rt_gmalloc(80);
+    memset(G2H(g), 0, 80);
+    ST32(g + 4, f->fid); ST32(g + 8, f->direction); ST32(g + 12, f->min_char_or_byte2); ST32(g + 16, f->max_char_or_byte2);
+    ST32(g + 20, f->min_byte1); ST32(g + 24, f->max_byte1); ST32(g + 28, f->all_chars_exist); ST32(g + 32, f->default_char);
+    put_charstruct(g + 44, &f->min_bounds); put_charstruct(g + 56, &f->max_bounds);
+    if (f->per_char) {
+        int n = (f->max_char_or_byte2 - f->min_char_or_byte2 + 1) * (f->max_byte1 - f->min_byte1 + 1);
+        uint32_t pc = rt_gmalloc(12 * n);
+        for (int i = 0; i < n; i++) put_charstruct(pc + 12 * i, &f->per_char[i]);
+        ST32(g + 68, pc);
+    }
+    ST32(g + 72, f->ascent); ST32(g + 76, f->descent);
+    for (int i = 0; i < 256; i++) if (!xfont[i]) { xfont[i] = f; gfont[i] = g; break; }
+    RETURN(g);
+}
+static XFontStruct *hfont(uint32_t g) { for (int i = 0; i < 256; i++) if (gfont[i] == g && xfont[i]) return xfont[i]; return NULL; }
+static uint32_t t_XTextWidth(CPU *C) { XFontStruct *f = hfont(A(0)); RETURN(f ? XTextWidth(f, gstr(A(1)), (int)A(2)) : 0); }
+static uint32_t t_XUnloadFont(CPU *C) { RETURN(XUnloadFont(gdpy(A(0)), A(1))); }
+static uint32_t t_XStringListToTextProperty(CPU *C)
+{
+    int n = (int)A(1);
+    char **l = calloc(n + 1, sizeof *l);
+    for (int i = 0; i < n; i++) l[i] = (char *)gstr(LD32(A(0) + 4 * i));
+    XTextProperty tp;
+    Status s = XStringListToTextProperty(l, n, &tp);
+    free(l);
+    if (!s) RETURN(0);
+    /* XTextProperty (ILP32): value, encoding, format, nitems */
+    uint32_t v = rt_gmalloc(tp.nitems + 1);
+    memcpy(G2H(v), tp.value, tp.nitems); ST8(v + tp.nitems, 0);
+    ST32(A(2), v); ST32(A(2) + 4, tp.encoding); ST32(A(2) + 8, tp.format); ST32(A(2) + 12, tp.nitems);
+    XFree(tp.value);
+    RETURN(1);
+}
+static int get_textprop(uint32_t g, XTextProperty *tp)
+{
+    if (!g) return 0;
+    tp->value = (unsigned char *)G2H(LD32(g)); tp->encoding = LD32(g + 4); tp->format = LD32(g + 8); tp->nitems = LD32(g + 12);
+    return 1;
+}
+static uint32_t t_XSetWMProperties(CPU *C)
+{
+    /* (dpy, w, window_name, icon_name, argv, argc, normal_hints, wm_hints, class_hints) */
+    uint32_t sp = C->w[6];
+    uint32_t nh = LD32(sp + 92), wh = LD32(sp + 96), ch = LD32(sp + 100);
+    XTextProperty wn, in;
+    int hw = get_textprop(A(2), &wn), hi = get_textprop(A(3), &in);
+    int argc = A(5);
+    char **argv = argc > 0 ? calloc(argc + 1, sizeof *argv) : NULL;
+    for (int i = 0; i < argc; i++) argv[i] = (char *)gstr(LD32(A(4) + 4 * i));
+    XSizeHints sh, *psh = NULL;
+    if (nh) {
+        psh = &sh; memset(&sh, 0, sizeof sh);
+        sh.flags = LD32(nh); sh.x = LD32(nh + 4); sh.y = LD32(nh + 8); sh.width = LD32(nh + 12); sh.height = LD32(nh + 16);
+        sh.min_width = LD32(nh + 20); sh.min_height = LD32(nh + 24); sh.max_width = LD32(nh + 28); sh.max_height = LD32(nh + 32);
+        sh.width_inc = LD32(nh + 36); sh.height_inc = LD32(nh + 40);
+        sh.min_aspect.x = LD32(nh + 44); sh.min_aspect.y = LD32(nh + 48); sh.max_aspect.x = LD32(nh + 52); sh.max_aspect.y = LD32(nh + 56);
+        sh.base_width = LD32(nh + 60); sh.base_height = LD32(nh + 64); sh.win_gravity = LD32(nh + 68);
+    }
+    XWMHints wm, *pwm = NULL;
+    if (wh) {
+        pwm = &wm; memset(&wm, 0, sizeof wm);
+        wm.flags = LD32(wh); wm.input = LD32(wh + 4); wm.initial_state = LD32(wh + 8); wm.icon_pixmap = LD32(wh + 12);
+        wm.icon_window = LD32(wh + 16); wm.icon_x = LD32(wh + 20); wm.icon_y = LD32(wh + 24); wm.icon_mask = LD32(wh + 28);
+        wm.window_group = LD32(wh + 32);
+    }
+    XClassHint cl, *pcl = NULL;
+    if (ch) { pcl = &cl; cl.res_name = (char *)gstr(LD32(ch)); cl.res_class = (char *)gstr(LD32(ch + 4)); }
+    XSetWMProperties(gdpy(A(0)), A(1), hw ? &wn : NULL, hi ? &in : NULL, argv, argc, psh, pwm, pcl);
+    free(argv);
+    RETURN(0);
+}
+static uint32_t t_XNextEvent(CPU *C)
+{
+    /* XEvent (ILP32, 96 bytes): type, serial, send_event, display, window, ... */
+    uint32_t gd = A(0), g = A(1);
+    XEvent e;
+    XNextEvent(gdpy(gd), &e);
+    memset(G2H(g), 0, 96);
+    ST32(g, e.type); ST32(g + 4, e.xany.serial); ST32(g + 8, e.xany.send_event); ST32(g + 12, gd); ST32(g + 16, e.xany.window);
+    switch (e.type) {
+    case KeyPress: case KeyRelease: case ButtonPress: case ButtonRelease: case MotionNotify:
+    case EnterNotify: case LeaveNotify: {
+        XKeyEvent *k = &e.xkey;
+        ST32(g + 20, k->root); ST32(g + 24, k->subwindow); ST32(g + 28, k->time); ST32(g + 32, k->x); ST32(g + 36, k->y);
+        ST32(g + 40, k->x_root); ST32(g + 44, k->y_root); ST32(g + 48, k->state);
+        if (e.type == EnterNotify || e.type == LeaveNotify) {
+            ST32(g + 52, e.xcrossing.mode); ST32(g + 56, e.xcrossing.detail);
+            ST32(g + 60, e.xcrossing.same_screen); ST32(g + 64, e.xcrossing.focus); ST32(g + 68, e.xcrossing.state);
+        } else if (e.type == MotionNotify) { ST8(g + 52, e.xmotion.is_hint); ST32(g + 56, e.xmotion.same_screen); }
+        else { ST32(g + 52, k->keycode); ST32(g + 56, k->same_screen); }
+        break;
+    }
+    case Expose:
+        ST32(g + 20, e.xexpose.x); ST32(g + 24, e.xexpose.y); ST32(g + 28, e.xexpose.width);
+        ST32(g + 32, e.xexpose.height); ST32(g + 36, e.xexpose.count);
+        break;
+    case ConfigureNotify:
+        ST32(g + 20, e.xconfigure.window); ST32(g + 24, e.xconfigure.x); ST32(g + 28, e.xconfigure.y);
+        ST32(g + 32, e.xconfigure.width); ST32(g + 36, e.xconfigure.height); ST32(g + 40, e.xconfigure.border_width);
+        ST32(g + 44, e.xconfigure.above); ST32(g + 48, e.xconfigure.override_redirect);
+        break;
+    case MapNotify: case UnmapNotify: case DestroyNotify:
+        ST32(g + 20, e.xmap.window); ST32(g + 24, e.xmap.override_redirect);
+        break;
+    case ClientMessage:
+        ST32(g + 20, e.xclient.message_type); ST32(g + 24, e.xclient.format);
+        for (int i = 0; i < 5; i++) ST32(g + 28 + 4 * i, e.xclient.data.l[i]);
+        break;
+    }
+    RETURN(0);
+}
+
+/* ------------------------------------------------------------------ directories */
+/* DIR is a guest handle: { int dd_fd; int dd_loc; int dd_size; char *dd_buf } with the host DIR*
+   kept here; readdir returns a Solaris struct dirent (d_ino, d_off, d_reclen, d_name[]). */
+#include <dirent.h>
+static DIR *hdir[256];
+static uint32_t t_opendir(CPU *C)
+{
+    char b[4096];
+    DIR *d = opendir(rt_path(A(0), b, sizeof b));
+    if (!d) { set_gerrno(linux2sol_errno(errno)); RETURN(0); }
+    for (int i = 0; i < 256; i++) if (!hdir[i]) {
+        hdir[i] = d;
+        uint32_t g = rt_gmalloc(16 + 1048);
+        ST32(g, i); ST32(g + 4, 0); ST32(g + 8, 0); ST32(g + 12, g + 16);
+        RETURN(g);
+    }
+    closedir(d);
+    RETURN(0);
+}
+static uint32_t t_readdir(CPU *C)
+{
+    uint32_t g = A(0), i = LD32(g);
+    if (i >= 256 || !hdir[i]) RETURN(0);
+    struct dirent *de = readdir(hdir[i]);
+    if (!de) RETURN(0);
+    uint32_t o = g + 16;
+    size_t n = strlen(de->d_name);
+    if (n > 1023) n = 1023;
+    ST32(o, (uint32_t)de->d_ino); ST32(o + 4, (uint32_t)de->d_off); ST16(o + 8, (10 + n + 1 + 3) & ~3u);
+    memcpy(G2H(o + 10), de->d_name, n); ST8(o + 10 + n, 0);
+    RETURN(o);
+}
+static uint32_t t_closedir(CPU *C)
+{
+    uint32_t g = A(0), i = LD32(g);
+    if (i < 256 && hdir[i]) { closedir(hdir[i]); hdir[i] = 0; }
+    gfree(g);
+    RETURN(0);
+}
+
 /* ------------------------------------------------------------------ registry */
 struct lthunk { const char *name; rt_thunk_fn fn; };
 static const struct lthunk lthunks[] = {
@@ -775,7 +1038,11 @@ static const struct lthunk lthunks[] = {
     T(asctime), T(ctime), T(mktime), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),
     T(gethostbyaddr), T(getservbyname), T(execv), T(execl), T(system), T(signal), T(sigrelse), T(setitimer),
     T(abort), T(XOpenDisplay), T(XCloseDisplay), T(XrmInitialize), T(XrmGetFileDatabase), T(XrmMergeDatabases),
-    T(XrmGetResource), T(XrmParseCommand),
+    T(XrmGetResource), T(XrmParseCommand), T(XDefaultScreenOfDisplay), T(XCreateSimpleWindow),
+    T(XCreateBitmapFromData), T(XCreateGC), T(XFreeGC), T(XSetForeground), T(XSetFont), T(XSetLineAttributes),
+    T(XSetDashes), T(XDrawString), T(XMapWindow), T(XMoveWindow), T(XSelectInput), T(XListFonts),
+    T(XLoadQueryFont), T(XTextWidth), T(XUnloadFont), T(XStringListToTextProperty), T(XSetWMProperties),
+    T(XNextEvent), T(opendir), T(readdir), T(closedir),
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},
     {"__priocntl", t_priocntl}, {"__priocntlset", t_priocntl}, {"putc", t_fputc}, {"getc", t_fgetc},
     {"_filbuf", t_fgetc}, {"__filbuf", t_fgetc},
