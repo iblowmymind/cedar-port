@@ -33,13 +33,14 @@ jobs:
 
       - name: Compile the runtime, xnskernel and x8proxy
         run: |
-          set -e
           XF=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import hostcc; print(" ".join(hostcc.x11_cflags()))')
           mkdir -p obj
-          for f in runtime/*.c; do clang -c -O2 -Wall -Wno-unused -Iruntime $XF "$f" -o obj/$(basename "$f").o; done
-          for f in xnskernel/*.c; do clang -c -O2 -w -Iruntime -Ixnskernel $XF "$f" -o obj/xk-$(basename "$f").o; done
-          clang -O2 -o x8proxy/x8proxy x8proxy/x8proxy.c $(pkg-config --cflags --libs xau x11)
+          fail=0
+          for f in runtime/*.c; do clang -c -O2 -Wall -Wno-unused -Iruntime $XF "$f" -o obj/$(basename "$f").o || fail=1; done
+          for f in xnskernel/*.c; do clang -c -O2 -w -Iruntime -Ixnskernel $XF "$f" -o obj/xk-$(basename "$f").o || fail=1; done
+          clang -O2 -o x8proxy/x8proxy x8proxy/x8proxy.c $(pkg-config --cflags --libs xau x11) || fail=1
           ls -la obj x8proxy/x8proxy
+          exit $fail
 
       - name: Cache the GlobalView 2.1 CD
         uses: actions/cache@v4
@@ -59,19 +60,20 @@ jobs:
         run: |
           mkdir -p cd
           gunzip -c gvx21.iso.gz > gvx21.iso
-          bsdtar -xf gvx21.iso -C cd installdir.Solaris/XIST/test.o installdir.Solaris/gvxbase/gethostbyname
+          bsdtar -xf gvx21.iso -C cd installdir.Solaris/XIST/test.o installdir.Solaris/XIST/unixtimezone installdir.Solaris/gvxbase/gethostbyname
           file cd/installdir.Solaris/XIST/test.o
 
       - name: Translate them into native executables and run them
         run: |
           set -e
           mkdir -p out
-          for p in XIST/test.o gvxbase/gethostbyname; do
+          for p in XIST/test.o XIST/unixtimezone gvxbase/gethostbyname; do
             n=$(basename $p)
             python3 translator/build.py cd/installdir.Solaris/$p out/$n --work out/$n.build
             file out/$n
           done
           set +e
           out/test.o; echo "test.o exit status $?"
+          TZ=America/New_York out/unixtimezone; echo; t=$?
           out/gethostbyname localhost; s=$?; echo "gethostbyname exit status $s"
-          [ $s = 0 ]
+          [ $s = 0 ] && [ "$(TZ=America/New_York out/unixtimezone)" = EasternStd ]

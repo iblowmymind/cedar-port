@@ -55,6 +55,13 @@
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS MAP_ANON
 #endif
+/* struct stat's POSIX 2008 timestamp names */
+#define st_atim st_atimespec
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#ifndef _SC_AVPHYS_PAGES
+#define HOST_NO_AVPHYS 1
+#endif
 
 /* an anonymous, already-unlinked file */
 static inline int memfd_create(const char *name, unsigned flags)

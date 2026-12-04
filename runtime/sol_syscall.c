@@ -1712,7 +1712,11 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         case 10: RET(100);
         case 11: case 12: RET(1);   /* we run one virtual processor per process */
         case 26: RET(sysconf(_SC_PHYS_PAGES) / 2);
+#ifdef _SC_AVPHYS_PAGES
         case 27: RET(sysconf(_SC_AVPHYS_PAGES) / 2);
+#else
+        case 27: RET(sysconf(_SC_PHYS_PAGES) / 4);
+#endif
         }
         RET(0);
     }

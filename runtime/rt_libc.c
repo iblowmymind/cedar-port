@@ -156,7 +156,11 @@ static uint32_t t_sysconf(CPU *C)
     case 11: RETURN(8192);      /* PAGESIZE */
     case 14: case 15: RETURN(1);
     case 500: RETURN(sysconf(_SC_PHYS_PAGES) / 2);
+#ifdef _SC_AVPHYS_PAGES
     case 501: RETURN(sysconf(_SC_AVPHYS_PAGES) / 2);
+#else
+    case 501: RETURN(sysconf(_SC_PHYS_PAGES) / 4);   /* macOS: no "available pages" */
+#endif
     }
     return fail_errno(C, EINVAL);
 }
@@ -660,6 +664,36 @@ static uint32_t t_ctime(CPU *C)
     if (!asc_buf) asc_buf = rt_gmalloc(64);
     strcpy((char *)G2H(asc_buf), b);
     RETURN(asc_buf);
+}
+/* tzset(3C): the zone variables of the guest's libc (timezone, altzone, daylight, tzname),
+   from the host's zone (standard and summer offsets of this year) */
+static uint32_t tz_timezone, tz_altzone, tz_daylight, tz_tzname;
+static uint32_t t_tzset(CPU *C)
+{
+    tzset();
+    time_t now = time(NULL);
+    struct tm t; localtime_r(&now, &t);
+    long std = 0, dst = 0; int has_dst = 0;
+    char sn[16] = "GMT", dn[16] = "GMT";
+    for (int m = 0; m < 12; m++) {     /* a day in each month: standard and summer time */
+        struct tm q = {.tm_year = t.tm_year, .tm_mon = m, .tm_mday = 15, .tm_hour = 12, .tm_isdst = -1};
+        time_t tt = mktime(&q);
+        struct tm r; localtime_r(&tt, &r);
+        if (r.tm_isdst > 0) { dst = -r.tm_gmtoff; has_dst = 1; strftime(dn, sizeof dn, "%Z", &r); }
+        else { std = -r.tm_gmtoff; strftime(sn, sizeof sn, "%Z", &r); }
+    }
+    if (!has_dst) { dst = std; snprintf(dn, sizeof dn, "%s", sn); }
+    if (tz_timezone) ST32(tz_timezone, (uint32_t)std);
+    if (tz_altzone) ST32(tz_altzone, (uint32_t)dst);
+    if (tz_daylight) ST32(tz_daylight, has_dst);
+    if (tz_tzname) {
+        static uint32_t names;
+        if (!names) names = rt_gmalloc(32);
+        memcpy(G2H(names), sn, 16); memcpy(G2H(names + 16), dn, 16);
+        ST32(tz_tzname, names); ST32(tz_tzname + 4, names + 16);
+    }
+    (void)C;
+    RETURN(0);
 }
 static uint32_t t_mktime(CPU *C) { struct tm t; get_tm(A(0), &t); time_t r = mktime(&t); put_tm(A(0), &t); RETURN(r); }
 
@@ -1174,7 +1208,12 @@ static uint32_t t_readdir(CPU *C)
     uint32_t o = g + 16;
     size_t n = strlen(de->d_name);
     if (n > 1023) n = 1023;
-    ST32(o, (uint32_t)de->d_ino); ST32(o + 4, (uint32_t)de->d_off); ST16(o + 8, (10 + n + 1 + 3) & ~3u);
+#if HOST_MACOS
+    uint32_t doff = (uint32_t)telldir(hdir[i]);   /* no d_off: the position after this entry */
+#else
+    uint32_t doff = (uint32_t)de->d_off;
+#endif
+    ST32(o, (uint32_t)de->d_ino); ST32(o + 4, doff); ST16(o + 8, (10 + n + 1 + 3) & ~3u);
     memcpy(G2H(o + 10), de->d_name, n); ST8(o + 10 + n, 0);
     RETURN(o);
 }
@@ -1494,7 +1533,7 @@ static const struct lthunk lthunks[] = {
     T(strrchr), T(strpbrk), T(strstr), T(strdup), T(strtok), T(memcpy), T(memset), T(memcmp), T(bcopy), T(bzero),
     T(atoi), T(atol), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
     T(fgets), T(fputs), T(puts), T(fputc), T(fgetc), T(fread), T(fwrite), T(fseek), T(ftell), T(fileno),
-    T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime),
+    T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime), T(tzset),
     T(asctime), T(ctime), T(mktime), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),
     T(gethostbyaddr), T(getservbyname), T(execv), T(execl), T(system), T(signal), T(sigrelse), T(setitimer),
     T(abort), T(XOpenDisplay), T(XCloseDisplay), T(XrmInitialize), T(XrmGetFileDatabase), T(XrmMergeDatabases),
@@ -1542,6 +1581,10 @@ void rt_libc_init(CPU *C)
         else if (!strcmp(c->name, "optind")) { optind_addr = c->addr; ST32(optind_addr, 1); }
         else if (!strcmp(c->name, "opterr")) { opterr_addr = c->addr; ST32(opterr_addr, 1); }
         else if (!strcmp(c->name, "optopt")) optopt_addr = c->addr;
+        else if (!strcmp(c->name, "timezone")) tz_timezone = c->addr;
+        else if (!strcmp(c->name, "altzone")) tz_altzone = c->addr;
+        else if (!strcmp(c->name, "daylight")) tz_daylight = c->addr;
+        else if (!strcmp(c->name, "tzname")) tz_tzname = c->addr;
     }
     (void)C;
 }
