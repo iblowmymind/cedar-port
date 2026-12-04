@@ -773,6 +773,60 @@ static uint32_t t_signal(CPU *C)
     C->w[6] = save6;
     RETURN(r < 0 ? (uint32_t)-1 : LD32(oact + 4));
 }
+/* sigset(sig, disp): System V signals - the handler stays installed; SIG_HOLD (2) adds the
+   signal to the mask, any other disposition removes it.  Returns the previous disposition
+   (SIG_HOLD if the signal was held). */
+static uint32_t t_sigset(CPU *C)
+{
+    uint32_t sp = C->w[6] - 160, act = sp + 64, oact = sp + 96, set = sp + 128, oset = sp + 144;
+    uint32_t sig = A(0), disp = A(1), save6 = C->w[6], pc = C->w[7] + 8;
+    C->w[6] = sp;
+    for (int i = 0; i < 4; i++) { ST32(set + 4 * i, 0); ST32(oset + 4 * i, 0); }
+    ST32(set + 4 * ((sig - 1) / 32), 1u << ((sig - 1) % 32));
+    uint32_t prev;
+    if (disp == 2) {   /* SIG_HOLD */
+        C->w[0] = sig; C->w[1] = 0; C->w[2] = oact;
+        sysc(C, 98, NULL);
+        prev = LD32(oact + 4);
+        C->w[0] = 1 /* SIG_BLOCK */; C->w[1] = set; C->w[2] = oset;
+        sysc(C, 95, NULL);
+    } else {
+        ST32(act, 0); ST32(act + 4, disp); for (int i = 0; i < 6; i++) ST32(act + 8 + 4 * i, 0);
+        C->w[0] = sig; C->w[1] = act; C->w[2] = oact;
+        if (sysc(C, 98, NULL) < 0) { C->w[6] = save6; C->w[0] = (uint32_t)-1; return pc; }
+        prev = LD32(oact + 4);
+        C->w[0] = 2 /* SIG_UNBLOCK */; C->w[1] = set; C->w[2] = oset;
+        sysc(C, 95, NULL);
+    }
+    if (LD32(oset + 4 * ((sig - 1) / 32)) & (1u << ((sig - 1) % 32))) prev = 2;
+    C->w[6] = save6;
+    C->w[0] = prev;
+    return pc;
+}
+
+/* System V IPC: libc wrappers of the shmsys(52) and semsys(53) system calls, which take a
+   subcode first (shmsys: 0 shmat, 1 shmctl, 2 shmdt, 3 shmget; semsys: 0 semctl, 1 semget,
+   2 semop) */
+static uint32_t ipc_call(CPU *C, uint32_t nr, uint32_t sub, int nargs)
+{
+    uint32_t pc = C->w[7] + 8, save[5];
+    for (int i = 0; i < 5; i++) save[i] = C->w[i];
+    for (int i = nargs; i > 0; i--) C->w[i] = C->w[i - 1];
+    C->w[0] = sub;
+    int r = sysc(C, nr, NULL);
+    uint32_t v = C->w[0];
+    for (int i = 1; i < 5; i++) C->w[i] = save[i];
+    C->w[0] = r < 0 ? (uint32_t)-1 : v;
+    return pc;
+}
+static uint32_t t_shmat(CPU *C) { return ipc_call(C, 52, 0, 3); }
+static uint32_t t_shmctl(CPU *C) { return ipc_call(C, 52, 1, 3); }
+static uint32_t t_shmdt(CPU *C) { return ipc_call(C, 52, 2, 1); }
+static uint32_t t_shmget(CPU *C) { return ipc_call(C, 52, 3, 3); }
+static uint32_t t_semctl(CPU *C) { return ipc_call(C, 53, 0, 4); }
+static uint32_t t_semget(CPU *C) { return ipc_call(C, 53, 1, 3); }
+static uint32_t t_semop(CPU *C) { return ipc_call(C, 53, 2, 3); }
+
 static uint32_t t_sigrelse(CPU *C)
 {
     uint32_t sp = C->w[6] - 64, set = sp + 32;
@@ -1454,7 +1508,8 @@ static const struct lthunk lthunks[] = {
     T(___errno), T(setlocale), T(vprintf), T(openlog), T(syslog), T(_thr_main), T(_thr_keycreate),
     T(_thr_setspecific), T(_thr_getspecific), T(_thr_sigsetmask), T(ether_hostton), T(yp_get_default_domain),
     T(yp_all), T(yperr_string), T(ypprot_err), T(strtod), T(wait3),
-    {"getopt", t_getopt}, {"waitid", t_waitid}, {".stret1", t_stret}, {".stret2", t_stret}, {".stret4", t_stret}, {".stret8", t_stret},
+    {"getopt", t_getopt}, {"sigset", t_sigset}, {"shmat", t_shmat}, {"shmctl", t_shmctl}, {"shmdt", t_shmdt},
+    {"shmget", t_shmget}, {"semctl", t_semctl}, {"semget", t_semget}, {"semop", t_semop}, {"waitid", t_waitid}, {".stret1", t_stret}, {".stret2", t_stret}, {".stret4", t_stret}, {".stret8", t_stret},
     {"_mutex_init", t__mutex_op}, {"_mutex_lock", t__mutex_op}, {"_mutex_unlock", t__mutex_op},
     {"_setjmp", t_setjmp}, {"_longjmp", t_longjmp}, {"sigsetjmp", t_setjmp}, {"siglongjmp", t_longjmp},
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},

@@ -209,6 +209,10 @@ open(ltz, 'w').write('LinuxLocal\n')
 TZEOF
 fi
 
+# Solaris static-library members for PCR's symbol search (runtime maps /lib/libc.a and
+# /usr/lib/libm.a here)
+python3 "$REPO/tools/mksunlib.py" "$ROOT/opt/XSoft/GVX/native/sunlib" >/dev/null
+
 # SPARC executables outside the ported tree (helpers stored in the NS volume) run through
 # binfmt_misc: the handler executes their cached native translation
 sed "s|@REPO@|$REPO|" "$REPO/tools/sparcexec" > "$ROOT/opt/XSoft/GVX/native/sparcexec"

@@ -35,6 +35,10 @@ def main():
     orig_root = os.path.join(os.path.dirname(root), 'sparc-originals')
     todo = []
     for dp, dns, fns in os.walk(root):
+        # GlobalView's NS filing system (system/ns) holds its own files, catalogued with
+        # their sizes; SPARC programs stored there (helpers that applications copy out and
+        # start) stay SPARC and run through the sparcexec binfmt handler
+        dns[:] = [d for d in dns if not (os.path.basename(dp) == 'system' and d == 'ns')]
         for fn in fns:
             p = os.path.join(dp, fn)
             if os.path.islink(p):

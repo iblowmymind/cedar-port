@@ -67,6 +67,12 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
     static const struct { const char *sol, *lin; } remap[] = {
         {"/usr/share/lib/zoneinfo/", "/usr/share/zoneinfo/"},
         {"/usr/lib/locale/", "/usr/share/i18n/locales/"},
+        /* the Solaris static archives PCR searches for symbols a module needs and
+           GVXPackage does not define (tools/mksunlib.py) */
+        {"/lib/libc.a", "/opt/XSoft/GVX/native/sunlib/libc.a"},
+        {"/usr/lib/libc.a", "/opt/XSoft/GVX/native/sunlib/libc.a"},
+        {"/usr/lib/libm.a", "/opt/XSoft/GVX/native/sunlib/libm.a"},
+        {"/usr/ccs/lib/libm.a", "/opt/XSoft/GVX/native/sunlib/libm.a"},
     };
     for (unsigned i = 0; i < sizeof remap / sizeof remap[0]; i++) {
         size_t l = strlen(remap[i].sol);
