@@ -771,6 +771,11 @@ def main():
     ap.add_argument('--sparc-tools', required=True, help='dir with translated XIST helper binaries')
     ap.add_argument('--uname-r', default='5.6', help='emulated Solaris release (5.6 = Solaris 2.6 path)')
     ap.add_argument('--stage', choices=['all', '21', '233'], default='all')
+    ap.add_argument('--no-sds', action='store_true',
+                    help='skip Shared Document Services (the SDS family: GVDS Clearinghouse, mail, print and '
+                         'file services, and its NAL help) - a plain GVX workstation')
+    ap.add_argument('--standalone', action='store_true',
+                    help='XNS: no (standalone workstation, boot switch U); same as GVX_STANDALONE=yes')
     a = ap.parse_args()
 
     os.makedirs(a.root, exist_ok=True)
@@ -780,6 +785,8 @@ def main():
     ins = Installer(a.root, a.sparc_tools, a.uname_r, log)
     lic = os.path.abspath(a.license)
 
+    if a.standalone:
+        os.environ['GVX_STANDALONE'] = 'yes'
     gvx_cfg = ['toplevel:/opt/XSoft/GVX', 'appls:/opt/XSoft/GVX/newAppls',
                'desktops:/opt/XSoft/GVX/desktops', 'bin:/opt/XSoft/GVX/system/bin',
                'xnsloc:/opt/XSoft/Comm', 'language:language1', 'timezone:PacificStd',
@@ -796,15 +803,18 @@ def main():
         ins.begin_session(a.cd21, 'LicenseServer', ['toplevel:/opt/XSoft/License', 'lsdatdir:' + lic])
         ins.ipinstall('install', [])
         # family OnlineHelp (GVX + SDS NAL)
-        ins.begin_session(a.cd21, 'OnlineHelp', ['config:gvxCell sdsCell', 'gvxEntry:/opt/XSoft/online',
-                                                 'sdsEntry:/opt/XSoft/nal'])
+        ins.begin_session(a.cd21, 'OnlineHelp', ['config:gvxCell' + ('' if a.no_sds else ' sdsCell'),
+                                                 'gvxEntry:/opt/XSoft/online', 'sdsEntry:/opt/XSoft/nal'])
         ins.ipinstall('install', [])
         # family SDS: GVDS document services hosted in GVX.  The SunOS-only XNS File Service
         # (fsCell, Siemens bs5800) cannot be installed on Solaris: its scsxpost script requires
         # /usr/5bin (SunOS System V utilities) and aborts the installation.
-        ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
-                                          'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
-        ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/SDS.menu'), ins.log))
+        if a.no_sds:
+            ins.log('== SDS (Shared Document Services) skipped (--no-sds)')
+        else:
+            ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
+                                              'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
+            ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/SDS.menu'), ins.log))
 
     if a.stage in ('all', '233'):
         ins.log('######## GVX 2.3.3 upgrade (media 2.3, CD 19990422) ########')
@@ -830,9 +840,10 @@ def main():
         open(os.path.join(ins.tmp, 'installtype'), 'w').write('setenv INSTALLTYPE upgrade\n')
         open(os.path.join(ins.tmp, 'tmpconfig.dat'), 'w').write('')
         ins.ipinstall('upgrade', menu_selection(os.path.join(cd233, 'controlfiles/GVX.menu'), ins.log))
-        ins.begin_session(cd233, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
-                                         'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
-        ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
+        if not a.no_sds:
+            ins.begin_session(cd233, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
+                                             'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
+            ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
     ins.log('mock installation finished')
 
 
