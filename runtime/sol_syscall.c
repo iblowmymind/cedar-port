@@ -439,6 +439,10 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         if (rt_trace & TR_FILES && n != 28) rt_log("%sstat(\"%s\") = %d", n == 88 ? "l" : "", gstr(A(0)), r < 0 ? -errno : r);
         if (r < 0) goto err;
         if (n == 28 && SA(0) >= 0 && SA(0) < MAXFD && fd_is_pipe[SA(0)]) st.st_mode = (st.st_mode & ~S_IFMT) | S_IFIFO;
+        if (n == 28 && rt_xns_is(SA(0))) {   /* an XNS STREAMS device, as on Solaris */
+            st.st_mode = S_IFCHR | 0666;
+            st.st_rdev = makedev(54, (unsigned)SA(0));
+        }
         put_stat(A(1), &st);
         RET(0);
     }
@@ -448,6 +452,10 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         if (r == 0 && n != 217 && S_ISREG(st.st_mode) && is_self_exe(PATH(0))) st.st_size = rt_image_end - rt_image;
         if (r < 0) goto err;
         if (n == 217 && SA(0) >= 0 && SA(0) < MAXFD && fd_is_pipe[SA(0)]) st.st_mode = (st.st_mode & ~S_IFMT) | S_IFIFO;
+        if (n == 217 && rt_xns_is(SA(0))) {   /* an XNS STREAMS device, as on Solaris */
+            st.st_mode = S_IFCHR | 0666;
+            st.st_rdev = makedev(54, (unsigned)SA(0));
+        }
         put_stat64(A(1), &st);
         RET(0);
     }
@@ -1178,6 +1186,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     }
     case 190: CHK(kill(SA(0), sol2linux_sig(SA(1))));
     case 245: case 246: {   /* so_getsockopt(fd, lvl, opt, val, lenp) / so_setsockopt(fd, lvl, opt, val, len) */
+        if (rt_xns_is(SA(0))) { errno = ENOTSOCK; goto err; }   /* a STREAMS device, not a socket */
         int fd = SA(0), lvl = SA(1), opt = SA(2);
         struct stat st;
         if (fstat(fd, &st) < 0) goto err;
