@@ -51,7 +51,7 @@ jobs:
       - name: Fetch the GlobalView 2.1 CD from bitsavers
         run: |
           f=600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz
-          [ -s gvx21.iso.gz ] || for m in https://bitsavers.org https://bitsavers.trailing-edge.com http://www.bitsavers.org; do
+          [ -s gvx21.iso.gz ] || for m in https://bitsavers.trailing-edge.com https://bitsavers.org http://www.bitsavers.org; do
             curl -fL --retry 3 -o gvx21.iso.gz "$m/bits/Xerox/XSoft/GVX/$f" && break
           done
           ls -la gvx21.iso.gz

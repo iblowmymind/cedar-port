@@ -583,7 +583,11 @@ static __attribute__((noinline)) void run_on_stack(void *top, void (*fn)(void))
         "mov sp, x19\n\t"
         : : "r"(top), "r"(fn)
         : "x19", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
-          "x15", "x16", "x17", "x18", "x30", "memory", "cc",
+          "x15", "x16", "x17",
+#if !defined(__APPLE__)
+          "x18",          /* the platform register on Apple systems: never touched */
+#endif
+          "x30", "memory", "cc",
           "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
           "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
 #else
