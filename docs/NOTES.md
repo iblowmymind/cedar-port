@@ -233,3 +233,35 @@ already a Sun-style 8-bit screen (GVX_DISPLAY_MODE=proxy|xephyr|no).  The proxy'
 is mode 0777 because gvx.initiator runs as xwssysu, and DISPLAY is unix:N because
 gvx.initiator insists on host:N.  Separately, startgvx used to rewrite any local ":N"
 to unix:0; activation now patches it to keep the display number.
+
+## Printing
+
+Two working paths, both ending in a PDF at the job's paper size that is offered to the host's
+print dialog (macOS: PDFKit print panel; Linux: GTK print dialog when python3-gi/Poppler are
+there) or saved to ~/Desktop (`GVX_PRINT_ACTION=save|dialog|none`, `GVX_PRINT_DIR`).
+
+* **Local Printing (main path).** The HP LaserJet III print manager (`--printer` in
+  mockinstall picks another PCL engine) writes PCL to `/dev/bpp0`; the runtime opens
+  `/tmp/.gvx-printer/bpp0` (a FIFO, `GVX_PRINTER_DEV`) instead and answers the bpp ioctls.
+  `tools/gvx-printd.py` (started by the gvx wrapper, as the desktop user) cuts the stream into
+  jobs and renders them with `tools/pcl2pdf.py` (raster, compression 0-3/9, soft fonts, rules,
+  page size/orientation, `&l0H`/`&aG` ejects).  GlobalView images every page itself at 300 dpi
+  with its own Interpress fonts, so output matches the screen.  Printer fonts go into the
+  Local Printer's FNT folder (Printer File Directory > FNT > Edit Directory > copy fonts from
+  the CD's InterpressPrinterFonts through the Window to UNIX File System > Save Directory).
+  Paper: Printing System Administration > Display: Printer Media > Tray 1 medium (US Letter,
+  A4, Legal, ...); the Printing sheet's "Print on" then offers it.  Tested: Letter and A4.
+* **UNIX Printing (secondary).** GlobalView lists printers from lpsched's
+  `/var/spool/lp/system/pstatus` and `/etc/lp/printers/*/comment` (runtime remaps both into
+  `/opt/XSoft/GVX/lp/`, kept in step with the host's CUPS queues by `gvx-printers.sh`, plus a
+  virtual `GlobalView_PDF`), writes ^D-framed PostScript to /tmp and runs
+  `sh -c "LC_ALL=C;export LC_ALL;/usr/bin/lp -c -d<printer> -n1 <file>"`.  execve rewrites
+  `/usr/bin/lp`, `/usr/bin/cancel` and `lpstat` inside `sh -c` to the native shims.
+  `tools/gvx-lp.py` embeds the Xerox Type 1 fonts the job names (XeroxModern-000, ...;
+  copied by mockinstall from the 2.1 CD's PostScriptPrinterFonts, which carry a vendor header
+  before the PFB segments) so no interpreter substitutes Courier, then either hands the job to
+  the host's `lp` or converts it with Ghostscript to PDF and drops it in
+  `/tmp/.gvx-printer/jobs/` for gvx-printd (GlobalView runs lp as xwssysu).  Paper Size
+  Default = Letter (`GVX_PAPER`), A4/Legal/... are honoured from the job.
+* Fonts with no PostScript counterpart (Optima on the CD's samples) raise GlobalView's own
+  "Font Interrupt" sheet; on the Local Printer an Error Sheet lists substitutions.
