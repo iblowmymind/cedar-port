@@ -268,6 +268,9 @@ int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
     if (r < 0) { *res = r; return 1; }
     struct xpkt *p = wait_reply(fd, X_IOCREPLY);
     if (!p) { *res = -EIO; return 1; }
+    if (rt_trace & TR_FILES)
+        rt_log("XNS ioctl fd %d %#x (ic_cmd %#x, %u bytes) -> rval %d errno %u, %u bytes back", fd, cmd, c, outl,
+               (int)p->h.a, p->h.b, p->h.data_len);
     if (p->h.b) { *res = -(int)p->h.b; free_pkt(p); return 1; }
     switch (cmd) {
     case 0x5308: {
