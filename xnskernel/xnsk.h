@@ -120,6 +120,7 @@
 #define I_PLINK 0x5316
 #define I_PUNLINK 0x5317
 #define I_CANPUT 0x5322
+#define I_FDINSERT 0x5310
 /* open */
 #define MODOPEN 1
 #define CLONEOPEN 2
@@ -168,7 +169,7 @@ uint32_t k_allocq_pair(uint32_t rinit, uint32_t winit);
 void k_setq(uint32_t rq, uint32_t rinit, uint32_t winit);
 uint32_t k_cred(uint32_t uid, uint32_t gid);
 uint32_t k_gstr(const char *s);
-uint32_t k_native_qinit(rt_thunk_fn put, rt_thunk_fn srv);
+uint32_t k_native_qinit(rt_thunk_fn put, rt_thunk_fn srv, const char *name);
 static inline uint32_t RDQ(uint32_t q) { return (LD32(q + Q_FLAG) & QREADR) ? q : q - Q_SIZE; }
 static inline uint32_t WRQ(uint32_t q) { return (LD32(q + Q_FLAG) & QREADR) ? q + Q_SIZE : q; }
 static inline uint32_t OTHQ(uint32_t q) { return (LD32(q + Q_FLAG) & QREADR) ? q + Q_SIZE : q - Q_SIZE; }

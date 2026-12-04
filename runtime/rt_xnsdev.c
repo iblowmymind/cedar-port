@@ -157,6 +157,7 @@ int rt_xns_open(const char *dev, int oflag)
     free_pkt(p);
     if (err) { close(fd); return -err; }
     if (fd < MAXFD) { xs[fd].known = 1; xs[fd].id = id; }
+    if (oflag & (0x04 | 0x80)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);   /* O_NDELAY, O_NONBLOCK */
     if (rt_trace & TR_FILES) rt_log("open(/dev/%s): XNS stream %d on fd %d", dev, id, fd);
     return fd;
 }
@@ -305,3 +306,111 @@ int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
     free_pkt(p);
     return 1;
 }
+
+/* ------------------------------------------------------------------ host-buffer interface
+   for the native TLI library (rt_tli.c), which works on XNS streams directly */
+
+/* the next queued message without consuming it: 1 and its TPI primitive (-1 for a data
+   message), 0 if none is queued (nonblock), or -errno */
+int rt_xns_hpeek(int fd, int nonblock, uint32_t *prim)
+{
+    struct xpkt *p = next_msg(fd, nonblock);
+    if (!p) return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -(errno ? errno : EIO);
+    *prim = (uint32_t)-1;
+    if (p->h.op == X_MSG && p->h.a && p->coff == 0 && p->h.ctl_len >= 4)   /* big-endian TPI */
+        *prim = (uint32_t)p->ctl[0] << 24 | p->ctl[1] << 16 | p->ctl[2] << 8 | p->ctl[3];
+    unget(fd, p);
+    return 1;
+}
+
+/* getmsg into host buffers: *cl = -1 when the message has no control part (or it was
+   consumed by an earlier call); returns MORECTL|MOREDATA bits or -errno */
+int rt_xns_hgetmsg(int fd, int nonblock, void *ctl, int ctlmax, int *cl, void *data, int datamax, int *dl)
+{
+    struct xpkt *p = next_msg(fd, nonblock);
+    if (!p) return -(errno == EAGAIN || errno == EWOULDBLOCK ? EAGAIN : errno ? errno : EIO);
+    if (p->h.op == X_ERROR) { int e = p->h.a; free_pkt(p); return -(e ? e : EPROTO); }
+    int more = 0;
+    uint32_t c = p->h.ctl_len - p->coff, d = p->h.data_len - p->doff;
+    uint32_t nc = c < (uint32_t)ctlmax ? c : (uint32_t)ctlmax, nd = d < (uint32_t)datamax ? d : (uint32_t)datamax;
+    if (p->h.a && p->coff < p->h.ctl_len) { memcpy(ctl, p->ctl + p->coff, nc); *cl = nc; p->coff += nc; }
+    else *cl = -1;
+    if (nd) memcpy(data, p->data + p->doff, nd);
+    *dl = nd; p->doff += nd;
+    if (p->coff < p->h.ctl_len && p->h.a) more |= 1;
+    if (p->doff < p->h.data_len) more |= 2;
+    if (more) unget(fd, p); else free_pkt(p);
+    return more;
+}
+
+/* put a message back at the head of the queue (for TLI's look-ahead) */
+void rt_xns_hunget(int fd, const void *ctl, int cl, const void *data, int dl, int hipri)
+{
+    struct xpkt *p = calloc(1, sizeof *p);
+    p->h.op = X_MSG; p->h.a = cl >= 0 ? (hipri ? 2 : 1) : 0;
+    p->h.ctl_len = cl > 0 ? cl : 0; p->h.data_len = dl > 0 ? dl : 0;
+    p->ctl = malloc(p->h.ctl_len + 1); p->data = malloc(p->h.data_len + 1);
+    if (cl > 0) memcpy(p->ctl, ctl, cl);
+    if (dl > 0) memcpy(p->data, data, dl);
+    unget(fd, p);
+}
+
+int rt_xns_hputmsg(int fd, const void *ctl, int cl, const void *data, int dl, int hipri)
+{
+    return send_req(fd, X_PUTMSG, hipri && cl >= 0, 0, 0, 0, cl > 0 ? ctl : NULL, cl > 0 ? cl : 0,
+                    dl > 0 ? data : NULL, dl > 0 ? dl : 0);
+}
+
+/* simple STREAMS ioctls without data (I_FIND/I_PUSH take a module name): rval or -errno */
+int rt_xns_hioctl(int fd, uint32_t cmd, uint32_t arg, const char *name)
+{
+    int r = send_req(fd, X_IOCTL, cmd, arg, 0, 0, NULL, 0, name, name ? strlen(name) : 0);
+    if (r < 0) return r;
+    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
+    if (!p) return -EIO;
+    r = p->h.b ? -(int)p->h.b : (int)p->h.a;
+    free_pkt(p);
+    return r;
+}
+
+/* I_STR: buf holds len bytes in and up to max bytes back (*len updated); rval or -errno */
+int rt_xns_hstr(int fd, uint32_t ic_cmd, void *buf, int *len, int max)
+{
+    int r = send_req(fd, X_IOCTL, 0x5308, 0, ic_cmd, 0, NULL, 0, buf, *len > 0 ? *len : 0);
+    if (r < 0) return r;
+    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
+    if (!p) return -EIO;
+    if (rt_trace & TR_FILES)
+        rt_log("TLI ioctl fd %d (ic_cmd %#x, %d bytes) -> rval %d errno %u, %u bytes back", fd, ic_cmd, *len,
+               (int)p->h.a, p->h.b, p->h.data_len);
+    if (p->h.b) { r = -(int)p->h.b; free_pkt(p); return r; }
+    uint32_t n = p->h.data_len < (uint32_t)max ? p->h.data_len : (uint32_t)max;
+    memcpy(buf, p->data, n);
+    *len = n;
+    r = (int)p->h.a;
+    free_pkt(p);
+    return r;
+}
+
+/* I_FDINSERT: send ctl/data on fd with the driver read queue of resfd's stream stored at
+   offset off of the control part */
+int rt_xns_hfdinsert(int fd, int resfd, const void *ctl, int cl, const void *data, int dl, int off)
+{
+    int tid = rt_xns_is(resfd) ? stream_id(resfd) : 0;
+    if (!tid) return -EINVAL;
+    uint32_t n = 4 + cl + (dl > 0 ? dl : 0);
+    uint8_t *b = malloc(n);
+    uint32_t c = cl;
+    memcpy(b, &c, 4); memcpy(b + 4, ctl, cl);
+    if (dl > 0) memcpy(b + 4 + cl, data, dl);
+    int r = send_req(fd, X_IOCTL, 0x5310, tid, off, 0, NULL, 0, b, n);
+    free(b);
+    if (r < 0) return r;
+    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
+    if (!p) return -EIO;
+    r = p->h.b ? -(int)p->h.b : 0;
+    free_pkt(p);
+    return r;
+}
+
+int rt_xns_nonblocking(int fd) { return nonblocking(fd); }

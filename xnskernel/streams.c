@@ -394,7 +394,7 @@ static uint32_t native_stub(rt_thunk_fn fn)
     rt_add_import(a, fn);
     return a;
 }
-uint32_t k_native_qinit(rt_thunk_fn put, rt_thunk_fn srv)
+uint32_t k_native_qinit(rt_thunk_fn put, rt_thunk_fn srv, const char *name)
 {
     uint32_t qi = kmalloc(0x20);
     ST32(qi + QI_PUTP, put ? native_stub(put) : 0);
@@ -403,6 +403,11 @@ uint32_t k_native_qinit(rt_thunk_fn put, rt_thunk_fn srv)
     ST32(mi + MI_MAXPSZ, 0x7fffffff);
     ST32(mi + MI_HIWAT, 0x10000);
     ST32(mi + MI_LOWAT, 0x400);
+    /* mi_idname: modules look at their neighbours' names (courmux's dispmod checks the
+       queue above it) */
+    uint32_t nm = kmalloc(strlen(name) + 1);
+    strcpy((char *)G2H(nm), name);
+    ST32(mi + 4, nm);
     ST32(qi + QI_MINFO, mi);
     return qi;
 }

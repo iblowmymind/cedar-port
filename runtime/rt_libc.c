@@ -1196,6 +1196,31 @@ static uint32_t t_wait3(CPU *C)
     RETURN(p);
 }
 
+/* waitid(idtype, id, siginfo_t *, options): Solaris idtype P_PID 0, P_PGID 2, P_ALL 7;
+   options WEXITED 1, WTRAPPED 2, WSTOPPED 4, WCONTINUED 8, WNOHANG 0x40, WNOWAIT 0x80;
+   siginfo {si_signo, si_code, si_errno, si_pid @12, _cld {utime @16, status @20, stime @24}} */
+static uint32_t t_waitid(CPU *C)
+{
+    uint32_t idt = A(0), id = A(1), sip = A(2), o = A(3);
+    idtype_t lt = idt == 0 ? P_PID : idt == 2 ? P_PGID : P_ALL;
+    int lo = (o & 1 ? WEXITED : 0) | (o & 6 ? WSTOPPED : 0) | (o & 8 ? WCONTINUED : 0) |
+             (o & 0x40 ? WNOHANG : 0) | (o & 0x80 ? WNOWAIT : 0);
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    if (waitid(lt, id, &si, lo) < 0) return fail_errno(C, errno);
+    if (sip) {
+        memset(G2H(sip), 0, 128);
+        if (si.si_pid) {
+            ST32(sip, linux2sol_sig(si.si_signo));
+            ST32(sip + 4, si.si_code);   /* CLD_* codes are the same */
+            ST32(sip + 12, si.si_pid);
+            ST32(sip + 20, si.si_code == CLD_KILLED || si.si_code == CLD_DUMPED ? (uint32_t)linux2sol_sig(si.si_status)
+                                                                                  : (uint32_t)si.si_status);
+        }
+    }
+    RETURN(0);
+}
+
 /* ------------------------------------------------------------------ FLEXlm Y2K fix */
 /* FLEXlm 2.x l_date(char *expdate) checks a FEATURE expiration date "d-mon-y".  The
  * original takes a 2-digit year literally (05 -> 1905), so every expiring license written
@@ -1294,6 +1319,51 @@ static uint32_t t_gvx_timeStamp(CPU *C)
 }
 
 /* ------------------------------------------------------------------ registry */
+/* getopt(argc, argv, optstring) with the program's copy-relocated optarg/optind/opterr/optopt */
+static uint32_t optarg_addr, optind_addr, opterr_addr, optopt_addr;
+static uint32_t t_getopt(CPU *C)
+{
+    static int sp = 1;
+    int argc = (int)A(0);
+    uint32_t argv = A(1);
+    const char *opts = (const char *)G2H(A(2));
+    int ind = optind_addr ? (int)LD32(optind_addr) : 1;
+    if (sp == 1) {
+        if (ind >= argc || !LD32(argv + 4 * ind)) RETURN(-1);
+        const char *a = (const char *)G2H(LD32(argv + 4 * ind));
+        if (a[0] != '-' || a[1] == 0) RETURN(-1);
+        if (!strcmp(a, "--")) { if (optind_addr) ST32(optind_addr, ind + 1); RETURN(-1); }
+    }
+    uint32_t argp = LD32(argv + 4 * ind);
+    const char *a = (const char *)G2H(argp);
+    int c = (unsigned char)a[sp];
+    if (optopt_addr) ST32(optopt_addr, c);
+    const char *o = c == ':' ? NULL : strchr(opts, c);
+    int err = !opterr_addr || LD32(opterr_addr);
+    if (!o) {
+        if (err && opts[0] != ':') fprintf(stderr, "%s: illegal option -- %c\n", (const char *)G2H(LD32(argv)), c);
+        if (!a[++sp]) { ind++; sp = 1; }
+        if (optind_addr) ST32(optind_addr, ind);
+        RETURN('?');
+    }
+    if (o[1] == ':') {
+        if (a[sp + 1]) { if (optarg_addr) ST32(optarg_addr, argp + sp + 1); ind++; }
+        else if (++ind >= argc) {
+            if (err && opts[0] != ':')
+                fprintf(stderr, "%s: option requires an argument -- %c\n", (const char *)G2H(LD32(argv)), c);
+            sp = 1;
+            if (optind_addr) ST32(optind_addr, ind);
+            RETURN(opts[0] == ':' ? ':' : '?');
+        } else { if (optarg_addr) ST32(optarg_addr, LD32(argv + 4 * ind)); ind++; }
+        sp = 1;
+    } else {
+        if (!a[++sp]) { sp = 1; ind++; }
+        if (optarg_addr) ST32(optarg_addr, 0);
+    }
+    if (optind_addr) ST32(optind_addr, ind);
+    RETURN(c);
+}
+
 struct lthunk { const char *name; rt_thunk_fn fn; };
 static const struct lthunk lthunks[] = {
 #define T(n) {#n, t_##n}
@@ -1324,7 +1394,7 @@ static const struct lthunk lthunks[] = {
     T(___errno), T(setlocale), T(vprintf), T(openlog), T(syslog), T(_thr_main), T(_thr_keycreate),
     T(_thr_setspecific), T(_thr_getspecific), T(_thr_sigsetmask), T(ether_hostton), T(yp_get_default_domain),
     T(yp_all), T(yperr_string), T(ypprot_err), T(strtod), T(wait3),
-    {".stret1", t_stret}, {".stret2", t_stret}, {".stret4", t_stret}, {".stret8", t_stret},
+    {"getopt", t_getopt}, {"waitid", t_waitid}, {".stret1", t_stret}, {".stret2", t_stret}, {".stret4", t_stret}, {".stret8", t_stret},
     {"_mutex_init", t__mutex_op}, {"_mutex_lock", t__mutex_op}, {"_mutex_unlock", t__mutex_op},
     {"_setjmp", t_setjmp}, {"_longjmp", t_longjmp}, {"sigsetjmp", t_setjmp}, {"siglongjmp", t_longjmp},
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},
@@ -1333,11 +1403,12 @@ static const struct lthunk lthunks[] = {
 #undef T
     {0, 0}};
 
+rt_thunk_fn rt_find_tli_thunk(const char *name);
 rt_thunk_fn rt_find_libc_thunk(const char *name)
 {
     for (const struct lthunk *t = lthunks; t->name; t++)
         if (!strcmp(t->name, name)) return t->fn;
-    return 0;
+    return rt_find_tli_thunk(name);
 }
 
 void rt_libc_init(CPU *C)
@@ -1352,6 +1423,10 @@ void rt_libc_init(CPU *C)
             hfile[0] = stdin; hfile[1] = stdout; hfile[2] = stderr;
         } else if (!strcmp(c->name, "__ctype") || !strcmp(c->name, "_ctype")) init_ctype(c->addr);
         else if (!strcmp(c->name, "errno")) errno_addr = c->addr;
+        else if (!strcmp(c->name, "optarg")) optarg_addr = c->addr;
+        else if (!strcmp(c->name, "optind")) { optind_addr = c->addr; ST32(optind_addr, 1); }
+        else if (!strcmp(c->name, "opterr")) { opterr_addr = c->addr; ST32(opterr_addr, 1); }
+        else if (!strcmp(c->name, "optopt")) optopt_addr = c->addr;
     }
     (void)C;
 }

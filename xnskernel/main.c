@@ -443,6 +443,25 @@ static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data)
     case I_SRDOPT: s->rdopt = h->b; send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0); return;
     case I_GRDOPT: send_pkt(s, X_IOCREPLY, s->rdopt, 0, NULL, 0, NULL, 0); return;
     case I_CANPUT: send_pkt(s, X_IOCREPLY, 1, 0, NULL, 0, NULL, 0); return;
+    case I_FDINSERT: {
+        /* putmsg with the read queue pointer of another stream's driver stored into the
+           control part (b = that stream, c = offset, d = high priority); the client sends
+           the control part as [u32 ctl_len][ctl][data].  TLI t_accept uses it to pass the
+           accepting stream in T_CONN_RES. */
+        int tid = h->b;
+        uint32_t off = h->c, cl = h->data_len >= 4 ? *(const uint32_t *)data : 0;
+        if (tid <= 0 || tid >= 512 || !streams[tid].used || 4 + cl > h->data_len || off + 4 > cl || (off & 3)) break;
+        const uint8_t *ctl = data + 4, *dat = ctl + cl;
+        uint32_t dl = h->data_len - 4 - cl;
+        uint32_t mp = mk_data(ctl, cl, h->d ? M_PCPROTO : M_PROTO);
+        ST32(LD32(mp + B_RPTR) + off, streams[tid].drvq);
+        if (dl) ST32(mp + B_CONT, mk_data(dat, dl, M_DATA));
+        rt_log("xnsk: I_FDINSERT on stream %d (%s): read queue of stream %d (%s) at offset %u",
+               s->id, s->drv->name, tid, streams[tid].drv->name, off);
+        k_putnext(WRQ(s->head), mp);
+        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
+        return;
+    }
     case 0x58494400: send_pkt(s, X_IOCREPLY, s->id, 0, NULL, 0, NULL, 0); return;   /* 'XID': stream id */
     }
     send_pkt(s, X_IOCREPLY, (uint32_t)-1, 22, NULL, 0, NULL, 0);
@@ -642,7 +661,7 @@ static uint32_t le_wput(CPU *C)
 
 static void le_install(void)
 {
-    uint32_t rinit = k_native_qinit(le_rput, NULL), winit = k_native_qinit(le_wput, NULL);
+    uint32_t rinit = k_native_qinit(le_rput, NULL, "le"), winit = k_native_qinit(le_wput, NULL, "le");
     /* open/close procedures */
     extern uint32_t rt_find_free(uint32_t, uint32_t, uint32_t);
     uint32_t ostub = rt_find_free(0x2000, 0x40000000u, 0x2000);
@@ -674,8 +693,8 @@ void rt_native_main(CPU *C, int argc, char **argv)
     }
     signal(SIGPIPE, SIG_IGN);
     kern_init();
-    head_rinit = k_native_qinit(head_rput, NULL);
-    head_winit = k_native_qinit(head_wput, NULL);
+    head_rinit = k_native_qinit(head_rput, NULL, "strrhead");
+    head_winit = k_native_qinit(head_wput, NULL, "strwhead");
     static const char *mods[] = {"courmux", "xr", "pexti", "pextim_xpe", "xpe_xr", "xs_xr", "xecho_xr", "nulls", NULL};
     for (int i = 0; mods[i]; i++) {
         char p[512];

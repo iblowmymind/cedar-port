@@ -153,7 +153,7 @@ static uint32_t tim_rput(CPU *C)
 
 void timod_install(void)
 {
-    uint32_t rinit = k_native_qinit(tim_rput, NULL), winit = k_native_qinit(tim_wput, NULL);
+    uint32_t rinit = k_native_qinit(tim_rput, NULL, "timod"), winit = k_native_qinit(tim_wput, NULL, "timod");
     uint32_t stub = rt_find_free(0x2000, 0x40000000u, 0x2000);
     rt_map_fixed(stub, 0x2000, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     rt_add_import(stub, tim_open);

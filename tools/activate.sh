@@ -148,9 +148,34 @@ fi
 # XNS: the STREAMS host for the Solaris XNS drivers (what loading them into the kernel
 # at boot does on Solaris); built by tools/build_xnskernel.py
 if [ -x "$ROOT/opt/XSoft/GVX/native/xnskernel" ] && [ -d "$ROOT/kernel/drv" ]; then
+    for i in 1 2 3 4 5; do   # a host that is shutting down
+        [ -S /tmp/.xnskernel ] || ! pgrep -x xnskernel >/dev/null 2>&1 || break; sleep 1
+    done
     if ! pgrep -x xnskernel >/dev/null 2>&1; then
+        # XNS daemons bound to an earlier host (they ignore SIGTERM, like on Solaris)
+        pkill -9 -f '/opt/XSoft/Comm/bin/(xnsstart|tihelper)' 2>/dev/null || true
         GVX_LOG=/opt/XSoft/logs/xnskernel.log "$ROOT/opt/XSoft/GVX/native/xnskernel" \
             -d "$ROOT/kernel/drv" -a /opt/XSoft/Comm/bin/install.ap </dev/null >/dev/null 2>&1 || echo "warning: xnskernel did not start"
+    fi
+    # The XNS userland, as /opt/XSoft/Comm/bin/xnssetup.csh configures it on Solaris: an
+    # xnsup script (from xnsup.awk) that starts xnsstart on the network interface and
+    # tihelper with the default domain and organization.  The loopback interface "le0"
+    # served by xnskernel stands in for the Ethernet.  The host loads install.ap itself, so
+    # autopush(1M) has nothing left to do.
+    COMM=/opt/XSoft/Comm/bin
+    XNS_DOMAIN=${GVX_XNS_DOMAIN:-Home}; XNS_ORG=${GVX_XNS_ORG:-Xerox}
+    if [ -f $COMM/xnsup.awk ] && ! grep -q "\"default domain\" \"$XNS_DOMAIN\"" $COMM/xnsup 2>/dev/null; then
+        printf '0 le \n%s\n%s\n' "$XNS_DOMAIN" "$XNS_ORG" > /tmp/xnsup.tmp
+        awk -f $COMM/xnsup.awk /tmp/xnsup.tmp > $COMM/xnsup && chmod 755 $COMM/xnsup
+        rm -f /tmp/xnsup.tmp
+    fi
+    if [ ! -x /usr/sbin/autopush ]; then
+        printf '#!/bin/sh\n# autopush(1M): the xnskernel STREAMS host applies autopush configurations itself\nexit 0\n' > /usr/sbin/autopush
+        chmod 755 /usr/sbin/autopush
+    fi
+    if [ -x $COMM/xnsup ] && ! pgrep -f "$COMM/tihelper" >/dev/null 2>&1; then
+        (cd / && GVX_LOG=/opt/XSoft/logs/xnsup.log setsid /bin/csh -f $COMM/xnsup </dev/null >>/opt/XSoft/logs/xnsup.log 2>&1 &)
+        echo "XNS: xnsup started (domain $XNS_DOMAIN, organization $XNS_ORG; log /opt/XSoft/logs/xnsup.log)"
     fi
 fi
 

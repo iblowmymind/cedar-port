@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 RT = os.path.join(REPO, 'runtime')
 XK = os.path.join(REPO, 'xnskernel')
-RT_SRC = ['rt_core.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c', 'rt_modules.c', 'rt_debug.c', 'rt_xnsdev.c']
+RT_SRC = ['rt_core.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c', 'rt_modules.c', 'rt_debug.c', 'rt_xnsdev.c', 'rt_tli.c']
 DRIVERS = ['courmux', 'xr', 'pexti', 'pextim_xpe', 'xpe_xr', 'xs_xr', 'xecho_xr', 'nulls']
 
 
