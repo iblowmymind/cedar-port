@@ -107,8 +107,8 @@ static uint32_t t_mmap(CPU *C)
 static uint32_t t_msync(CPU *C) { RETURN(msync(G2H(A(0) & ~0xfffu), A(1) + (A(0) & 0xfff), MS_SYNC) < 0 ? -1 : 0); }
 static uint32_t t_setpgrp(CPU *C) { uint32_t pc = C->w[7] + 8; C->w[0] = 1; sysc(C, 39, NULL); return pc; }
 static uint32_t t_getpgid(CPU *C) { uint32_t pc = C->w[7] + 8; C->w[1] = C->w[0]; C->w[0] = 4; if (sysc(C, 39, NULL) < 0) C->w[0] = -1; return pc; }
-static uint32_t t_seteuid(CPU *C) { if (rt_priv_ok(seteuid(A(0))) < 0) return fail_errno(C, errno); RETURN(0); }
-static uint32_t t_setegid(CPU *C) { if (rt_priv_ok(setegid(A(0))) < 0) return fail_errno(C, errno); RETURN(0); }
+static uint32_t t_seteuid(CPU *C) { if (rt_seteuid(A(0)) < 0) return fail_errno(C, errno); RETURN(0); }
+static uint32_t t_setegid(CPU *C) { if (rt_setegid(A(0)) < 0) return fail_errno(C, errno); RETURN(0); }
 static uint32_t t_truncate(CPU *C) { char b[4096]; if (truncate(rt_path(A(0), b, sizeof b), A(1)) < 0) return fail_errno(C, errno); RETURN(0); }
 static uint32_t t_ftruncate(CPU *C) { if (ftruncate(SA(0), A(1)) < 0) return fail_errno(C, errno); RETURN(0); }
 static uint32_t t_lockf(CPU *C) { if (lockf(SA(0), SA(1), SA(2)) < 0) return fail_errno(C, errno); RETURN(0); }

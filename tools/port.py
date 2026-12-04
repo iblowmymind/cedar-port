@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
 port.py - replace the SPARC/Solaris executables of a mock-installed GVX tree with
-natively built (statically translated) Linux x86-64 executables.
+natively built (statically translated) executables for this host.
 
   port.py --root ROOT --build BUILD [--only NAME ...] [--list]
 
 Each SPARC ELF executable is translated with translator/build.py into BUILD/<relpath>
 and installed at its original location with the original mode and ownership.  The
-original SPARC file is preserved under ROOT/../sparc-originals/<relpath>.
+original SPARC file is preserved under ROOT/.sparc-originals/<relpath>.
 """
 import argparse, os, shutil, subprocess, sys
 
@@ -32,13 +32,18 @@ def main():
     ap.add_argument('--list', action='store_true')
     a = ap.parse_args()
     root = os.path.abspath(a.root)
-    orig_root = os.path.join(os.path.dirname(root), 'sparc-originals')
+    # the original SPARC files: kept inside the install (ROOT/.sparc-originals); trees
+    # ported before that keep them beside it (ROOT/../sparc-originals)
+    orig_root = os.path.join(root, '.sparc-originals')
+    old = os.path.join(os.path.dirname(root), 'sparc-originals')
+    if not os.path.isdir(orig_root) and os.path.isdir(old):
+        orig_root = old
     todo = []
     for dp, dns, fns in os.walk(root):
         # GlobalView's NS filing system (system/ns) holds its own files, catalogued with
         # their sizes; SPARC programs stored there (helpers that applications copy out and
         # start) stay SPARC and run through the sparcexec binfmt handler
-        dns[:] = [d for d in dns if not (os.path.basename(dp) == 'system' and d == 'ns')]
+        dns[:] = [d for d in dns if not (os.path.basename(dp) == 'system' and d == 'ns') and d != '.sparc-originals']
         for fn in fns:
             p = os.path.join(dp, fn)
             if os.path.islink(p):
@@ -70,7 +75,10 @@ def main():
             continue
         tmp = dst + '.new'
         shutil.copy2(out, tmp)
-        os.chown(tmp, st.st_uid, st.st_gid)
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError:
+            pass
         os.chmod(tmp, st.st_mode & 0o7777)
         os.replace(tmp, dst)
         print(f'   installed native {rel} (mode {st.st_mode & 0o7777:o})')

@@ -768,6 +768,43 @@ static int fix_status(int st)
 
 static const char *scname(int n);
 
+/* Virtual credentials (GVX_FAKEROOT, set in relocatable installs run by an ordinary
+   user).  GlobalView's initiator is installed setuid root and switches to the xwssysu
+   account before starting GlobalView; it refuses to run unless its effective uid is 0.
+   The runtime keeps Solaris uids and gids for the guest instead of the host's: a process
+   starts as a setuid-root program would (real ids the user's, effective and saved 0),
+   setuid/seteuid/setgid/setegid change them with Solaris rules, and exec passes them on
+   (GVX_VCRED).  Host permissions are unaffected: the host process stays the user's. */
+static int vc_on;
+static uint32_t vc_ruid, vc_euid, vc_suid, vc_rgid, vc_egid, vc_sgid;
+static void vcred_init(void)
+{
+    const char *f = getenv("GVX_FAKEROOT");
+    if (!f || !*f || !strcmp(f, "0") || geteuid() == 0) return;
+    vc_on = 1;
+    const char *v = getenv("GVX_VCRED");
+    if (v && sscanf(v, "%u:%u:%u:%u", &vc_ruid, &vc_euid, &vc_rgid, &vc_egid) == 4) {
+        vc_suid = vc_euid; vc_sgid = vc_egid;   /* exec of a program that is not setuid */
+        return;
+    }
+    vc_ruid = getuid(); vc_euid = vc_suid = 0;
+    vc_rgid = getgid(); vc_egid = vc_sgid = 0;
+}
+static int vc_setuid(uint32_t u, int eff_only)
+{
+    if (vc_euid == 0 && !eff_only) { vc_ruid = vc_euid = vc_suid = u; return 0; }
+    if (vc_euid == 0 || u == vc_ruid || u == vc_suid) { vc_euid = u; return 0; }
+    errno = EPERM; return -1;
+}
+static int vc_setgid(uint32_t g, int eff_only)
+{
+    if (vc_euid == 0 && !eff_only) { vc_rgid = vc_egid = vc_sgid = g; return 0; }
+    if (vc_euid == 0 || g == vc_rgid || g == vc_sgid) { vc_egid = g; return 0; }
+    errno = EPERM; return -1;
+}
+int rt_seteuid(uint32_t u) { return vc_on ? vc_setuid(u, 1) : rt_priv_ok(seteuid(u)); }
+int rt_setegid(uint32_t g) { return vc_on ? vc_setgid(g, 1) : rt_priv_ok(setegid(g)); }
+
 int rt_priv_ok(int r)
 {
     if (r < 0 && errno == EPERM && geteuid() != 0) return 0;
@@ -965,10 +1002,10 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         r0 = (uint32_t)((uint64_t)r >> 32); r1 = (uint32_t)r; goto ok2;
     }
     case 20: r0 = getpid(); r1 = getppid(); goto ok2;
-    case 23: PCHK(setuid(A(0)));
-    case 24: r0 = getuid(); r1 = geteuid(); goto ok2;
-    case 47: r0 = getgid(); r1 = getegid(); goto ok2;
-    case 46: PCHK(setgid(A(0)));
+    case 23: if (vc_on) CHK(vc_setuid(A(0), 0)); PCHK(setuid(A(0)));
+    case 24: if (vc_on) { r0 = vc_ruid; r1 = vc_euid; goto ok2; } r0 = getuid(); r1 = geteuid(); goto ok2;
+    case 47: if (vc_on) { r0 = vc_rgid; r1 = vc_egid; goto ok2; } r0 = getgid(); r1 = getegid(); goto ok2;
+    case 46: if (vc_on) CHK(vc_setgid(A(0), 0)); PCHK(setgid(A(0)));
     case 27: RET(alarm(A(0)));
     case 29: pause(); errno = EINTR; goto err;
     case 30: {
@@ -1306,6 +1343,13 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         static char shcmd[8192];
         if (argv[0] && argv[1] && argv[2] && !strcmp(argv[1], "-c") && strlen(argv[2]) < 4096) {
             if (rt_rewrite_cmd(argv[2], shcmd, sizeof shcmd)) argv[2] = shcmd;
+        }
+        /* virtual credentials for the new program */
+        static char vcenv[96];
+        if (vc_on) {
+            snprintf(vcenv, sizeof vcenv, "GVX_VCRED=%u:%u:%u:%u", vc_ruid, vc_euid, vc_rgid, vc_egid);
+            for (i = 0; envp[i] && strncmp(envp[i], "GVX_VCRED=", 10); i++) ;
+            if (i < 510) { if (!envp[i]) envp[i + 1] = 0; envp[i] = vcenv; }
         }
         /* PATH for host shells: install-root directories the host does not have */
         static char pathenv[4096];
@@ -1801,6 +1845,7 @@ void rt_host_init(int argc, char **argv)
 {
     groot = getenv("GVX_ROOT");
     if (groot && !*groot) groot = NULL;
+    vcred_init();
     rt_guest_execname = getenv("GVX_EXECNAME");
     (void)argc; (void)argv;
 }

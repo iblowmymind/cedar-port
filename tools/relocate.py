@@ -55,6 +55,7 @@ def relocate(root):
         if new == text:
             continue
         mode = os.stat(p).st_mode & 0o7777
+        os.chmod(p, mode | 0o200)          # installed read-only (555) scripts
         with open(p, 'wb') as f:
             f.write(new.encode('latin1'))
         os.chmod(p, mode)
