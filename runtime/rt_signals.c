@@ -23,6 +23,7 @@
 #include <sys/mman.h>
 
 #define NSOLSIG 46
+static int nbrk;   /* GVX_BREAK breakpoints (see below) */
 /* Solaris -> Linux signal numbers */
 static const int s2l[NSOLSIG] = {
     0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, 0 /*EMT*/, SIGFPE, SIGKILL, SIGBUS, SIGSEGV,
@@ -139,7 +140,7 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
     errno = saved_errno;
 }
 
-void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = 0; }
+void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = nbrk ? 1 : 0; }
 
 /* ------------------------------------------------------------------ guest frame */
 /* ucontext offsets (Solaris 2.6, 32-bit SPARC) */
@@ -274,9 +275,44 @@ static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32
     return rt_sync_target;
 }
 
+/* GVX_BREAK=sym|0xaddr[,...]: log a guest backtrace whenever execution reaches one of
+ * these addresses at a translated safe point (function entries, loop heads). */
+#define MAXBRK 16
+static uint32_t brk_pc[MAXBRK];
+static void break_init(void)
+{
+    extern const uint32_t rt_nsym;
+    extern const struct rt_sym rt_syms[];
+    const char *b = getenv("GVX_BREAK");
+    if (!b) return;
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s", b);
+    for (char *t = strtok(buf, ","); t && nbrk < MAXBRK; t = strtok(NULL, ",")) {
+        uint32_t a = 0;
+        if (t[0] == '0' && t[1] == 'x') a = strtoul(t, NULL, 16);
+        else for (uint32_t i = 0; i < rt_nsym; i++) if (!strcmp(rt_syms[i].name, t)) { a = rt_syms[i].pc; break; }
+        if (a) { brk_pc[nbrk++] = a; rt_log("breakpoint %s at %08x", t, a); }
+    }
+    if (nbrk) rt_cpu.sigpending = 1;
+}
+
 uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
 {
     C->sigpending = 0;
+    if (nbrk) {
+        C->sigpending = 1;   /* keep polling */
+        for (int i = 0; i < nbrk; i++)
+            if (resume_pc == brk_pc[i]) {
+                C->pc = resume_pc;
+                const char *filt = getenv("GVX_BREAK_STR");
+                uint32_t a = C->w[0];
+                int printable = a > 0x10000 && rt_is_mapped(a, 1);
+                for (int k = 0; printable && k < 64 && LDU8(a + k); k++) if (LDU8(a + k) < 32 || LDU8(a + k) > 126) printable = 0;
+                if (filt && (!printable || !strstr(gstr(a), filt))) continue;
+                if (printable) rt_log("breakpoint %08x: o0 = \"%.200s\"", resume_pc, gstr(a));
+                rt_backtrace(C, "breakpoint");
+            }
+    }
     for (int s = 1; s < NSOLSIG; s++) {
         uint32_t bit = 1u << ((s - 1) % 32);
         volatile uint32_t *pw = &pending[(s - 1) / 32];
@@ -286,7 +322,7 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
         uint32_t r = deliver(C, s, &pinfo[s], resume_pc, 0, 0);
         if (r != resume_pc) return r;
     }
-    if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1]) C->sigpending = 1;
+    if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1] || nbrk) C->sigpending = 1;
     return resume_pc;
 }
 
@@ -370,4 +406,5 @@ void rt_signals_init(CPU *C)
     stack_t ss = {.ss_sp = hstack, .ss_size = sizeof hstack, .ss_flags = 0};
     sigaltstack(&ss, NULL);
     for (int s = 1; s < NSOLSIG; s++) install_host(s);
+    break_init();
 }

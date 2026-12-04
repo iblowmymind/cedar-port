@@ -375,7 +375,9 @@ static uint32_t t_fopen(CPU *C)
 {
     char b[4096];
     const char *p = rt_path(A(0), b, sizeof b);
-    FILE *f = fopen(p, gstr(A(1)));
+    extern int rt_open_special(const char *p);
+    int sfd = rt_open_special(p);
+    FILE *f = sfd >= 0 ? fdopen(sfd, "r") : fopen(p, gstr(A(1)));
     if (rt_trace & TR_FILES) rt_log("fopen(\"%s\", \"%s\") = %p", p, gstr(A(1)), (void *)f);
     if (!f) return fail_errno(C, errno);
     if (!extra_files) { extra_files = rt_gmalloc(16 * MAXF); memset(G2H(extra_files), 0, 16 * MAXF); }
@@ -605,6 +607,7 @@ static uint32_t t_getservbyname(CPU *C)
 }
 
 /* ------------------------------------------------------------------ processes */
+const char *rt_sol_exec_path(const char *p);
 static uint32_t t_execv(CPU *C)
 {
     char b[4096];
@@ -612,7 +615,7 @@ static uint32_t t_execv(CPU *C)
     int i;
     for (i = 0; i < 255 && LD32(A(1) + 4 * i); i++) argv[i] = (char *)gstr(LD32(A(1) + 4 * i));
     argv[i] = 0;
-    const char *p = rt_path(A(0), b, sizeof b);
+    const char *p = rt_sol_exec_path(rt_path(A(0), b, sizeof b));
     if (rt_trace) rt_log("execv(\"%s\")", p);
     fflush(NULL);
     execve(p, argv, host_env_from_guest());
@@ -625,7 +628,7 @@ static uint32_t t_execl(CPU *C)
     int i;
     for (i = 0; i < 255; i++) { uint32_t a = garg(C, 1 + i); if (!a) break; argv[i] = (char *)gstr(a); }
     argv[i] = 0;
-    const char *p = rt_path(A(0), b, sizeof b);
+    const char *p = rt_sol_exec_path(rt_path(A(0), b, sizeof b));
     if (rt_trace) rt_log("execl(\"%s\")", p);
     fflush(NULL);
     execve(p, argv, host_env_from_guest());
@@ -636,7 +639,7 @@ static uint32_t t_system(CPU *C)
     if (!A(0)) RETURN(1);
     fflush(NULL);
     pid_t p = fork();
-    if (p == 0) { execle("/bin/sh", "sh", "-c", gstr(A(0)), (char *)0, host_env_from_guest()); _exit(127); }
+    if (p == 0) { execle(rt_sol_exec_path("/bin/sh"), "sh", "-c", gstr(A(0)), (char *)0, host_env_from_guest()); _exit(127); }
     int st;
     waitpid(p, &st, 0);
     RETURN(st);

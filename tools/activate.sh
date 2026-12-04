@@ -7,7 +7,15 @@ set -e
 ROOT=$(cd "${1:?usage: activate.sh ROOT}" && pwd)
 
 mkdir -p /opt
-ln -sfn "$ROOT/opt/XSoft" /opt/XSoft
+# /opt/XSoft must *be* the install (GVX resolves paths with /bin/pwd and expects
+# /opt/XSoft/..., as on Solaris where the installer created a real directory):
+# bind-mount the mock root there; fall back to a symlink if mounting is impossible.
+if mountpoint -q /opt/XSoft 2>/dev/null; then umount /opt/XSoft; fi
+[ -L /opt/XSoft ] && rm -f /opt/XSoft
+mkdir -p /opt/XSoft
+if ! mount --bind "$ROOT/opt/XSoft" /opt/XSoft 2>/dev/null; then
+    rmdir /opt/XSoft && ln -sfn "$ROOT/opt/XSoft" /opt/XSoft
+fi
 ln -sfn /opt/XSoft /XSoft
 ln -sfn "$ROOT/xws" /xws
 [ -e "$ROOT/opt/XSoft/GVX/msfilters" ] && ln -sfn /opt/XSoft/GVX/msfilters /wfw
@@ -69,6 +77,19 @@ while read t id key mode uid gid n; do
 done
 IPCSEOF
 chmod 755 /usr/local/sunos/bin/ipcs
+
+# Solaris /bin/sh (Bourne shell) semantics for "sh -c" commands spawned by GVX: a failing
+# special built-in such as cd aborts the non-interactive shell.  The runtime runs this in
+# place of /bin/sh for translated programs.
+cat > /usr/local/sunos/bin/sh <<'SHEOF'
+#!/bin/dash
+if [ "$1" = "-c" ] && [ $# -ge 2 ]; then
+    shift; __solaris_cmd=$1; shift; export __solaris_cmd
+    exec /bin/dash -c 'cd() { command cd "$@" || exit 1; }; unset -f __x 2>/dev/null; eval "$__solaris_cmd"' sh "$@"
+fi
+exec /bin/dash "$@"
+SHEOF
+chmod 755 /usr/local/sunos/bin/sh
 
 # stale PCR symbol-table files from earlier runs (XWSScript removes its own)
 rm -f /tmp/ILsymtab.pid* 2>/dev/null || true

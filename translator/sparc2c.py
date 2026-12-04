@@ -237,6 +237,15 @@ class Translator:
                         self.mark_cont(r, end, a + 12, labels, work)
                     break
                 if x.kind == 'jmpl':
+                    if x.rd == 0 and not x.i and not x.is_ret():
+                        for t in self.reltable_targets(a, x):
+                            if r <= t < end:
+                                labels.add(t)
+                                self.entries[r].add(t)
+                                if reach.get(t) != 's':
+                                    work.append(t)
+                            else:
+                                self.add_entry(t, 'reltable')
                     if x.rd != 0:
                         self.mark_cont(r, end, a + 8, labels, work)
                         nx = self.insn(a + 8)
@@ -262,6 +271,75 @@ class Translator:
                 labels.add(a + 8)
                 a += 8
                 continue
+
+    def const_of(self, a, reg, limit=24):
+        """Value of `reg` computed by sethi + or/add shortly before address a, or None."""
+        lo = None
+        for k in range(1, limit):
+            y = self.insn(a - 4 * k)
+            if y is None or not y.valid:
+                return None
+            if y.kind == 'alu' and y.name in ('or', 'add') and y.rd == reg and y.i:
+                if y.rs1 == reg or lo is None:
+                    lo = (y.name, y.imm, y.rs1)
+                    if y.rs1 != reg:
+                        reg = y.rs1
+                    continue
+            if y.kind == 'sethi' and y.rd == reg:
+                v = y.imm
+                if lo:
+                    v = (v + lo[1]) & 0xffffffff if lo[0] == 'add' else v | (lo[1] & 0x3ff)
+                return v
+            if y.rd == reg and y.kind in ('alu', 'mem', 'sethi') and y.kind != 'nop':
+                return None
+        return None
+
+    def reltable_targets(self, a, x):
+        """Switch dispatch through a table of offsets relative to its base:
+             sethi %hi(T),rB ; add rB,%lo(T),rB ; cmp rI,N ; bgu dflt ; sll rI,2,rI
+             ld [rI + rB], rO ; jmp rO + rB"""
+        out = []
+        for base, off in ((x.rs1, x.rs2), (x.rs2, x.rs1)):
+            ld_at = None
+            for k in range(1, 12):
+                y = self.insn(a - 4 * k)
+                if y is None:
+                    break
+                if y.kind == 'mem' and y.name == 'ld' and y.rd == off and not y.i and base in (y.rs1, y.rs2):
+                    ld_at = a - 4 * k
+                    break
+                if y.rd == off and y.kind in ('alu', 'mem', 'sethi'):
+                    break
+            if ld_at is None:
+                continue
+            T = self.const_of(ld_at, base)
+            if T is None:
+                continue
+            n = None
+            for k in range(1, 16):
+                y = self.insn(ld_at - 4 * k)
+                if y is None:
+                    break
+                if y.kind == 'alu' and y.name == 'subcc' and y.rd == 0 and y.i:
+                    nb = self.insn(ld_at - 4 * k + 4)
+                    if nb is not None and nb.kind == 'bicc' and nb.cond in (4, 12):   # bleu / bgu
+                        n = y.imm + 1
+                    break
+            cnt = n if n and 0 < n <= 4096 else 512
+            for i in range(cnt):
+                b = self.img.elf.read(T + 4 * i, 4)
+                if b is None:
+                    break
+                t = (T + struct.unpack('>i', b)[0]) & 0xffffffff
+                if t & 3 or not self.img.in_text(t):
+                    if n is None:
+                        break
+                    continue
+                out.append(t)
+            if out:
+                self.warnings['reltable'] += 1
+                return out
+        return out
 
     def mark_cont(self, r, end, c, labels, work):
         if r <= c < end:

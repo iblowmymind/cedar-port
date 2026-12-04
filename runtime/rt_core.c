@@ -522,8 +522,10 @@ static void parse_trace(void)
 {
     const char *t = getenv("GVX_TRACE");
     if (!t) return;
-    if (strstr(t, "calls")) rt_trace |= TR_CALLS;
-    if (strstr(t, "syscalls")) rt_trace |= TR_SYSCALLS;
+    char tb[256];
+    snprintf(tb, sizeof tb, ",%s,", t);
+    if (strstr(tb, ",calls,")) rt_trace |= TR_CALLS;
+    if (strstr(tb, ",syscalls,")) rt_trace |= TR_SYSCALLS;
     if (strstr(t, "signals")) rt_trace |= TR_SIGNALS;
     if (strstr(t, "mmap")) rt_trace |= TR_MMAP;
     if (strstr(t, "thunks")) rt_trace |= TR_THUNKS;

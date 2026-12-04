@@ -83,6 +83,15 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
 
 #define PATH(i) rt_path(A(i), pbuf##i, sizeof pbuf##i)
 
+/* Programs exec'ed by the guest: /bin/sh must behave like the Solaris Bourne shell */
+const char *rt_sol_exec_path(const char *p)
+{
+    static const char solsh[] = "/usr/local/sunos/bin/sh";
+    if (!strcmp(p, "/bin/sh") || !strcmp(p, "/sbin/sh") || !strcmp(p, "/usr/bin/sh"))
+        if (access(solsh, X_OK) == 0) return solsh;
+    return p;
+}
+
 /* The guest's own executable is the original SPARC ELF (embedded in this binary):
  * PCR's incremental loader reads its symbol table from argv[0]. */
 extern const uint8_t rt_image[], rt_image_end[];
@@ -99,6 +108,40 @@ static int is_self_exe(const char *p)
     struct stat st;
     return stat(p, &st) == 0 && st.st_ino == sst.st_ino && st.st_dev == sst.st_dev;
 }
+/* /etc/mnttab: Solaris mount table ("special\tmount_point\tfstype\toptions\ttime"),
+ * generated from the live Linux mounts; local disk file systems appear as ufs. */
+static int open_mnttab(void)
+{
+    FILE *m = fopen("/proc/self/mounts", "r");
+    int fd = memfd_create("mnttab", 0);
+    if (fd < 0 || !m) { if (m) fclose(m); return -1; }
+    char dev[512], dir[512], type[64], opts[512];
+    char line[2048];
+    long now = (long)time(NULL);
+    while (fscanf(m, "%511s %511s %63s %511s %*d %*d", dev, dir, type, opts) == 4) {
+        const char *st = type;
+        if (!strcmp(type, "ext2") || !strcmp(type, "ext3") || !strcmp(type, "ext4") || !strcmp(type, "xfs") ||
+            !strcmp(type, "btrfs") || !strcmp(type, "overlay") || !strcmp(type, "zfs") || !strcmp(type, "virtiofs") ||
+            !strcmp(type, "9p"))
+            st = "ufs";
+        else if (!strncmp(type, "nfs", 3)) st = "nfs";
+        else if (!strcmp(type, "proc")) st = "proc";
+        else if (!strcmp(type, "tmpfs")) st = "tmpfs";
+        else continue;   /* sysfs, cgroup, devpts ... have no Solaris counterpart worth listing */
+        int n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%ld\n", dev, dir, st, opts, now);
+        if (write(fd, line, n) != n) break;
+    }
+    fclose(m);
+    lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+int rt_open_special(const char *p)
+{
+    if (!strcmp(p, "/etc/mnttab")) return open_mnttab();
+    return -1;
+}
+
 static int open_self_image(void)
 {
     int fd = memfd_create("guest-image", 0);
@@ -266,6 +309,19 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     int e = 0;
     if (rt_trace & TR_SYSCALLS)
         rt_log("syscall %u %s(%#x, %#x, %#x, %#x, %#x) pc=%08x", n, scname(n), A(0), A(1), A(2), A(3), A(4), pc);
+    if (rt_trace & TR_FILES) {
+        switch (n) {   /* path-taking calls not otherwise logged */
+        case 8: case 9: case 10: case 12: case 14: case 15: case 16: case 33: case 59: case 61: case 79:
+        case 80: case 89: case 90: case 103: case 134: case 224: {
+            char cwd[512];
+            if (!getcwd(cwd, sizeof cwd)) strcpy(cwd, "?");
+            rt_log("%s(\"%s\"%s%s%s) cwd=%s", scname(n), gstr(A(0)),
+                   (n == 9 || n == 89 || n == 134) ? ", \"" : "", (n == 9 || n == 89 || n == 134) ? gstr(A(1)) : "",
+                   (n == 9 || n == 89 || n == 134) ? "\"" : "", cwd);
+            break;
+        }
+        }
+    }
     switch (n) {
     case 0: {   /* indirect syscall */
         C->g[1] = A(0);
@@ -288,7 +344,9 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 5: case 225: {
         const char *p = PATH(0);
         int fl = sol2linux_oflags(A(1));
-        long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image() : open(p, fl, A(2));
+        long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
+               : ((fl & O_ACCMODE) == O_RDONLY && !strcmp(p, "/etc/mnttab")) ? open_mnttab()
+               : open(p, fl, A(2));
         if (rt_trace & TR_FILES) rt_log("open(\"%s\", %#x) = %ld", p, A(1), r < 0 ? -(long)errno : r);
         CHK(r);
     }
@@ -597,7 +655,13 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             if (rt_trace & TR_FILES) rt_log("I_RECVFD got fd %d over %d", rfd, fd);
             RET(0);
         }
-        case 0x5307: {  /* I_STR: struct strioctl {cmd, timeout, len, dp} */
+        case 0x5307: {  /* I_GRDOPT: succeeds only on STREAMS (sockets, pipes, ttys on Solaris) */
+            struct stat st;
+            if (fstat(fd, &st) < 0) goto err;
+            if (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode) || isatty(fd)) { ST32(arg, 0 /*RNORM*/); RET(0); }
+            errno = ENOTTY; goto err;
+        }
+        case 0x5308: {  /* I_STR: struct strioctl {cmd, timeout, len, dp} */
             uint32_t icmd = LD32(arg), dp = LD32(arg + 12);
             if (rt_trace & TR_FILES) rt_log("I_STR(%d) cmd %#x len %d", fd, icmd, LD32(arg + 8));
             if (icmd == 0x540d || icmd == 0x5401 || icmd == 0x5468) {
@@ -609,8 +673,11 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             }
             errno = EINVAL; goto err;
         }
-        case 0x5308: case 0x530b: case 0x5302: case 0x5303:   /* I_FLUSH, I_FIND, I_PUSH, I_POP */
+        case 0x5305: case 0x530b: case 0x5302: case 0x5303: case 0x5306:   /* I_FLUSH, I_FIND, I_PUSH, I_POP, I_SRDOPT */
             if (req == 0x530b) RET(1);
+            RET(0);
+        case 0x5304:    /* I_LOOK: name of the topmost module */
+            strcpy((char *)G2H(arg), "sockmod");
             RET(0);
         }
         rt_log("unimplemented ioctl(%d, %#x, %#x)", fd, req, arg);
@@ -624,8 +691,12 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         argv[i] = 0;
         for (i = 0; i < 511 && A(2) && LD32(A(2) + 4 * i); i++) envp[i] = (char *)gstr(LD32(A(2) + 4 * i));
         envp[i] = 0;
-        const char *p = PATH(0);
-        if (rt_trace) rt_log("execve(\"%s\")", p);
+        const char *p = rt_sol_exec_path(PATH(0));
+        if (rt_trace) {
+            char ab[2048]; int o = 0;
+            for (int k = 0; argv[k] && o < 2000; k++) o += snprintf(ab + o, sizeof ab - o, " '%s'", argv[k]);
+            rt_log("execve(\"%s\")%s", p, ab);
+        }
         fflush(NULL);
         execve(p, argv, envp);
         goto err;
