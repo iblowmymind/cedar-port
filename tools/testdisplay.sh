@@ -11,6 +11,9 @@ if ! xdpyinfo -display "$D" >/dev/null 2>&1; then
 fi
 DISPLAY=$D xsetroot -def 2>/dev/null
 if ! pgrep -x mwm >/dev/null 2>&1; then
-    DISPLAY=$D setsid mwm </dev/null >/dev/null 2>&1 &
+    # enforceKeyFocus False: GVX windows are globally active (WM_TAKE_FOCUS, input hint False)
+    # and set the X focus themselves; by default mwm takes it back onto its frame and typed
+    # keys reach no GVX window (Installation Guide: "tell Motif not to grab the input focus")
+    DISPLAY=$D setsid mwm -xrm 'Mwm*enforceKeyFocus: False' -xrm 'Mwm*startupKeyFocus: False' </dev/null >/dev/null 2>&1 &
 fi
 echo "test display $D ready"

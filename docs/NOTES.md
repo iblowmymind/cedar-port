@@ -146,3 +146,19 @@ Document Viewer is IDLE by design (the read-only counterpart of the Document Edi
 Licensing (gvxport.log, gvx.initiator): 19 of 20 checkouts succeed from license.dat with
 no grace period; GVX_DBAW (GV Database Access) is not in the supplied license.dat (it has
 DocuTeam_DBAW, a different product), so that one feature runs under the 6-day grace period.
+
+## Typing into documents: window manager focus (Dec 4, 16:00)
+Keys typed into an open document (Edit mode) used to go nowhere.  Cause: GVX windows are
+"globally active" X clients (WM_HINTS input False + WM_TAKE_FOCUS).  On a click, TIP's
+SetInputFocus (TIPMatchImpl) calls XSetInputFocus(toplevel, None, click time) and TIP's key
+focus follows the X focus.  mwm's default `enforceKeyFocus: True` puts the X focus back
+on its own frame window about 300 ms later.  TIP then falls back to a focus window that
+has no TIP table, so MatchActions gets a NIL table for every key and no notifier runs.
+Clicks still worked because mouse events are matched against the window under the
+pointer.  The Installation Guide says the same thing: "tell Motif not to grab the input
+focus" (`Mwm.startupKeyFocus: False`).  testdisplay.sh and the nested display started by
+the gvx wrapper now run
+`mwm -xrm 'Mwm*enforceKeyFocus: False' -xrm 'Mwm*startupKeyFocus: False'`.  If you run
+GVX under your own mwm, put both resources in ~/.Xdefaults.  With these settings, typing,
+Return, shifted characters, `:` and `\` all work in documents.  In the default screen
+font, `.` and `:` are drawn with a one-pixel tail; `,` and `;` have a diagonal one.

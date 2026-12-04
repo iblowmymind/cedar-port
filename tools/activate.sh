@@ -146,6 +146,12 @@ GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
 # wrapper runs GlobalView in a nested 8-bit Xephyr screen (which allocates white 0, black 1)
 # with a window manager, as the Workspace User Guide requires.  GVX_NESTED=no disables it;
 # GVX_GEOMETRY sets the size (default 1280x1024).
+if [ -f "$GVXW" ] && grep -q 'gvx-port: display' "$GVXW" && ! grep -q 'enforceKeyFocus' "$GVXW"; then
+    # an older display block (window manager started without the focus settings): replace it
+    tmpw=$(mktemp)
+    awk '/^# gvx-port: display/{skip=1} !skip{print} skip && /^fi$/{skip=0}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
+    rm -f "$tmpw"
+fi
 if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: display' "$GVXW"; then
     tmpw=$(mktemp)
     awk 'BEGIN{done=0} (/^# gvx-port: keyboard/ || /^exec /) && !done {
@@ -163,7 +169,10 @@ if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: di
       print "            i=0; while [ ! -S /tmp/.X11-unix/X$n ] && [ $i -lt 50 ]; do sleep 0.2; i=`expr $i + 1`; done"
       print "            echo $n > $gvx_state"
       print "            DISPLAY=:$n xsetroot -def >/dev/null 2>&1"
-      print "            for wm in mwm olwm twm; do if command -v $wm >/dev/null 2>&1; then (DISPLAY=:$n $wm </dev/null >/dev/null 2>&1 &); break; fi; done"
+      print "            # mwm must not force the keyboard focus onto its frame: GVX windows are globally"
+      print "            # active (WM_TAKE_FOCUS, input hint False) and set the focus themselves"
+      print "            if command -v mwm >/dev/null 2>&1; then (DISPLAY=:$n mwm -xrm \"Mwm*enforceKeyFocus: False\" -xrm \"Mwm*startupKeyFocus: False\" </dev/null >/dev/null 2>&1 &)"
+      print "            else for wm in olwm twm; do if command -v $wm >/dev/null 2>&1; then (DISPLAY=:$n $wm </dev/null >/dev/null 2>&1 &); break; fi; done; fi"
       print "        fi"
       print "        DISPLAY=unix:$n; export DISPLAY"
       print "        echo \"GVX: running on a nested 8-bit display ($DISPLAY)\""
