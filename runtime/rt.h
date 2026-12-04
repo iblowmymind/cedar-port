@@ -89,6 +89,10 @@ void rt_apply_nofile(void);
 
 /* file system path mapping */
 const char *rt_path(uint32_t guest_ptr, char *buf, size_t n);
+const char *rt_hpath(const char *sol_path, char *buf, size_t n);
+int rt_rewrite_cmd(const char *in, char *out, size_t n);
+int rt_is_sparc_elf(const char *host_path);
+int rt_priv_ok(int r);
 
 /* guest string helpers */
 static inline const char *gstr(uint32_t a) { return (const char *)G2H(a); }

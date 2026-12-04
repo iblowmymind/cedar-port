@@ -405,10 +405,36 @@ int linux2sol_errno(int e)
 
 /* ------------------------------------------------------------------ paths */
 static const char *groot;
-const char *rt_path(uint32_t gp, char *buf, size_t n)
+/* The GVX root overlay (GVX_ROOT, a relocatable install): a Solaris path that exists in
+   the install root is used from there, so /opt/XSoft, /xws, /etc/passwd ... need not exist on
+   the host.  /dev, /proc and /tmp are always the host's. */
+static const char *overlay(const char *p, char *buf, size_t n)
 {
-    const char *p = gstr(gp);
-    /* Solaris file locations that differ on Linux */
+    if (!groot || p[0] != '/') return p;
+    if (!strncmp(p, "/dev/", 5) || !strncmp(p, "/proc", 5) || !strncmp(p, "/tmp", 4)) return p;
+    if (!strncmp(p, groot, strlen(groot)) && (p[strlen(groot)] == '/' || !p[strlen(groot)])) return p;
+    snprintf(buf, n, "%s%s", groot, p);
+    struct stat st;
+    if (lstat(buf, &st) == 0) return buf;
+    /* creation in a directory that exists only in the GVX root */
+    char *sl = strrchr(buf, '/');
+    if (sl && sl != buf + strlen(groot)) {
+        *sl = 0;
+        int ok = stat(buf, &st) == 0;
+        *sl = '/';
+        if (ok) {
+            char hp[4096];
+            snprintf(hp, sizeof hp, "%.*s", (int)(strrchr(p, '/') - p), p);
+            if (hp[0] && stat(hp, &st) != 0) return buf;
+        }
+    }
+    return p;
+}
+
+/* a Solaris path (host string) -> the host path to use */
+const char *rt_hpath(const char *p, char *buf, size_t n)
+{
+    /* Solaris file locations that differ on the host */
     static const struct { const char *sol, *lin; } remap[] = {
         {"/usr/share/lib/zoneinfo/", "/usr/share/zoneinfo/"},
         {"/usr/lib/locale/", "/usr/share/i18n/locales/"},
@@ -427,31 +453,20 @@ const char *rt_path(uint32_t gp, char *buf, size_t n)
     for (unsigned i = 0; i < sizeof remap / sizeof remap[0]; i++) {
         size_t l = strlen(remap[i].sol);
         if (!strncmp(p, remap[i].sol, l)) {
-            snprintf(buf, n, "%s%s", remap[i].lin, p + l);
+            char t[4096];
+            snprintf(t, sizeof t, "%s%s", remap[i].lin, p + l);
+            const char *r = overlay(t, buf, n);
             struct stat st;
-            if (stat(buf, &st) == 0) return buf;
+            if (stat(r, &st) == 0) {
+                if (r == t) { snprintf(buf, n, "%s", t); return buf; }
+                return r;
+            }
         }
     }
-    if (!groot || p[0] != '/') return p;
-    /* Solaris locations that live elsewhere on the Linux host */
-    if (!strncmp(p, "/dev/", 5) || !strncmp(p, "/proc", 5) || !strncmp(p, "/tmp", 4)) return p;
-    snprintf(buf, n, "%s%s", groot, p);
-    struct stat st;
-    if (lstat(buf, &st) == 0) return buf;
-    /* creation in a directory that exists only in the GVX root */
-    char *sl = strrchr(buf, '/');
-    if (sl && sl != buf + strlen(groot)) {
-        *sl = 0;
-        int ok = stat(buf, &st) == 0;
-        *sl = '/';
-        if (ok) {
-            char hp[4096];
-            snprintf(hp, sizeof hp, "%.*s", (int)(strrchr(p, '/') - p), p);
-            if (hp[0] && stat(hp, &st) != 0) return buf;
-        }
-    }
-    return p;
+    return overlay(p, buf, n);
 }
+
+const char *rt_path(uint32_t gp, char *buf, size_t n) { return rt_hpath(gstr(gp), buf, n); }
 
 uint32_t rt_nofile_cur = SOL_NOFILE_CUR;
 
@@ -473,12 +488,13 @@ void rt_apply_nofile(void)
 /* Programs exec'ed by the guest: /bin/sh must behave like the Solaris Bourne shell */
 const char *rt_sol_exec_path(const char *p)
 {
-    static const char solsh[] = "/usr/local/sunos/bin/sh";
+    static char b1[4096], b2[4096];
+    const char *solsh = rt_hpath("/usr/local/sunos/bin/sh", b1, sizeof b1);
     if (!strcmp(p, "/bin/sh") || !strcmp(p, "/sbin/sh") || !strcmp(p, "/usr/bin/sh"))
         if (access(solsh, X_OK) == 0) return solsh;
     /* date(1): xnstime -s sets the clock from the XNS time service with it; the wrapper
        accepts the Solaris argument forms but leaves the host clock alone */
-    static const char soldate[] = "/usr/local/sunos/bin/date";
+    const char *soldate = rt_hpath("/usr/local/sunos/bin/date", b2, sizeof b2);
     if ((!strcmp(p, "/bin/date") || !strcmp(p, "/usr/bin/date")) && access(soldate, X_OK) == 0) return soldate;
     return p;
 }
@@ -745,8 +761,77 @@ static int fix_status(int st)
 #define SA(i) ((int32_t)C->w[i])
 #define RET(v) do { r0 = (uint32_t)(v); goto ok; } while (0)
 #define CHK(e) do { long _v = (long)(e); if (_v < 0) goto err; r0 = (uint32_t)_v; goto ok; } while (0)
+/* identity calls of a Solaris install run by one unprivileged user (GlobalView switches to
+   and chowns for its xwssysu account): what the host refuses with EPERM succeeds without
+   effect */
+#define PCHK(e) CHK(rt_priv_ok(e))
 
 static const char *scname(int n);
+
+int rt_priv_ok(int r)
+{
+    if (r < 0 && errno == EPERM && geteuid() != 0) return 0;
+    return r;
+}
+
+/* SPARC (big-endian, 32-bit) ELF executable? */
+int rt_is_sparc_elf(const char *p)
+{
+    unsigned char h[20];
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t r = read(fd, h, sizeof h);
+    close(fd);
+    return r == (ssize_t)sizeof h && !memcmp(h, "\177ELF\1\2", 6) && h[16] == 0 && h[17] == 2 && h[18] == 0 && h[19] == 2;
+}
+
+/* Rewrite a command line a host shell will run (sh -c "...", or PATH=...):
+   - GlobalView's UNIX Printing runs the Solaris LP commands ("LC_ALL=C;export LC_ALL;
+     /usr/bin/lp -c -d <printer> <file>", "lpstat -o", "/usr/bin/cancel <id>"): the host
+     shell would find the host's, so they become the native shims (tools/gvx-lp.py);
+   - in a relocatable install (GVX_ROOT) the Solaris directories the install provides
+     (/opt/XSoft, /xws, /usr/openwin, /usr/local/sunos ...) do not exist on the host: they
+     are prefixed with the install root.
+   Returns 1 if out differs from in. */
+int rt_rewrite_cmd(const char *in, char *out, size_t n)
+{
+    static const struct { const char *sol, *nat; } cmds[] = {
+        {"/usr/bin/lp ", "/opt/XSoft/GVX/native/lp"},
+        {"/usr/bin/cancel ", "/opt/XSoft/GVX/native/cancel"},
+        {"lpstat ", "/opt/XSoft/GVX/native/lpstat"},
+    };
+    static const char *const roots[] = {"/opt/XSoft", "/XSoft", "/xws", "/online", "/nal", "/wfw", "/usr/openwin",
+                                        "/usr/local/sunos", "/kernel/drv"};
+    const char *src = in;
+    char *o = out, *end = out + n - 256;
+    while (*src && o < end) {
+        int bound = src == in || strchr(" ;|&(`'\"=:", src[-1]);
+        int hit = 0;
+        for (unsigned k = 0; bound && k < sizeof cmds / sizeof cmds[0]; k++) {
+            size_t l = strlen(cmds[k].sol);
+            char nb[4096];
+            const char *nat = rt_hpath(cmds[k].nat, nb, sizeof nb);
+            if (!strncmp(src, cmds[k].sol, l) && access(nat, X_OK) == 0) {
+                o += snprintf(o, end - o, "%s ", nat);
+                src += l; hit = 1; break;
+            }
+        }
+        for (unsigned k = 0; !hit && bound && groot && k < sizeof roots / sizeof roots[0]; k++) {
+            size_t l = strlen(roots[k]);
+            if (strncmp(src, roots[k], l) || (src[l] && src[l] != '/' && !strchr(" ;|&)`'\":", src[l]))) continue;
+            struct stat st;
+            char gb[4096];
+            snprintf(gb, sizeof gb, "%s%s", groot, roots[k]);
+            if (stat(roots[k], &st) == 0 || stat(gb, &st) != 0) continue;
+            o += snprintf(o, end - o, "%s", groot);
+            /* copy the root itself; the rest follows character by character */
+            memcpy(o, src, l); o += l; src += l; hit = 1;
+        }
+        if (!hit) *o++ = *src++;
+    }
+    *o = 0;
+    return strcmp(in, out) != 0;
+}
 
 uint32_t sol_syscall(CPU *C, uint32_t pc)
 {
@@ -829,7 +914,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 13: RET(time(NULL));
     case 14: CHK(mknod(PATH(0), A(1), A(2)));
     case 15: CHK(chmod(PATH(0), A(1)));
-    case 16: CHK(chown(PATH(0), SA(1), SA(2)));
+    case 16: PCHK(chown(PATH(0), SA(1), SA(2)));
     case 17: {  /* brk */
         uint32_t nb = A(0);
         if (nb < rt_brk_start) RET(0);
@@ -880,10 +965,10 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         r0 = (uint32_t)((uint64_t)r >> 32); r1 = (uint32_t)r; goto ok2;
     }
     case 20: r0 = getpid(); r1 = getppid(); goto ok2;
-    case 23: CHK(setuid(A(0)));
+    case 23: PCHK(setuid(A(0)));
     case 24: r0 = getuid(); r1 = geteuid(); goto ok2;
     case 47: r0 = getgid(); r1 = getegid(); goto ok2;
-    case 46: CHK(setgid(A(0)));
+    case 46: PCHK(setgid(A(0)));
     case 27: RET(alarm(A(0)));
     case 29: pause(); errno = EINTR; goto err;
     case 30: {
@@ -1220,29 +1305,30 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
            point them at the native shims (tools/gvx-lp.py) when those are installed */
         static char shcmd[8192];
         if (argv[0] && argv[1] && argv[2] && !strcmp(argv[1], "-c") && strlen(argv[2]) < 4096) {
-            static const struct { const char *sol, *nat; } cmds[] = {
-                {"/usr/bin/lp ", "/opt/XSoft/GVX/native/lp "},
-                {"/usr/bin/cancel ", "/opt/XSoft/GVX/native/cancel "},
-                {"lpstat ", "/opt/XSoft/GVX/native/lpstat "},
-            };
-            const char *src = argv[2];
-            char *o = shcmd;
-            while (*src && o < shcmd + sizeof shcmd - 64) {
-                int hit = 0;
-                for (unsigned k = 0; k < sizeof cmds / sizeof cmds[0]; k++) {
-                    size_t l = strlen(cmds[k].sol);
-                    char nat[64];
-                    snprintf(nat, sizeof nat, "%.*s", (int)strlen(cmds[k].nat) - 1, cmds[k].nat);
-                    if (!strncmp(src, cmds[k].sol, l) && (src == argv[2] || strchr(" ;|&(`", src[-1])) &&
-                        access(nat, X_OK) == 0) {
-                        o += sprintf(o, "%s", cmds[k].nat);
-                        src += l; hit = 1; break;
-                    }
-                }
-                if (!hit) *o++ = *src++;
+            if (rt_rewrite_cmd(argv[2], shcmd, sizeof shcmd)) argv[2] = shcmd;
+        }
+        /* PATH for host shells: install-root directories the host does not have */
+        static char pathenv[4096];
+        for (i = 0; envp[i]; i++)
+            if (!strncmp(envp[i], "PATH=", 5) && strlen(envp[i]) < 2048) {
+                if (rt_rewrite_cmd(envp[i], pathenv, sizeof pathenv)) envp[i] = pathenv;
+                break;
             }
-            *o = 0;
-            if (strcmp(shcmd, argv[2])) argv[2] = shcmd;
+        /* a SPARC executable (a helper stored in the NS volume): run it through sparcexec,
+           as binfmt_misc does where it is registered */
+        static char sxb[4096];
+        const char *sx = rt_hpath("/opt/XSoft/GVX/native/sparcexec", sxb, sizeof sxb);
+        if (rt_is_sparc_elf(p) && access(sx, X_OK) == 0) {
+            static char *nargv[260];
+            int k = 0;
+            nargv[k++] = (char *)sx; nargv[k++] = (char *)p;
+            for (int j = 0; argv[j] && k < 258; j++) nargv[k++] = argv[j];
+            if (k == 2) nargv[k++] = (char *)p;
+            nargv[k] = 0;
+            if (rt_trace) rt_log("execve(\"%s\") via sparcexec", p);
+            fflush(NULL);
+            execve(sx, nargv, envp);
+            goto err;
         }
         if (rt_trace) {
             char ab[2048]; int o = 0;
@@ -1422,7 +1508,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     }
     case 89: { const char *a = gstr(A(0)), *b = PATH(1); CHK(symlink(a, b)); }
     case 90: CHK(readlink(PATH(0), (char *)G2H(A(1)), A(2)));
-    case 91: CHK(setgroups(0, NULL));
+    case 91: PCHK(setgroups(0, NULL));
     case 92: {
         gid_t gs[64];
         int nn = getgroups(SA(0) > 64 ? 64 : SA(0), gs);
@@ -1431,7 +1517,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         RET(nn);
     }
     case 93: CHK(fchmod(SA(0), A(1)));
-    case 94: CHK(fchown(SA(0), SA(1), SA(2)));
+    case 94: PCHK(fchown(SA(0), SA(1), SA(2)));
     case 95: {  /* sigprocmask(how, set, oset) */
         uint32_t old[4], m[4];
         for (int i = 0; i < 4; i++) old[i] = rt_sig_mask_get(i);

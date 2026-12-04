@@ -1,0 +1,30 @@
+#!/bin/sh
+# gvx-launch [startgvx switches] - start GlobalView from this install (installed by
+# tools/activate.sh as native/gvx-launch; install.sh's startgvx command runs it).
+#
+# Starts the session services (native/gvx-services.sh: XNS, SDS Genesis), then startgvx
+# with a Solaris-like environment.  The display, keyboard and virtual printer are set up
+# by the gvx wrapper (native/gvx-display.sh).
+#
+#   DISPLAY     X display (macOS: XQuartz is started when none is set)
+#   GVX_VPS     PCR virtual processors (psrinfo CPUs); default 1
+#   GVX_TRACE   runtime tracing (syscalls,signals,files,thunks,calls,windows,mmap)
+#   GVX_LOG     runtime log file (default <install>/opt/XSoft/logs/gvxport.log)
+#   GVX_STANDALONE=yes, GVX_XNS_DOMAIN, GVX_XNS_ORG, GVX_XNS_ROUTER: see gvx-services.sh
+OPT=@OPT@
+NATIVE=$OPT/GVX/native
+. "$NATIVE/gvx-env.sh"
+if [ -z "$DISPLAY" ] && [ "$(uname -s)" = Darwin ]; then
+    open -a XQuartz 2>/dev/null
+    DISPLAY=:0
+    i=0; while ! xdpyinfo >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+fi
+[ -n "$DISPLAY" ] || { echo "startgvx: no X display (set DISPLAY)" >&2; exit 1; }
+sh "$NATIVE/gvx-services.sh" || exit 1
+SYS=; [ "$GVX_INSTALL_MODE" = relocatable ] && SYS=$GVX_INSTALL_ROOT
+cd "${HOME:-/}" 2>/dev/null || cd /
+exec env \
+    SHELL=/bin/csh LANG=C OPENWINHOME=$SYS/usr/openwin \
+    PATH=$SYS/usr/local/sunos/bin:/usr/bin:/bin:/usr/sbin:$SYS/usr/openwin/bin:$OPT/bin \
+    DISPLAY=$DISPLAY GVX_VPS=${GVX_VPS:-1} GVX_LOG=${GVX_LOG:-$OPT/logs/gvxport.log} \
+    /bin/csh -f $OPT/bin/startgvx "$@"

@@ -11,7 +11,7 @@
 #   every printer the host's CUPS knows (lpstat), printed through the host's lp.
 # Printers it added earlier and the host no longer has are removed.  Installed as
 # /opt/XSoft/GVX/native/gvx-printers.sh; run by tools/activate.sh and the gvx wrapper.
-lp=${1:-/opt/XSoft/GVX/lp}
+lp=${1:-@OPT@/GVX/lp}
 d=$lp/printers
 mkdir -p "$d" 2>/dev/null || exit 0
 [ -w "$d" ] || exit 0

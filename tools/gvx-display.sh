@@ -11,7 +11,8 @@
 #                           windows are ordinary windows on the user's desktop.
 #   GVX_DISPLAY_MODE=xephyr a nested 8-bit Xephyr screen with mwm (GVX_GEOMETRY sets its size)
 #   GVX_DISPLAY_MODE=no     use $DISPLAY as it is (GVX_NESTED=no means the same)
-gvx_native=/opt/XSoft/GVX/native
+gvx_native=@NATIVE@
+[ -f $gvx_native/gvx-env.sh ] && . $gvx_native/gvx-env.sh
 gvx_updpy=$DISPLAY
 case " $* " in *" -cleanup "*) gvx_mode=no;; *) gvx_mode=${GVX_DISPLAY_MODE:-proxy};; esac
 [ "$GVX_NESTED" = no ] && gvx_mode=no
@@ -73,6 +74,6 @@ if [ "${GVX_PRINTER:-yes}" != no ] && [ -f $gvx_native/gvx-printd.py ] && comman
     fi
 fi
 # UNIX Printing's printer list follows the host's printers
-[ -x $gvx_native/gvx-printers.sh ] && $gvx_native/gvx-printers.sh
+[ -x $gvx_native/gvx-printers.sh ] && $gvx_native/gvx-printers.sh @OPT@/GVX/lp
 GVX_HOST_DISPLAY=$gvx_updpy; export GVX_HOST_DISPLAY   # for gvx-lp.py's print dialog
 unset gvx_mode gvx_dpy gvx_state gvx_native gvx_pid gvx_updpy n up i

@@ -24,7 +24,7 @@ to /tmp/.gvx-lp.<uid>.log; GVX_LP_KEEP=DIR keeps a copy of the PostScript after 
 import glob, importlib.util, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-FONT_DIRS = [os.environ.get('GVX_PSFONTS', ''), '/opt/XSoft/GVX/psfonts', os.path.join(HERE, 'psfonts')]
+FONT_DIRS = [os.environ.get('GVX_PSFONTS', ''), os.path.join(HERE, '..', 'psfonts'), '/opt/XSoft/GVX/psfonts']
 PDF_DEST = 'GlobalView_PDF'
 DROP = os.environ.get('GVX_PRINT_DROP', '/tmp/.gvx-printer/jobs')
 HOST_LP = [p for p in ('/usr/bin/lp', '/usr/local/bin/lp', '/opt/homebrew/bin/lp')

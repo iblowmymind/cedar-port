@@ -112,7 +112,8 @@ static size_t elf_extent(const uint8_t *d, size_t avail)
 static const char *cache_dir(void)
 {
     const char *d = getenv("GVX_MODCACHE");
-    return d && *d ? d : "/opt/XSoft/GVX/native";
+    static char b[4096];
+    return d && *d ? d : rt_hpath("/opt/XSoft/GVX/native", b, sizeof b);
 }
 
 /* ------------------------------------------------------------------ registry (shared by VPs) */
@@ -258,7 +259,8 @@ gfn rt_dyn_lookup(uint32_t pc)
 static int translate_module(const char *elfpath, long off, size_t size, const char *key)
 {
     const char *tool = getenv("GVX_MODPORT");
-    if (!tool || !*tool) tool = "/opt/XSoft/GVX/native/modport";
+    static char tb[4096];
+    if (!tool || !*tool) tool = rt_hpath("/opt/XSoft/GVX/native/modport", tb, sizeof tb);
     if (access(tool, X_OK)) { rt_log("module %s: not translated and no translator at %s", key, tool); return -1; }
     char out[512];
     snprintf(out, sizeof out, "%s/%s.so", cache_dir(), key);
