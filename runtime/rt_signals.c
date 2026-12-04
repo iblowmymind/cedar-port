@@ -111,6 +111,27 @@ uint32_t rt_jb_target(void) { return jb_target; }
 
 static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync);
 
+/* recent signal activity, dumped when a guest fault hits a wild address (cheap enough to
+   keep on in every run; the full TR_SIGNALS trace is too slow for PCR's fault traffic) */
+#define SIGRING 64
+static struct sigev { char kind; uint8_t sig; uint32_t pc, o0, o7, sp; } sigring[SIGRING];
+static unsigned sigring_n;
+static void sigrec(char kind, int s, uint32_t pc, uint32_t o0, uint32_t o7, uint32_t sp)
+{
+    struct sigev *e = &sigring[sigring_n++ % SIGRING];
+    e->kind = kind; e->sig = s; e->pc = pc; e->o0 = o0; e->o7 = o7; e->sp = sp;
+}
+static void sigring_dump(const char *why)
+{
+    rt_log("recent signal activity (%s), oldest first:", why);
+    unsigned n = sigring_n < SIGRING ? sigring_n : SIGRING;
+    for (unsigned i = sigring_n - n; i != sigring_n; i++) {
+        struct sigev *e = &sigring[i % SIGRING];
+        rt_log("  %s sig %2d pc %08x o0 %08x o7 %08x sp %08x",
+               e->kind == 'D' ? "deliver   " : e->kind == 'R' ? "returned  " : "setcontext", e->sig, e->pc, e->o0, e->o7, e->sp);
+    }
+}
+
 static void host_handler(int hs, siginfo_t *si, void *ucv)
 {
     int s = linux2sol_sig(hs);
@@ -121,6 +142,10 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
         if (a >= GUEST_BASE && a < GUEST_BASE + (1ull << 32)) {
             uint32_t ga = (uint32_t)(a - GUEST_BASE);
             if (rt_trace & TR_SIGNALS) rt_log("guest fault sig %d addr %08x near pc %08x", s, ga, C->pc);
+            if (ga < 0x1000 || ga >= 0xfffff000u) {
+                rt_log("guest fault at wild address %08x near pc %08x (o0 %08x o7 %08x sp %08x)", ga, C->pc, C->w[0], C->w[7], C->w[6]);
+                sigring_dump("wild fault");
+            }
             if (acts[s].handler <= 1)
                 rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", hs == SIGSEGV ? "SIGSEGV" : "SIGBUS", ga, C->pc);
             uint32_t fpc = C->pc;
@@ -198,6 +223,7 @@ uint32_t rt_setcontext(CPU *C, uint32_t uc)
     }
     if (fl & UCF_STACK) on_altstack = LD32(uc + UC_STACK + 8) & 1;
     uint32_t pc = LD32(g + 4 * REG_PC);
+    sigrec('S', 0, pc, LD32(g + 4 * 11), LD32(g + 4 * 18), LD32(g + 4 * 17));
     if (fl & UCF_CPU) {
         icc_set(C, LD32(g + 4 * REG_PSR) >> 20);
         C->y = LD32(g + 4 * REG_Y);
@@ -250,6 +276,7 @@ static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32
 {
     struct gaction *a = &acts[s];
     if (rt_trace & TR_SIGNALS) rt_log("deliver signal %d handler %08x resume %08x o0 %08x sp %08x depth %d", s, a->handler, resume_pc, C->w[0], C->w[6], narmed);
+    if (!sync) sigrec('D', s, resume_pc, C->w[0], C->w[7], C->w[6]);
     rt_flush_windows(C);
     uint32_t sp = C->w[6];
     int use_alt = (a->flags & SOL_SA_ONSTACK) && altstack_sp && !on_altstack && !(altstack_flags & 2 /*SS_DISABLE*/);
@@ -280,6 +307,7 @@ static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32
     on_altstack = was_alt;
     (void)sync;
     if (rt_trace & TR_SIGNALS) rt_log("signal %d handled, continue at %08x", s, rt_sync_target);
+    if (!sync) sigrec('R', s, rt_sync_target, C->w[0], C->w[7], C->w[6]);
     return rt_sync_target;
 }
 

@@ -111,3 +111,29 @@ GVDS "Server Log" saying the Genesis file is missing in /xws/svc/SYS (run SDS in
 Fixes on the way there: blocking STREAMS waits must ignore O_NONBLOCK (PCR sets it on every
 descriptor); XNS descriptors must fstat as S_IFCHR (PCR classifies channels by fstat); the module
 cache must be (re)filled after newAppls install (tools/modport.py scan).
+
+## Status notes (Dec 4, afternoon)
+
+- XNS userland complete: native TLI library (runtime/rt_tli.c), I_FDINSERT in xnskernel,
+  named stream-head queues (courmux's dispmod inspects its neighbour's mi_idname),
+  xnsup at activation (xnsstart + tihelper, domain Home, organization Xerox), init_genesis.
+- The loopback Ethernet carries an XNS time server station (xnskernel/main.c,
+  le_time_server): xnstime and GlobalView's TimeServer expect one on every network.
+  Clock-set requests from xnstime are logged to logs/date.log, never applied.
+- Display: GlobalView's raster code assumes Sun's default colormap (white = pixel 0,
+  black = 1) and cannot initialise 24-bit screens; the gvx wrapper nests an 8-bit Xephyr
+  screen when the display does not match.  Test display: Xvfb -blackpixel 1 -whitepixel 0.
+- Keyboard: Star key names are layout positions; the PC file takes its typing block and
+  LayoutID 33 from SunType5Keyboard.data (tools/mkkeyboard.py).
+- Desktop reached: log on (Admin), Workspace created, Directory/Loader open; ~160 modules
+  run, including printing (Imaging Basics needed libm's __rint/__huge_val, supplied by
+  tools/mksunlib.py as Solaris archives PCR searches).
+- Clearinghouse initialization (Initialize Network) crashes: AddNewOrg gets a NIL org
+  sorter (CHNameToAddrMapper globalframe+0x34, set by an init process, NoName_Q8052)
+  during CHServerColdStart.  The partially initialised MCH volume made every boot crash;
+  it is kept in /home/user/MCH.failed-chs-init-* and the Genesis file was reset.
+- Intermittent startup crashes: e.g. select() in CirioNubWaitDescriptorReady: after
+  poll() fails with EINTR, ___errno() is interrupted at its entry by SIGALRM, PCR switches
+  threads, resumes it at the entry with o0 = -1, and select then dereferences -1.  The
+  runtime keeps a ring of recent signal deliveries/setcontexts and dumps it on faults at
+  wild addresses ("recent signal activity" in gvxport.log).

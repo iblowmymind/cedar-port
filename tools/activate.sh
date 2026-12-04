@@ -216,6 +216,7 @@ python3 "$REPO/tools/mksunlib.py" "$ROOT/opt/XSoft/GVX/native/sunlib" >/dev/null
 # SPARC executables outside the ported tree (helpers stored in the NS volume) run through
 # binfmt_misc: the handler executes their cached native translation
 sed "s|@REPO@|$REPO|" "$REPO/tools/sparcexec" > "$ROOT/opt/XSoft/GVX/native/sparcexec"
+touch "$ROOT/opt/XSoft/GVX/native/exec-build.log" && chmod 666 "$ROOT/opt/XSoft/GVX/native/exec-build.log"
 chmod 755 "$ROOT/opt/XSoft/GVX/native/sparcexec"
 if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
     mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true

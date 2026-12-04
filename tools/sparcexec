@@ -12,6 +12,8 @@ REPO=@REPO@
 cache=${GVX_EXECCACHE:-/opt/XSoft/GVX/native}
 k=$(sha1sum < "$f" | cut -c1-40)
 exe=$cache/exec-$k
+log=$cache/exec-build.log   # shared by every user GlobalView runs programs as
+{ [ -w "$log" ] || { [ ! -e "$log" ] && [ -w "$cache" ]; }; } || log=/dev/null
 # a translation linked with an older runtime is rebuilt (the runtime is where fixes land)
 stale() { [ ! -x "$exe" ] || [ -n "$(find "$REPO/runtime" -newer "$exe" -name '*.[ch]' 2>/dev/null | head -1)" ]; }
 if stale; then
@@ -23,7 +25,7 @@ if stale; then
                 chmod 755 "$exe.tmp$$" && mv "$exe.tmp$$" "$exe"
             rm -rf "$cache/build-$k" "$exe.tmp$$"
         fi
-    ) 9>"$cache/.exec-$k.lock" 2>>"$cache/exec-build.log"
+    ) 9>"$cache/.exec-$k.lock" 2>>"$log"
     rm -f "$cache/.exec-$k.lock"
 fi
 [ -x "$exe" ] || { echo "sparcexec: no native translation of $f" >&2; exit 126; }
