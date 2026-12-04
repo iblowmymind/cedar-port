@@ -1,0 +1,77 @@
+# macOS port check: builds the runtime, xnskernel and x8proxy on macOS (arm64 and x86-64),
+# then translates small SPARC/Solaris programs from the GlobalView 2.1 CD (fetched from
+# bitsavers) into native Mach-O executables and runs them.
+name: macos-port
+on:
+  push:
+    branches: [feature/wonderful-lovelace-1sexh1]
+    paths:
+      - 'runtime/**'
+      - 'translator/**'
+      - 'xnskernel/**'
+      - 'x8proxy/**'
+      - 'tools/hostcc.py'
+      - 'tools/modport.py'
+      - '.github/workflows/macos-port.yml'
+  workflow_dispatch:
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: X11 libraries (the same ones XQuartz ships)
+        run: |
+          brew install libx11 libxau pkg-config
+          uname -a; clang --version | head -1
+
+      - name: Compile the runtime, xnskernel and x8proxy
+        run: |
+          set -e
+          XF=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import hostcc; print(" ".join(hostcc.x11_cflags()))')
+          mkdir -p obj
+          for f in runtime/*.c; do clang -c -O2 -Wall -Wno-unused -Iruntime $XF "$f" -o obj/$(basename "$f").o; done
+          for f in xnskernel/*.c; do clang -c -O2 -w -Iruntime -Ixnskernel $XF "$f" -o obj/xk-$(basename "$f").o; done
+          clang -O2 -o x8proxy/x8proxy x8proxy/x8proxy.c $(pkg-config --cflags --libs xau x11)
+          ls -la obj x8proxy/x8proxy
+
+      - name: Cache the GlobalView 2.1 CD
+        uses: actions/cache@v4
+        with:
+          path: gvx21.iso.gz
+          key: gvx21-iso-v1
+
+      - name: Fetch the GlobalView 2.1 CD from bitsavers
+        run: |
+          f=600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz
+          [ -s gvx21.iso.gz ] || for m in https://bitsavers.org https://bitsavers.trailing-edge.com http://www.bitsavers.org; do
+            curl -fL --retry 3 -o gvx21.iso.gz "$m/bits/Xerox/XSoft/GVX/$f" && break
+          done
+          ls -la gvx21.iso.gz
+
+      - name: Extract small SPARC programs
+        run: |
+          mkdir -p cd
+          gunzip -c gvx21.iso.gz > gvx21.iso
+          bsdtar -xf gvx21.iso -C cd installdir.Solaris/XIST/test.o installdir.Solaris/gvxbase/gethostbyname
+          file cd/installdir.Solaris/XIST/test.o
+
+      - name: Translate them into native executables and run them
+        run: |
+          set -e
+          mkdir -p out
+          for p in XIST/test.o gvxbase/gethostbyname; do
+            n=$(basename $p)
+            python3 translator/build.py cd/installdir.Solaris/$p out/$n --work out/$n.build
+            file out/$n
+          done
+          set +e
+          out/test.o; echo "test.o exit status $?"
+          out/gethostbyname localhost; s=$?; echo "gethostbyname exit status $s"
+          [ $s = 0 ]
