@@ -1,0 +1,752 @@
+#!/usr/bin/env python3
+"""
+mockinstall.py - faithful re-enactment of Xerox XIST (the XSoft Installation and
+System administration Tool) for GlobalView for X on Solaris, writing into a
+mock root directory instead of a live Solaris system.
+
+It mirrors the shell pipeline XIST runs after the GUI collects choices:
+
+  xist -> makesystemctrl -> xistgui(ipmain) -> IPinstall.csh
+       -> gvconfig.common (addids, timezone)            [GVX install only]
+       -> inst_expand_dependencies | inst_lookup_modules -> /tmp/install.list
+       -> installdriver -> createdir.common  (directory skeleton, links, tstamp)
+                        -> per line: prescript, cp -p, chown, chgrp, chmod, postscript
+       -> copylicensefile.csh, systemversion language, standalone 'U' switch,
+          USEL WorkstationProfile swap
+
+Every absolute path the scripts touch ("/XSoft/...", "/opt/...", "/etc/...",
+"/kernel/drv/...", "/tmp/...") is redirected under --root.  Symlinks that the
+real installer created with absolute targets are created relative so the tree
+is self-contained.  Ownership uses the real numeric ids (xwssysu/xwssysg are
+26784 per addids.solaris).  Everything is logged to
+<root>/opt/XSoft/logs/mockinstall.log.
+
+SPARC helper binaries the installer executes (XIST/test.o for the license
+timestamp) are run as statically translated native binaries supplied with
+--sparc-tools (see translator/).
+"""
+import argparse, os, sys, shutil, stat, subprocess, time, re, glob
+
+UIDS = {'root': 0, 'bin': 2, 'sys': 3, 'xwssysu': 26784}
+GIDS = {'root': 0, 'other': 1, 'bin': 2, 'sys': 3, 'staff': 10, 'xwssysg': 26784}
+XSOFTDIR, GVXDIR, XNSDIR, SDSDIR = 'XSoft', 'GVX', 'Comm', 'SDS'
+
+
+class Installer:
+    def __init__(self, root, sparc_tools, uname_r, log):
+        self.root = os.path.abspath(root)
+        self.sparc_tools = sparc_tools
+        self.uname_r = uname_r
+        self.logf = log
+        self.tmp = self.r('/tmp')
+        os.makedirs(self.tmp, exist_ok=True)
+
+    # ------------------------------------------------------------ utilities
+    def log(self, msg):
+        line = time.strftime('%H:%M:%S ') + msg
+        print(line)
+        self.logf.write(line + '\n')
+        self.logf.flush()
+
+    def r(self, p):
+        """Map an absolute guest path to the mock root."""
+        assert p.startswith('/'), p
+        return self.root + p
+
+    def resolve(self, p):
+        """Resolve guest path following symlinks inside the mock root."""
+        parts = [x for x in p.split('/') if x]
+        cur = ''
+        hops = 0
+        i = 0
+        while i < len(parts):
+            nxt = cur + '/' + parts[i]
+            hp = self.r(nxt)
+            if os.path.islink(hp):
+                hops += 1
+                if hops > 40:
+                    raise RuntimeError('symlink loop ' + p)
+                tgt = os.readlink(hp)
+                if tgt.startswith('/'):
+                    base = tgt
+                else:
+                    base = os.path.normpath(os.path.join(os.path.dirname(nxt), tgt))
+                parts = [x for x in base.split('/') if x] + parts[i + 1:]
+                cur = ''
+                i = 0
+                continue
+            cur = nxt
+            i += 1
+        return cur or '/'
+
+    def exists(self, p):
+        return os.path.exists(self.r(self.resolve(p)))
+
+    def isdir(self, p):
+        return os.path.isdir(self.r(self.resolve(p)))
+
+    def H(self, p):
+        """Host path for guest path, following guest symlinks."""
+        return self.r(self.resolve(p))
+
+    def symlink(self, target, linkname):
+        """ln -s target linkname, target as the installer wrote it (absolute)."""
+        hl = self.r(linkname)
+        os.makedirs(os.path.dirname(hl), exist_ok=True)
+        if target.startswith('/'):
+            rel = os.path.relpath(self.r(target), os.path.dirname(hl))
+        else:
+            rel = target
+        if os.path.lexists(hl):
+            return
+        os.symlink(rel, hl)
+        self.log(f'  ln -s {target} {linkname}')
+
+    def chown(self, p, owner=None, group=None):
+        hp = self.H(p)
+        uid = UIDS.get(owner, -1) if owner not in (None, '-') else -1
+        gid = GIDS.get(group, -1) if group not in (None, '-') else -1
+        try:
+            os.chown(hp, uid, gid, follow_symlinks=True)
+        except PermissionError:
+            self.log(f'  (warn) cannot chown {p}')
+
+    def chmod(self, p, mode):
+        os.chmod(self.H(p), int(str(mode), 8))
+
+    def mkdir_p(self, p):
+        os.makedirs(self.H(p), exist_ok=True)
+
+    def cp_p(self, src, dst_dir):
+        dst = os.path.join(self.H(dst_dir), os.path.basename(src))
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+        return dst
+
+    def cp_rp_contents(self, src_dir, dst_dir):
+        for name in sorted(os.listdir(src_dir)):
+            self.cp_p(os.path.join(src_dir, name), dst_dir)
+
+    def tree_chown_chmod(self, p, owner, group, mode):
+        hp = self.H(p)
+        for dp, dns, fns in os.walk(hp):
+            for n in [dp] + [os.path.join(dp, f) for f in fns]:
+                try:
+                    os.chown(n, UIDS[owner], GIDS[group])
+                except PermissionError:
+                    pass
+                os.chmod(n, int(mode, 8))
+
+    # --------------------------------------------------------- session files
+    def write_tmp(self, name, text):
+        with open(os.path.join(self.tmp, name), 'w') as f:
+            f.write(text)
+
+    def read_cfg(self, key):
+        try:
+            for line in open(os.path.join(self.tmp, 'config.dat')):
+                k, _, v = line.rstrip('\n').partition(':')
+                if k == key:
+                    return v
+        except FileNotFoundError:
+            pass
+        return None
+
+    # ------------------------------------------------------------ XIST steps
+    def begin_session(self, installdir, family, config_lines, mode_type='net'):
+        """What xist + makesystemctrl + the GUI leave behind in /tmp."""
+        self.installdir = os.path.abspath(installdir)
+        self.xist = os.path.join(self.installdir, 'XIST')
+        self.cf = os.path.join(self.installdir, 'controlfiles')
+        self.family = family
+        self.write_tmp('gvlocs', ' setenv XSOFTDIR XSoft \n setenv GVXDIR GVX \n'
+                       ' setenv XNSDIR Comm \n setenv SDSDIR SDS \n')
+        self.write_tmp('mode.dat', f'location:{self.installdir}\nhost:<local_host>\n'
+                       f'xsoft:<NONE>\ntype:{mode_type}\n')
+        self.write_tmp('app.dat', f'family: {family}\n')
+        self.write_tmp('config.dat', ''.join(l + '\n' for l in config_lines))
+        self.write_tmp('install.dat', '')
+        self.log(f'== XIST session: family={family} installdir={self.installdir}')
+        for l in config_lines:
+            self.log(f'   config.dat  {l}')
+
+    def media_ctrl(self, key):
+        for line in open(os.path.join(self.cf, 'media.ctrl')):
+            k, _, v = line.partition(':')
+            if k.strip() == key:
+                return v.strip()
+        return None
+
+    def add_install_dat(self, line):
+        with open(os.path.join(self.tmp, 'install.dat'), 'a') as f:
+            f.write(line + '\n')
+
+    def expand_and_lookup(self):
+        """inst_expand_dependencies | inst_lookup_modules (same awk semantics)."""
+        deps = {}
+        order = []
+        for line in open(os.path.join(self.cf, 'moduledepends')):
+            f = line.split()
+            if len(f) < 2:
+                continue
+            deps.setdefault(f[0], []).append(f[1])
+        params = {}
+        for line in open(os.path.join(self.cf, 'moduleparams')):
+            f = line.split()
+            if len(f) >= 3 and f[2] not in params:
+                params[f[2]] = line.rstrip('\n')
+        seen = set()
+        out_tags = []
+        for line in open(os.path.join(self.tmp, 'install.dat')):
+            f = line.split()
+            if len(f) < 2:
+                continue
+            tag = f[1].replace('*', '')
+            for t in [tag] + deps.get(tag, []):
+                if t not in seen:
+                    seen.add(t)
+                    out_tags.append(t)
+        lst = [params[t] for t in out_tags if t in params]
+        with open(os.path.join(self.tmp, 'install.list'), 'w') as f:
+            f.write(''.join(l + '\n' for l in lst))
+        total = sum(int(l.split()[11]) for l in lst if len(l.split()) >= 12)
+        self.log(f'  dependency expansion: {len(out_tags)} tags -> {len(lst)} install.list lines, {total} KB')
+        return lst
+
+    def run_sparc_tool(self, name, path):
+        exe = os.path.join(self.sparc_tools, name)
+        if not os.path.exists(exe):
+            raise SystemExit(f'translated SPARC tool {name} missing at {exe} (build translator first)')
+        out = subprocess.run([exe], capture_output=True, text=True,
+                             env=dict(os.environ, GVX_ROOT=self.root))
+        self.log(f'  ran translated SPARC binary XIST/{name} (from {path}): rc={out.returncode}')
+        return out.stdout
+
+    # createdir.common -------------------------------------------------------
+    def createdir(self, mode, family):
+        xsofttop = '/opt/XSoft' if self.exists('/opt/XSoft') else None
+        if xsofttop is None:
+            tl = self.read_cfg('toplevel')
+            xsofttop = os.path.dirname(tl)
+        self.log(f'  createdir.common -{mode} {family} (xsofttop={xsofttop})')
+        X = '/' + XSOFTDIR
+        params = []
+        if family == 'GVX':
+            t = self.read_cfg('toplevel'); a = self.read_cfg('appls'); d = self.read_cfg('desktops')
+            b = self.read_cfg('bin'); x = self.read_cfg('xnsloc')
+            ls1 = ls2 = 'ignore'; lsdir = '-'
+            if not self.exists('/opt/XSoft/License'):
+                if self.exists('/xws/license'):
+                    ls1, lsdir = 'lnk', '/xws/license'
+                else:
+                    ls1, ls2 = 'dir', 'lnk'
+                    os.makedirs(self.r('/xws'), exist_ok=True)
+            ms1 = ms2 = 'ignore'
+            il = os.path.join(self.tmp, 'install.list')
+            if os.path.exists(il) and 'tag-Link_To_Mastersoft_Word_For_Word=K' in open(il).read():
+                ms1, ms2 = 'dir', 'lnk'
+            dbcs = 'ignore'
+            if os.path.exists(il) and 'tag-Database_Common_Software' in open(il).read():
+                dbcs = 'dir'
+            psdir = '/xws/system/printing' if self.exists('/xws/system/printing') else '-'
+            params = [
+                ('root', 'staff', '775', 'dir', X, xsofttop),
+                ('root', 'staff', '775', 'dir', X + '/bin', '-'),
+                ('root', 'staff', '775', 'dir', X + '/lib', '-'),
+                ('root', 'staff', '775', 'dir', X + '/man', '-'),
+                ('root', 'staff', '777', 'dir', X + '/logs', '-'),
+                ('xwssysu', 'xwssysg', '775', ls1, X + '/License', lsdir),
+                ('xwssysu', 'xwssysg', '775', ls2, '/xws/license', xsofttop + '/License'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX', t),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/system', '-'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/system/bin', b),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/system/bwsdata', '-'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/system/messages', '-'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/system/printing', psdir),
+                ('xwssysu', 'xwssysg', '777', 'dir', X + '/GVX/newAppls', a),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/desktops', d),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/desktops/A', '-'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/bin', '-'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/misc', '-'),
+                ('xwssysu', 'xwssysg', '775', 'dir', X + '/GVX/man', '-'),
+                ('xwssysu', 'xwssysg', '775', ms1, X + '/GVX/msfilters', '-'),
+                ('xwssysu', 'xwssysg', '775', ms2, '/wfw', t + '/msfilters'),
+                ('xwssysu', 'xwssysg', '775', dbcs, X + '/GVX/dbcs', '-'),
+                ('xwssysu', 'xwssysg', '775', 'tstamp', X + '/GVX/system/timestamp.tmp', '-'),
+                ('root', 'staff', '775', 'dir', X + '/Comm', x),
+                ('root', 'staff', '775', 'dir', X + '/Comm/bin', '-'),
+                ('root', 'staff', '775', 'dir', X + '/Comm/misc', '-'),
+                ('xwssysu', 'xwssysg', '775', 'lnk', X + '/bin/gvx', t + '/bin/gvx'),
+                ('root', 'sys', '775', 'lnk', X + '/bin/xnstime', x + '/bin/xnstime'),
+            ]
+        elif family == 'LicenseServer':
+            t = self.read_cfg('toplevel')
+            ls1 = ls2 = 'ignore'; lss = '-'
+            if not self.exists('/opt/XSoft/License'):
+                if self.exists('/xws/license'):
+                    ls1, lss = 'lnk', '/xws/license'
+                else:
+                    ls1, ls2, lss = 'dir', 'lnk', t
+            params = [('xwssysu', 'xwssysg', '775', 'dir', X, xsofttop),
+                      ('xwssysu', 'xwssysg', '775', ls1, X + '/License', lss),
+                      ('xwssysu', 'xwssysg', '775', ls2, '/xws/license', lss)]
+        elif family == 'OnlineHelp':
+            g = self.read_cfg('gvxEntry'); s = self.read_cfg('sdsEntry')
+            params = [('xwssysu', 'xwssysg', '775', 'dir', X, xsofttop),
+                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/online', g),
+                      ('xwssysu', 'xwssysg', '775', 'lnk', '/online', g),
+                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/nal', s),
+                      ('xwssysu', 'xwssysg', '775', 'lnk', '/nal', s),
+                      ('xwssysu', 'xwssysg', '775', 'dir', '/nal', s),
+                      ('xwssysu', 'xwssysg', '775', 'dir', '/nal/data', '-')]
+        elif family == 'SDS':
+            mch = '/xws/svc/MCH' if self.exists('/xws/svc/MCH') else '-'
+            sds = self.read_cfg('sdsloc'); scsxroot = self.read_cfg('scsxroot')
+            xnsroot = self.read_cfg('fsvol'); scsxxns = os.path.dirname(scsxroot)
+            params = [('root', 'staff', '775', 'dir', X + '/SDS', sds),
+                      ('root', 'staff', '775', 'dir', X + '/SDS/bin', '-'),
+                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/SDS/system', '-'),
+                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/SDS/system/MCH', mch),
+                      ('root', '-', '755', 'dir', X + '/SDS/scsx', scsxroot),
+                      ('root', '-', '755', 'dir', '/scsx', scsxroot)]
+            for sub in ['bs5800', 'bs5800/adm', 'bs5800/adm/perm']:
+                params.append(('root', '-', '755', 'dir', '/scsx/' + sub, '-'))
+            params.append(('root', '-', '755', 'dir', '/etc/perms', '/scsx/bs5800/adm/perm'))
+            for sub in ['adm/cmds', 'adm/cmds/INST', 'adm/cmds/ROOT', 'adm/tabs', 'adm/tabsboot',
+                        'bin', 'etc', 'tmp', 'tmp/trace', 'vcs']:
+                params.append(('root', '-', '755', 'dir', '/scsx/bs5800/' + sub, '-'))
+            params += [('root', '-', '755', 'dir', X + '/SDS/XNSfileServers', xnsroot),
+                       ('root', '-', '755', 'dir', '/XNSfileServers', xnsroot),
+                       ('root', '-', '7755', 'dir', '/scsx/bs5800/FS', '-'),
+                       ('root', '-', '755', 'dir', scsxxns + '/xns', '-'),
+                       ('root', 'staff', '775', 'tstamp', '/scsx/bs5800/.FSstamp', '-')]
+
+        for uid, gid, perm, typ, comp, actual in params:
+            if typ == 'ignore':
+                continue
+            if typ == 'lnk':
+                if not os.path.lexists(self.r(comp)):
+                    self.symlink(actual, comp)
+                continue
+            if typ == 'tstamp':
+                if mode != 'upgrade':
+                    out = self.run_sparc_tool('test.o', os.path.join(self.xist, 'test.o'))
+                    os.makedirs(os.path.dirname(self.H(comp)), exist_ok=True)
+                    with open(self.H(comp), 'w') as f:
+                        f.write(out)
+                    self.log(f'  tstamp {comp} = {out.strip()}')
+                continue
+            if actual == '-':
+                actual = comp
+            if not self.exists(actual):
+                self.mkdir_p(actual)
+                self.log(f'  install -d {actual}')
+            self.chown(actual, uid, gid)
+            if perm != '-':
+                self.chmod(actual, perm)
+            if self.resolve(comp) == self.resolve(actual):
+                continue
+            if not os.path.lexists(self.r(comp)):
+                self.symlink(actual, comp)
+        if not os.path.exists(self.r('/opt')):
+            os.makedirs(self.r('/opt'))
+        if not os.path.lexists(self.r('/opt/XSoft')):
+            self.symlink(xsofttop, '/opt/XSoft')
+
+    # gvconfig.common ---------------------------------------------------------
+    def gvconfig(self):
+        top = self.read_cfg('toplevel')
+        gvdir = os.path.dirname(top)
+        self.log('  gvconfig.common')
+        os.makedirs(self.r(gvdir + '/logs'), exist_ok=True)
+        os.chmod(self.r(gvdir + '/logs'), 0o777)
+        self.addids()
+        tz = self.read_cfg('timezone')
+        self.mkdir_p(top + '/misc')
+        with open(self.H(top + '/misc/localTimeZone'), 'w') as f:
+            f.write(tz + '\n')
+        self.chown(top + '/misc/localTimeZone', 'xwssysu', 'xwssysg')
+        self.chmod(top + '/misc/localTimeZone', '775')
+        self.log(f'  timezone.common: localTimeZone={tz}')
+
+    def addids(self):
+        os.makedirs(self.r('/etc'), exist_ok=True)
+        pw, gr = self.r('/etc/passwd'), self.r('/etc/group')
+        if not os.path.exists(pw):
+            open(pw, 'w').write('root:x:0:1:Super-User:/:/sbin/sh\nbin:x:2:2::/usr/bin:\n'
+                                'sys:x:3:3::/:\n')
+        if not os.path.exists(gr):
+            open(gr, 'w').write('root::0:root\nother::1:\nbin::2:root,bin,daemon\n'
+                                'sys::3:root,bin,sys,adm\nstaff::10:\n')
+        if not re.search(r'^xwssysg:', open(gr).read(), re.M):
+            open(gr, 'a').write('xwssysg::26784:xwssysu\n')
+            self.log('  addids.solaris: groupadd -g 26784 xwssysg')
+        if not re.search(r'^xwssysu:', open(pw).read(), re.M):
+            open(pw, 'a').write('xwssysu:x:26784:1:GVX_User:/home/xwssysu:/bin/csh\n')
+            self.log('  addids.solaris: useradd -u 26784 -c GVX_User -s /bin/csh -G xwssysg xwssysu')
+
+    # pre/post scripts --------------------------------------------------------
+    def run_script(self, script, package):
+        name = os.path.basename(script)
+        self.log(f'    script {script}')
+        if name == 'install_bwsdata.csh':
+            dest = '/XSoft/GVX/system/bwsdata'
+            self.cp_rp_contents(os.path.join(self.installdir, 'bwsdata'), dest)
+            self.tree_chown_chmod(dest, 'xwssysu', 'xwssysg', '0775')
+            # the 2.2+ script also removes StandardSNI.Icons
+            if 'StandardSNI' in open(os.path.join(self.xist, script.replace('../XIST/', ''))
+                                     if os.path.exists(os.path.join(self.xist, script.replace('../XIST/', ''))) else
+                                     os.devnull).read() and self.exists(dest + '/StandardSNI.Icons'):
+                os.unlink(self.H(dest + '/StandardSNI.Icons'))
+            font = (self.read_cfg('fontsize') or '12')[:2]
+            if font == '14':
+                os.replace(self.H(dest + '/VPXeroxModern14.novaFont'), self.H(dest) + '/System.NovaFont')
+            elif self.exists(dest + '/VPXeroxModern14.novaFont'):
+                os.unlink(self.H(dest + '/VPXeroxModern14.novaFont'))
+        elif name == 'install_messages.csh':
+            dest = '/XSoft/GVX/system/messages'
+            self.cp_rp_contents(os.path.join(self.installdir, 'messages'), dest)
+            self.tree_chown_chmod(dest, 'xwssysu', 'xwssysg', '0775')
+        elif name == 'pre_install_messages.csh':
+            dest = self.H('/XSoft/GVX/system/messages')
+            for f in os.listdir(os.path.join(self.installdir, 'messages')):
+                first = f.split('.')[0]
+                for old in glob.glob(os.path.join(glob.escape(dest), glob.escape(first) + '.*')):
+                    os.unlink(old)
+                    self.log(f'      rm old message file {os.path.basename(old)}')
+        elif name == 'install_msfilters.csh':
+            dest = '/XSoft/GVX/msfilters'
+            self.cp_rp_contents(os.path.join(self.installdir, 'msfilters'), dest)
+            self.tree_chown_chmod(dest, 'xwssysu', 'xwssysg', '775')
+        elif name == 'lnstartgvx':
+            if not os.path.lexists(self.r('/opt/XSoft/bin/startgvx')):
+                self.symlink('/opt/XSoft/GVX/bin/startgvx', '/opt/XSoft/bin/startgvx')
+        elif name == 'rngvx':
+            minor = self.uname_r.split('.')[1]
+            if minor == '6':
+                os.replace(self.H('/opt/XSoft/GVX/bin/gvx2.6'), self.H('/opt/XSoft/GVX/bin') + '/gvx')
+            elif self.exists('/opt/XSoft/GVX/bin/gvx2.6'):
+                os.unlink(self.H('/opt/XSoft/GVX/bin/gvx2.6'))
+        elif name in ('gvfilelist-pre',):
+            d = self.H('/XSoft/GVX/system/bin')
+            p = os.path.join(d, 'gvfilelist')
+            if not os.path.exists(p):
+                open(p, 'w').close()
+            os.replace(p, p + '.old')
+        elif name in ('gvfilelist-post',):
+            d = self.H('/XSoft/GVX/system/bin')
+            p = os.path.join(d, 'gvfilelist')
+            rt, pt = self.media_ctrl('Release Type'), self.media_ctrl('Partial Type')
+            if rt == 'Partial' and pt in ('Base', 'Both'):
+                os.replace(p, p + '.new')
+                files = {}
+                for src in (p + '.old', p + '.new'):
+                    for line in open(src):
+                        k, _, v = line.rstrip('\n').partition(':')
+                        files[k] = v
+                with open(p, 'w') as f:
+                    for k, v in files.items():
+                        f.write(f'{k}:{v}\n')
+                os.unlink(p + '.new')
+            os.unlink(p + '.old')
+        elif name == 'installComm.csh':
+            # add_drv of the XNS STREAMS drivers: record what the real system would get
+            with open(self.r('/etc/name_to_major'), 'a') as f:
+                for i in ['courmux', 'nulls', 'pexti', 'pextim_xpe', 'spcp_tcp', 'xecho_xr', 'xpe_xr', 'xr', 'xs_xr']:
+                    f.write(f'{i} {200 + hash(i) % 50}\n')
+            with open(self.r('/etc/devlink.tab'), 'a') as f:
+                for m, n in [('xecho_xr', 'xecho'), ('xpe_xr', 'xpe'), ('xs_xr', 'xs'), ('pextim_xpe', 'pextim')]:
+                    f.write(f'type=ddi_pseudo;name=clone;minor={m}\t{n}\n')
+            self.log('      add_drv XNS STREAMS drivers (recorded in /etc/name_to_major, devlink.tab)')
+        elif name == 'sharedmem':
+            sysf = self.r('/etc/system')
+            txt = open(sysf).read() if os.path.exists(sysf) else ''
+            if 'shmsys:shminfo_shmmax=0x4000000' not in txt:
+                if txt:
+                    shutil.copy2(sysf, sysf + '.orig')
+                with open(sysf, 'a') as f:
+                    f.write(' set shmsys:shminfo_shmmax=0x4000000 \n set shmsys:shminfo_shmmni=200 \n'
+                            ' set shmsys:shminfo_shmseg=200 \n forceload: sys/shmsys \n')
+            s90 = self.r('/etc/rc3.d/S90xns')
+            if os.path.exists(s90):
+                body = open(s90).read().replace('/XSoft/Comm', '/opt/XSoft/Comm').replace('/XSoft/GVX', '/opt/XSoft/GVX')
+                os.makedirs(self.r('/etc/init.d'), exist_ok=True)
+                os.makedirs(self.r('/etc/rc2.d'), exist_ok=True)
+                open(self.r('/etc/init.d/xns'), 'w').write(body)
+                os.chmod(self.r('/etc/init.d/xns'), 0o775)
+                for l in ('/etc/rc3.d/S90xns', '/etc/rc2.d/K90xns'):
+                    if os.path.lexists(self.r(l)):
+                        os.unlink(self.r(l))
+                    os.link(self.r('/etc/init.d/xns'), self.r(l))
+        elif name == 'xnsupsetup.csh':
+            # generate xnsup from xnsup.awk (domain/org from config.dat); no XNS ethernet ifaces
+            awkp = self.H('/XSoft/Comm/bin/xnsup.awk')
+            body = open(awkp).read().replace('/XSoft/Comm', '/opt/XSoft/Comm')
+            open(awkp, 'w').write(body); os.chmod(awkp, 0o755)
+            tmpin = os.path.join(self.tmp, 'xnsup.tmp')
+            open(tmpin, 'w').write('\n' + (self.read_cfg('domain') or ' ') + '\n' + (self.read_cfg('organ') or ' ') + '\n')
+            res = subprocess.run(['awk', '-f', awkp, tmpin], capture_output=True, text=True)
+            open(self.H('/XSoft/Comm/bin') + '/xnsup', 'w').write(res.stdout)
+            os.chmod(self.H('/XSoft/Comm/bin/xnsup'), 0o755)
+            os.unlink(tmpin)
+            for f, old, new in [('/XSoft/Comm/bin/xnssetup.csh', '/XSoft/Comm', '/opt/XSoft/Comm'),
+                                ('/XSoft/GVX/misc/timezoneinput.csh', '/XSoft/GVX', '/opt/XSoft/GVX')]:
+                if self.exists(f):
+                    hp = self.H(f)
+                    body = open(hp, encoding='latin1').read().replace(old, new, 1)
+                    open(hp, 'w', encoding='latin1').write(body); os.chmod(hp, 0o755)
+        elif name in ('cpnamefs', 'fslogin-post', 'scsxpost', 'cpcatprints'):
+            src = os.path.join(self.installdir, package, name)
+            self.log(f'      SDS file-service post script {name}:')
+            for line in open(src, encoding='latin1'):
+                if line.strip() and not line.startswith('#'):
+                    self.log('        | ' + line.rstrip())
+            self.sds_post(name)
+        else:
+            raise SystemExit(f'unhandled installer script {script}')
+
+    def sds_post(self, name):
+        if name == 'cpnamefs':
+            shutil.copy2(self.H('/scsx/bs5800/FS/NAME.FS'), self.H('/scsx/bs5800/FS') + '/NAME.FS.save')
+        # other SDS file-service scripts only touch the live system (rc, crontab)
+
+    # installdriver -------------------------------------------------------------
+    def installdriver(self, itype):
+        lst = [l.split() for l in open(os.path.join(self.tmp, 'install.list'))]
+        self.createdir(itype, self.family)
+        n = 0
+        for items in lst:
+            if len(items) < 12:
+                break
+            fam, package, tag, where, applname, access, owner, group, pre, post, check, size = items[:12]
+            if applname == 'BLANK':
+                continue
+            if pre != 'BLANK':
+                self.run_script(pre, package)
+            src = os.path.join(self.installdir, package, applname)
+            if not os.path.exists(src):
+                raise SystemExit(f'installdriver: source missing {src}')
+            self.mkdir_p(where)
+            self.cp_p(src, where)
+            fp = where + '/' + applname
+            self.chown(fp, owner, group)
+            self.chmod(fp, access)
+            n += 1
+            self.log(f'  [{package}] {tag}: {applname} -> {where} ({access} {owner}:{group}, {size} KB)')
+            if post != 'BLANK':
+                self.run_script(post, package)
+        if 'tag-Link_To_Mastersoft_Word' in open(os.path.join(self.tmp, 'install.list')).read():
+            if os.path.lexists(self.r('/wfw')):
+                os.unlink(self.r('/wfw'))
+            self.symlink('/opt/XSoft/GVX/msfilters', '/wfw')
+        self.log(f'  installdriver: {n} files installed for family {self.family}')
+
+    def copylicensefile(self, src):
+        d = '/XSoft/License'
+        if not self.exists(d):
+            self.createdir('install', 'LicenseServer')
+        dst = self.H(d) + '/license.dat'
+        if os.path.exists(dst):
+            if open(dst, 'rb').read() == open(src, 'rb').read():
+                return
+            os.replace(dst, dst + '.old')
+        shutil.copy2(src, dst)
+        self.chown(d + '/license.dat', 'root', 'staff')
+        self.chmod(d + '/license.dat', '755')
+        self.log(f'  copylicensefile.csh {src} -> {d}/license.dat')
+
+    # IPinstall.csh ------------------------------------------------------------
+    def ipinstall(self, itype, selections, license_path=None):
+        fam = self.family
+        for s in selections:
+            self.add_install_dat(s)
+        if fam == 'GVX':
+            if itype == 'install':
+                for t in ('tag-Registration_Tool', 'tag-Disk_Space_Warning', 'tag-Document_Common_Software'):
+                    self.add_install_dat('module *' + t)
+                dat = open(os.path.join(self.tmp, 'install.dat')).read()
+                for t in ('tag-Document_Viewer', 'tag-Window_to_UNIX_File_System'):
+                    if t not in dat:
+                        self.add_install_dat('module *' + t)
+                if 'xns:yesCell' in open(os.path.join(self.tmp, 'config.dat')).read():
+                    for t in ('tag-GVX_Network_Access', 'tag-Reference_Icons'):
+                        if t not in dat:
+                            self.add_install_dat('module *' + t)
+                self.expand_and_lookup()     # first pass computes /tmp/totalsize
+                self.gvconfig()
+                for p in ('bwsdata', 'messages', 'etcxns', 'sharedxws', 'gvxbase', 'usrxns'):
+                    self.add_install_dat('package ' + p)
+            else:
+                rt = self.media_ctrl('Release Type'); pt = self.media_ctrl('Partial Type')
+                if rt == 'Partial' and pt in ('Both', 'Base'):
+                    minor = self.uname_r.split('.')[1]
+                    ex = {'5': 'etcxnsS25', '6': 'etcxnsS26'}.get(minor, 'etcxns')
+                    self.add_install_dat('package ' + ex)
+                    self.add_install_dat('module *tag-Registration_Tool')
+                    self.add_install_dat('package bwsdata')
+                    self.add_install_dat('package messages')
+                    self.add_install_dat('package ' + ('sharedxwsS26' if minor == '6' else 'sharedxws'))
+                    self.add_install_dat('package gvxbase')
+                    sv = open(self.H('/opt/XSoft/GVX/system/bin/systemversion')).read()
+                    self.langline = [l for l in sv.splitlines() if 'language' in l]
+                    minorv = re.search(r'Release Minor Version:\s*(\S+)', sv).group(1)
+                    self.log(f'  upgrading from installed minor version {minorv}')
+                    if minorv != '2':
+                        self.add_install_dat('package gvxbase')
+                        self.add_install_dat('package usrxns')
+        elif fam == 'SDS':
+            for p in ('etcxns', 'sdsbase', 'usrxns', 'etcxns', 'usrxns', 'scsx', 'fileservice', 'gapbase'):
+                self.add_install_dat('package ' + p)
+            for tag in ('tag-fsconfig', 'tag-fsXNSusers'):
+                for line in open(os.path.join(self.cf, 'moduleparams')):
+                    f = line.split()
+                    if len(f) > 4 and f[2] == tag and not self.exists(f[3] + '/' + f[4]):
+                        self.add_install_dat('package ' + f[1])
+        elif fam == 'LicenseServer':
+            self.add_install_dat('package LicenseServer')
+        elif fam == 'OnlineHelp':
+            self.add_install_dat('package GVXOnlineHelp')
+            self.add_install_dat('package SDSNAL')
+
+        self.expand_and_lookup()
+        self.installdriver(itype if fam == 'GVX' else 'install')
+
+        lic = self.read_cfg('lsdatdir')
+        if lic:
+            self.copylicensefile(lic)
+        elif not self.exists('/XSoft/License/license.dat') and os.path.exists(
+                os.path.join(self.installdir, 'LicenseServer/license.templ')):
+            self.copylicensefile(os.path.join(self.installdir, 'LicenseServer/license.templ'))
+
+        if fam == 'GVX':
+            dat = open(os.path.join(self.tmp, 'install.dat')).read()
+            if re.search(r'tag-(Extended_Language_Option|GVX_Chinese_Text_Capability|GVX_Japanese_Text_Capability|'
+                         r'GVX_Chinese_Classic_Fonts|VP_Chinese_Modern_Fonts|VP_Japanese_Classic_Fonts)\b', dat):
+                bd = self.H('/XSoft/GVX/system/bwsdata')
+                if os.path.exists(os.path.join(bd, 'USELWorkstationProfile')):
+                    if os.path.exists(os.path.join(bd, 'WorkstationProfile')):
+                        os.replace(os.path.join(bd, 'WorkstationProfile'), os.path.join(bd, 'WorkstationProfile.old'))
+                    shutil.copy2(os.path.join(bd, 'USELWorkstationProfile'), os.path.join(bd, 'WorkstationProfile'))
+                    self.chown('/XSoft/GVX/system/bwsdata/WorkstationProfile', 'xwssysu', 'xwssysg')
+                    self.log('  Pacific Rim option selected: WorkstationProfile <- USELWorkstationProfile')
+            svp = self.H('/opt/XSoft/GVX/system/bin/systemversion')
+            if itype == 'install':
+                lang = self.read_cfg('language')
+                text = self.media_ctrl(lang)
+                with open(svp, 'a') as f:
+                    f.write(f'{lang}:\t {text}\n')
+                if 'xns:yesCell' not in open(os.path.join(self.tmp, 'config.dat')).read():
+                    p = self.H('/XSoft/GVX/system/bwsdata/DefaultStartupSW.data')
+                    sw = open(p).read().strip() + 'U'
+                    os.replace(p, p + '.old')
+                    open(p, 'w').write(sw + '\n')
+                    self.chown('/XSoft/GVX/system/bwsdata/DefaultStartupSW.data', 'xwssysu', 'xwssysg')
+                    os.chmod(p, 0o775)
+                    self.log(f'  standalone configuration: DefaultStartupSW.data = {sw}')
+            else:
+                sv = open(svp).read()
+                for l in getattr(self, 'langline', []):
+                    if l.split(':')[0] not in sv:
+                        open(svp, 'a').write(l + '\n')
+        self.log(f'== XIST {itype} of family {fam} complete')
+
+
+# Mutually exclusive choices in the XIST GUI: a workstation (and a GVDS print
+# server) drives exactly one local printer engine.  We keep the HP LaserJet III
+# (PCL5) engine because its output can be fed to any modern PCL/CUPS printer.
+CHOSEN_PRINTER = 'HP_Laser_Jet_III'
+PRINTER_CHOICE = re.compile(r'^\*tag-(Local_Printing_with|GVDS_Print_Service_with)_(.*)$')
+
+
+def menu_selection(menu_path, log=print):
+    """Custom install with every optional package/module on the menu checked."""
+    sel = []
+    for line in open(menu_path, encoding='latin1'):
+        f = line.strip().split('|')
+        if len(f) > 3 and f[1] == '3':
+            sel.append('package ' + f[2])
+        elif len(f) > 3 and f[1] == '4':
+            m = PRINTER_CHOICE.match(f[2])
+            if m and m.group(2) != CHOSEN_PRINTER:
+                log(f'   (exclusive choice) not selecting {f[2]}')
+                continue
+            sel.append('module ' + f[2])
+    return sel
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--root', required=True)
+    ap.add_argument('--cd21', required=True, help='GVX 2.1 installdir.Solaris')
+    ap.add_argument('--cd233', required=True, help='GVX 2.3.3 English/installdir.Solaris')
+    ap.add_argument('--cd232', help='GVX 2.3.2 English/installdir.Solaris (fills truncated 2.3.3 files)')
+    ap.add_argument('--license', required=True)
+    ap.add_argument('--sparc-tools', required=True, help='dir with translated XIST helper binaries')
+    ap.add_argument('--uname-r', default='5.6', help='emulated Solaris release (5.6 = Solaris 2.6 path)')
+    ap.add_argument('--stage', choices=['all', '21', '233'], default='all')
+    a = ap.parse_args()
+
+    os.makedirs(a.root, exist_ok=True)
+    os.makedirs(os.path.join(a.root, 'opt'), exist_ok=True)
+    logp = os.path.join(a.root, 'mockinstall.log')
+    log = open(logp, 'a')
+    ins = Installer(a.root, a.sparc_tools, a.uname_r, log)
+    lic = os.path.abspath(a.license)
+
+    gvx_cfg = ['toplevel:/opt/XSoft/GVX', 'appls:/opt/XSoft/GVX/newAppls',
+               'desktops:/opt/XSoft/GVX/desktops', 'bin:/opt/XSoft/GVX/system/bin',
+               'xnsloc:/opt/XSoft/Comm', 'language:language1', 'timezone:PacificStd',
+               'fontsize:12Cell', 'xns:noCell', 'domain: ', 'organ: ', 'lsdatdir:' + lic]
+
+    if a.stage in ('all', '21'):
+        ins.log('######## GVX 2.1 (media 2.1j) full installation ########')
+        # family GVX: every package and module offered by GVX.menu (Custom install, all checked)
+        ins.begin_session(a.cd21, 'GVX', gvx_cfg)
+        open(os.path.join(ins.tmp, 'installtype'), 'w').write('setenv INSTALLTYPE install\n')
+        ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/GVX.menu'), ins.log))
+        # family LicenseServer
+        ins.begin_session(a.cd21, 'LicenseServer', ['toplevel:/opt/XSoft/License', 'lsdatdir:' + lic])
+        ins.ipinstall('install', [])
+        # family OnlineHelp (GVX + SDS NAL)
+        ins.begin_session(a.cd21, 'OnlineHelp', ['config:gvxCell sdsCell', 'gvxEntry:/opt/XSoft/online',
+                                                 'sdsEntry:/opt/XSoft/nal'])
+        ins.ipinstall('install', [])
+        # family SDS (document services + file service)
+        ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
+                                          'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
+        ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/SDS.menu'), ins.log))
+
+    if a.stage in ('all', '233'):
+        ins.log('######## GVX 2.3.3 upgrade (media 2.3, CD 19990422) ########')
+        cd233 = a.cd233
+        if a.cd232:
+            # the 2.3.3 image is truncated; overlay the byte-identical 2.3.2 XIST pieces
+            overlay = os.path.join(a.root, '..', 'gvx233-installdir')
+            overlay = os.path.abspath(overlay)
+            if not os.path.exists(overlay):
+                shutil.copytree(a.cd233, overlay, symlinks=True)
+                for dp, dns, fns in os.walk(a.cd232):
+                    for fn in fns:
+                        s = os.path.join(dp, fn)
+                        rel = os.path.relpath(s, a.cd232)
+                        d = os.path.join(overlay, rel)
+                        if not os.path.exists(d):
+                            os.makedirs(os.path.dirname(d), exist_ok=True)
+                            shutil.copy2(s, d)
+                            ins.log(f'  restored truncated 2.3.3 file from 2.3.2: {rel}')
+            cd233 = overlay
+        cfg = gvx_cfg[:]
+        ins.begin_session(cd233, 'GVX', cfg)
+        open(os.path.join(ins.tmp, 'installtype'), 'w').write('setenv INSTALLTYPE upgrade\n')
+        open(os.path.join(ins.tmp, 'tmpconfig.dat'), 'w').write('')
+        ins.ipinstall('upgrade', menu_selection(os.path.join(cd233, 'controlfiles/GVX.menu'), ins.log))
+        ins.begin_session(cd233, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
+                                         'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
+        ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
+    ins.log('mock installation finished')
+
+
+if __name__ == '__main__':
+    main()

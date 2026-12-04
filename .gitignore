@@ -1,0 +1,5 @@
+# proprietary media / generated trees are never committed
+/build/
+*.iso
+*.iso.gz
+__pycache__/
