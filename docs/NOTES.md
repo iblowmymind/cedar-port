@@ -305,3 +305,7 @@ root: /opt/XSoft bind mount, /xws ... links, xwssysu account, binfmt_misc).
   XQuartz keyboard file (macOS virtual keycodes + 8; tools/xkb has the xkb keycode tables
   macOS lacks).  `.github/workflows/macos-port.yml` builds on macos-15 (arm64) and
   macos-15-intel and runs translated CD programs.
+- Window to UNIX File System: in a relocatable install (an ordinary user, virtual
+  credentials) any readable directory works (/var/tmp, /home/..., the CD); the earlier
+  "path name entered is not accessible" outside /tmp was seen only in the root-run system
+  mode, where GlobalView's real user was root and it ran as xwssysu.
