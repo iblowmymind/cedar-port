@@ -993,6 +993,26 @@ static int flush_buf(int fd, buf_t *b)
     return 0;
 }
 
+/* the listening socket, removed when the proxy is stopped */
+static char sockpath[108];
+static void on_term(int sig)
+{
+    if (sockpath[0]) unlink(sockpath);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+/* a unix socket file that nobody accepts connections on */
+static int stale_socket(const char *path)
+{
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) return 0;
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    int r = connect(s, (struct sockaddr *)&a, sizeof a), e = errno;
+    close(s);
+    return r < 0 && (e == ECONNREFUSED || e == ENOENT);
+}
+
 int main(int argc, char **argv)
 {
     int num = -1;
@@ -1007,6 +1027,7 @@ int main(int argc, char **argv)
     }
     if (!upstream) die("no DISPLAY");
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, on_term); signal(SIGINT, on_term); signal(SIGHUP, on_term);
     mkdir("/tmp/.X11-unix", 01777);
     int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un sa = {.sun_family = AF_UNIX};
@@ -1014,15 +1035,19 @@ int main(int argc, char **argv)
         char lock[64];
         snprintf(sa.sun_path, sizeof sa.sun_path, "/tmp/.X11-unix/X%d", n);
         snprintf(lock, sizeof lock, "/tmp/.X%d-lock", n);
-        if (num < 0 && (access(sa.sun_path, F_OK) == 0 || access(lock, F_OK) == 0)) continue;
+        /* a display in use has a lock file (an X server) or a socket someone listens on;
+           a socket nobody answers on was left by a proxy that died, and is reused */
+        if (num < 0 && (access(lock, F_OK) == 0 || (access(sa.sun_path, F_OK) == 0 && !stale_socket(sa.sun_path)))) continue;
         unlink(sa.sun_path);
         if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0) {
             chmod(sa.sun_path, 0777);   /* like an X server: any local user may connect */
             num = n;
+            snprintf(sockpath, sizeof sockpath, "%s", sa.sun_path);
             break;
         }
         if (num >= 0) die("cannot listen on %s: %s", sa.sun_path, strerror(errno));
     }
+    if (num < 0) die("no free display number between :20 and :99");
     if (listen(lfd, 16) < 0) die("listen: %s", strerror(errno));
     printf(":%d\n", num);
     fflush(stdout);
