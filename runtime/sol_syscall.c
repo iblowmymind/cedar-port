@@ -841,6 +841,72 @@ static void put_stat64(uint32_t a, struct stat *st)
     strcpy((char *)G2H(a + 104), "ufs");
 }
 
+/* Directory listing without getdents64 (macOS), or with GVX_DIR_SNAPSHOT=1 to test it
+   elsewhere.  A DIR stream on a duplicate descriptor shares the descriptor's offset and
+   reads ahead, so resuming from that offset skipped entries (GlobalView's first boot then
+   installed only about half of newAppls).  Instead the directory is listed once, when
+   it is read from the start, and later calls continue in that snapshot: the offset kept
+   in the descriptor (and in each entry's d_off) is an index into it, so seekdir/telldir
+   work and entries removed meanwhile (the copied applications) do not move the others. */
+static int dir_snapshot_mode(void)
+{
+#if HOST_MACOS
+    return 1;
+#else
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("GVX_DIR_SNAPSHOT"); on = e && *e == '1'; }
+    return on;
+#endif
+}
+static struct dsnap { dev_t dev; ino_t ino; int n; char **names; uint64_t *inos; } dsnaps[MAXFD];
+static void dsnap_free(struct dsnap *d)
+{
+    for (int i = 0; i < d->n; i++) free(d->names[i]);
+    free(d->names); free(d->inos);
+    memset(d, 0, sizeof *d);
+}
+static long dir_snapshot_read(int fd, char *hb, size_t lim, off_t *posp)
+{
+    if (fd < 0 || fd >= MAXFD) { errno = EBADF; return -1; }
+    struct stat st;
+    if (fstat(fd, &st) < 0) return -1;
+    if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
+    struct dsnap *d = &dsnaps[fd];
+    off_t pos = *posp < 0 ? 0 : *posp;
+    if (pos == 0 || !d->names || d->dev != st.st_dev || d->ino != st.st_ino) {
+        dsnap_free(d);
+        /* a descriptor of its own (openat "."), so the guest's offset is not disturbed */
+        int dfd = openat(fd, ".", O_RDONLY | O_DIRECTORY);
+        DIR *dp = dfd >= 0 ? fdopendir(dfd) : NULL;
+        if (!dp) { if (dfd >= 0) close(dfd); return -1; }
+        int cap = 0;
+        struct dirent *de;
+        while ((de = readdir(dp))) {
+            if (d->n == cap) {
+                cap = cap ? 2 * cap : 64;
+                d->names = realloc(d->names, cap * sizeof *d->names);
+                d->inos = realloc(d->inos, cap * sizeof *d->inos);
+            }
+            d->names[d->n] = strdup(de->d_name);
+            d->inos[d->n++] = de->d_ino;
+        }
+        closedir(dp);
+        if (!d->names) { d->names = malloc(sizeof *d->names); d->inos = malloc(sizeof *d->inos); }
+        d->dev = st.st_dev; d->ino = st.st_ino;
+    }
+    long nr = 0;
+    for (off_t i = pos; i < d->n; i++) {
+        size_t nl = strlen(d->names[i]), rl = (19 + nl + 1 + 7) & ~(size_t)7;
+        if (nr + rl > lim) break;
+        char *q = hb + nr;
+        uint64_t ino = d->inos[i]; int64_t off = i + 1; uint16_t rl16 = (uint16_t)rl;
+        memcpy(q, &ino, 8); memcpy(q + 8, &off, 8); memcpy(q + 16, &rl16, 2); q[18] = 0;
+        memcpy(q + 19, d->names[i], nl + 1);
+        nr += rl;
+    }
+    return nr;
+}
+
 static void put_statvfs(uint32_t a, struct statvfs *v)
 {
     memset(G2H(a), 0, 152);
@@ -2061,33 +2127,18 @@ restart:
         int fd = SA(0);
         uint32_t out = A(1), cap = A(2), used = 0;
         off_t pos = lseek(fd, 0, SEEK_CUR);
-#if HOST_MACOS
-        /* no getdents64: read the directory with a DIR stream on a duplicate of fd,
-           positioned at the fd's offset (the stream's telldir cookie), and build the
-           same records */
         long nr = 0;
-        {
-            int dfd = dup(fd);
-            DIR *dp = dfd >= 0 ? fdopendir(dfd) : NULL;
-            if (!dp) { if (dfd >= 0) close(dfd); goto err; }
-            if (pos) seekdir(dp, (long)pos); else rewinddir(dp);
-            struct dirent *de;
-            size_t lim = cap < sizeof hb ? cap : sizeof hb;
-            while ((de = readdir(dp))) {
-                size_t nl = strlen(de->d_name), rl = (19 + nl + 1 + 7) & ~(size_t)7;
-                if (nr + rl > lim) break;
-                char *q = hb + nr;
-                uint64_t ino = de->d_ino; int64_t off = telldir(dp); uint16_t rl16 = (uint16_t)rl;
-                memcpy(q, &ino, 8); memcpy(q + 8, &off, 8); memcpy(q + 16, &rl16, 2); q[18] = 0;
-                memcpy(q + 19, de->d_name, nl + 1);
-                nr += rl;
-            }
-            closedir(dp);
-        }
+        if (dir_snapshot_mode()) {
+            nr = dir_snapshot_read(fd, hb, cap < sizeof hb ? cap : sizeof hb, &pos);
+            if (nr < 0) goto err;
+        } else {
+#if HOST_MACOS
+            errno = ENOSYS; goto err;
 #else
-        long nr = syscall(SYS_getdents64, fd, hb, cap < sizeof hb ? cap : sizeof hb);
-        if (nr < 0) goto err;
+            nr = syscall(SYS_getdents64, fd, hb, cap < sizeof hb ? cap : sizeof hb);
+            if (nr < 0) goto err;
 #endif
+        }
         for (long o = 0; o < nr;) {
             struct { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[]; } *d = (void *)(hb + o);
             size_t nl = strlen(d->name);
@@ -2101,6 +2152,7 @@ restart:
             pos = d->off;
             o += d->reclen;
         }
+        if (dir_snapshot_mode()) lseek(fd, pos, SEEK_SET);
         RET(used);
     }
     case 85: case 86: case 132: case 133: {
