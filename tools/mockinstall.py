@@ -769,7 +769,35 @@ def menu_selection(menu_path, log=print):
     return sel
 
 
+def allow_owner_writes():
+    """An installation by an ordinary user: the CD's files arrive read-only (0444/0555, as
+    root installed them), and the installer goes on to edit some of them, which root may do
+    regardless.  Give a file (and its directory) the owner's write permission when a write
+    open is refused."""
+    import builtins
+    real_open = builtins.open
+
+    def writable(path):
+        for q in (path, os.path.dirname(os.path.abspath(path))):
+            try:
+                os.chmod(q, os.stat(q).st_mode | 0o200)
+            except OSError:
+                pass
+
+    def open_w(file, mode='r', *a, **k):
+        try:
+            return real_open(file, mode, *a, **k)
+        except PermissionError:
+            if isinstance(file, (str, bytes, os.PathLike)) and any(c in mode for c in 'wax+'):
+                writable(os.fsdecode(file))
+                return real_open(file, mode, *a, **k)
+            raise
+    builtins.open = open_w
+
+
 def main():
+    if os.geteuid() != 0:
+        allow_owner_writes()
     ap = argparse.ArgumentParser()
     ap.add_argument('--root', required=True)
     ap.add_argument('--cd21', required=True, help='GVX 2.1 installdir.Solaris')

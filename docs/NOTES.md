@@ -265,3 +265,43 @@ there) or saved to ~/Desktop (`GVX_PRINT_ACTION=save|dialog|none`, `GVX_PRINT_DI
   Default = Letter (`GVX_PAPER`), A4/Legal/... are honoured from the job.
 * Fonts with no PostScript counterpart (Optima on the CD's samples) raise GlobalView's own
   "Font Interrupt" sheet; on the Local Printer an Error Sheet lists substitutions.
+
+## Relocatable installs and the macOS port (Dec 4-5)
+
+`install.sh` builds an install owned by an ordinary user, in any directory, with nothing
+created outside it - the only way on macOS (read-only system volume, no /opt or / links)
+and the default on Linux.  `tools/activate.sh` still has the old `system` mode (Linux,
+root: /opt/XSoft bind mount, /xws ... links, xwssysu account, binfmt_misc).
+- **Overlay** (`GVX_ROOT`, runtime `rt_hpath`): a Solaris path that exists in the install
+  root is used from there (/opt/XSoft, /xws, /etc/passwd, /usr/openwin ...); /dev, /proc,
+  /tmp stay the host's.  The Solaris-to-host remaps (zoneinfo, sunlib, LP) go through it;
+  so do AF_UNIX socket paths (GVX's command channels; long paths get a /tmp alias).
+- **Host programs**: scripts run by the host's shells are rewritten to ROOT paths at
+  activation (`tools/relocate.py`, idempotent, re-roots a moved install).  Every exec from
+  a translated program (`rt_host_exec`: the execve syscall and the libc exec thunks)
+  rewrites install-root directories in `sh -c` commands, arguments and the environment
+  (XWSScript runs `$XWS_TOPDIR/system/bin/GVXPackage`), and runs SPARC executables through
+  sparcexec - directly or as command words of `sh -c` (GVXPackage's font rasterizer lives in
+  the NS volume and is started with `sh -c "<file> 2>>/dev/null"`).
+- **Credentials** (`GVX_FAKEROOT`): gvx.initiator insists on euid 0 and switches to xwssysu.
+  The runtime keeps virtual Solaris uids/gids (start as a setuid-root program would,
+  setuid/seteuid with Solaris rules, passed on in `GVX_VCRED`); chown/setgroups refused by
+  the host succeed without effect.
+- **Per-user services**: the xnskernel socket is /tmp/.xnskernel-<uid>
+  (`GVX_XNSK_SOCKET`); gvx-services.sh (per launch) and gvx-launch replace the root-time
+  activation steps.
+- GlobalView needs a **window manager** (after logon its window-tree check dereferences a
+  NIL sibling without one); gvx-display.sh starts mwm/olwm/twm on a display that has none.
+- Faults in the guest window report **SEGV_MAPERR** where the guest has nothing mapped and
+  SEGV_ACCERR only for protection (PCR turns these into VM.AddressFault vs
+  VM.WriteProtectFault).
+- **macOS**: `runtime/host.h` (memfd, executable path, mount table, statfs/stat fields,
+  missing flags), symbolic errno map, binary128 quad floats emulated in double, direct
+  stack switch instead of the deprecated ucontext calls (also used on Linux), Mach-O image
+  embedding and `-bundle -undefined dynamic_lookup` modules (`tools/hostcc.py`), weak
+  definitions for the native-program hook, SysV shared memory as mapped files
+  (`RT_FILE_SHM`: macOS's SysV limits are a few MB, PCR uses 32 MB segments), SIGBUS ->
+  SIGSEGV for protection faults, x18 left alone on arm64, getpeereid for xnskernel, an
+  XQuartz keyboard file (macOS virtual keycodes + 8; tools/xkb has the xkb keycode tables
+  macOS lacks).  `.github/workflows/macos-port.yml` builds on macos-15 (arm64) and
+  macos-15-intel and runs translated CD programs.
