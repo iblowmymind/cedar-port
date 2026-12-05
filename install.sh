@@ -24,6 +24,9 @@
 #   --cd232 ISO|DIR       GlobalView 2.3.2 CD (fills files missing from the 2.3.3 image)
 #   --cd233 ISO|DIR       GlobalView 2.3.3 CD
 #   --license FILE        your GlobalView license file (license.dat)
+#   --no-license          build without one (install it later: startgvx -license FILE)
+#   --no-modules          do not translate the application modules ahead of time (each is
+#                         translated the first time GlobalView loads it)
 #   --sds yes|no          install Shared Document Services (Clearinghouse, mail, print and
 #                         file services for the XNS network)   [default yes]
 #   --standalone yes|no   standalone workstation: no XNS network                [default no]
@@ -32,7 +35,7 @@
 # Each stage is skipped when it has completed before; --force redoes them all.
 set -e
 REPO=$(cd "$(dirname "$0")" && pwd)
-PREFIX=; BIN=; CD21=; CD232=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=
+PREFIX=; BIN=; CD21=; CD232=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=; NOLIC=; NOMOD=
 while [ $# -gt 0 ]; do
     case "$1" in
     --prefix) PREFIX=$2; shift ;;
@@ -41,6 +44,8 @@ while [ $# -gt 0 ]; do
     --cd232) CD232=$2; shift ;;
     --cd233) CD233=$2; shift ;;
     --license) LICENSE=$2; shift ;;
+    --no-license) NOLIC=1 ;;
+    --no-modules) NOMOD=1 ;;
     --sds) SDS=$2; shift ;;
     --standalone) STANDALONE=$2; shift ;;
     --jobs) JOBS=$2; shift ;;
@@ -74,13 +79,17 @@ ask BIN "Put the startgvx command in" "$HOME/.local/bin"
 ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" yes
 ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
 SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
-ask LICENSE "GlobalView license file (license.dat)" ""
-[ -n "$LICENSE" ] && [ -f "$LICENSE" ] || die "a GlobalView license file is required (--license FILE)"
-LICENSE=$(cd "$(dirname "$LICENSE")" && pwd)/$(basename "$LICENSE")
+[ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat; empty: install it later)" ""
 mkdir -p "$PREFIX" "$BIN"
 PREFIX=$(cd "$PREFIX" && pwd)
 ROOT=$PREFIX/root; MEDIA=$PREFIX/media; BUILD=$PREFIX/build
 mkdir -p "$MEDIA" "$BUILD"
+if [ -z "$LICENSE" ]; then   # an empty placeholder: GlobalView will not start until one is installed
+    LICENSE=$BUILD/no-license.dat; : > "$LICENSE"
+else
+    [ -f "$LICENSE" ] || die "no license file $LICENSE"
+    LICENSE=$(cd "$(dirname "$LICENSE")" && pwd)/$(basename "$LICENSE")
+fi
 [ -n "$JOBS" ] || JOBS=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 2)
 stage_done() { [ -z "$FORCE" ] && [ -f "$PREFIX/.done-$1" ]; }
 mark() { touch "$PREFIX/.done-$1"; }
@@ -179,7 +188,7 @@ if ! stage_done port; then
     python3 "$REPO/tools/build_xnskernel.py" --root "$ROOT"
     mark port
 fi
-if ! stage_done modules; then
+if [ -z "$NOMOD" ] && ! stage_done modules; then
     say "Translating the application modules (the longest step)"
     dirs="$ROOT/opt/XSoft/GVX/system/ns"; [ -d "$ROOT/opt/XSoft/GVX/newAppls" ] && dirs="$dirs $ROOT/opt/XSoft/GVX/newAppls"
     python3 "$REPO/tools/modport.py" scan --cache "$ROOT/opt/XSoft/GVX/native" $dirs | tail -3
@@ -198,6 +207,13 @@ cat > "$BIN/startgvx" <<EOF
 #   startgvx -cleanup     clear what a crashed GlobalView left behind
 # Environment: GVX_STANDALONE=yes|no, GVX_XNS_DOMAIN, GVX_XNS_ORG, GVX_DISPLAY_MODE
 # (proxy|xephyr|no), GVX_PRINT_ACTION (dialog|save|none), GVX_VPS.
+#   startgvx -license FILE   install your GlobalView license file
+if [ "\$1" = -license ]; then
+    [ -f "\$2" ] || { echo "startgvx: no license file \$2" >&2; exit 1; }
+    cp "\$2" "$ROOT/opt/XSoft/License/license.dat" && chmod 644 "$ROOT/opt/XSoft/License/license.dat" &&
+        echo "GlobalView license installed"
+    exit
+fi
 exec "$ROOT/opt/XSoft/GVX/native/gvx-launch" "\$@"
 EOF
 chmod 755 "$BIN/startgvx"
