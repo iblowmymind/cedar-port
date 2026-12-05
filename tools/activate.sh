@@ -290,7 +290,7 @@ if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: di
       print ". /opt/XSoft/GVX/native/gvx-display.sh"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
     rm -f "$tmpw"
 fi
-if [ -f "$GVXW" ] && grep -q 'gvx-port: keyboard' "$GVXW" && ! grep -q 'gvx-port: keyboard (2)' "$GVXW"; then
+if [ -f "$GVXW" ] && grep -q 'gvx-port: keyboard' "$GVXW" && ! grep -q 'gvx-port: keyboard (3)' "$GVXW"; then
     # the keyboard block of an earlier activation: replace it
     tmpw=$(mktemp)
     awk '/^# gvx-port: keyboard/{skip=1} !skip{print} skip && /^fi$/{skip=0}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
@@ -298,10 +298,13 @@ if [ -f "$GVXW" ] && grep -q 'gvx-port: keyboard' "$GVXW" && ! grep -q 'gvx-port
 fi
 if [ -f "$GVXW" ] && head -c 2 "$GVXW" | grep -q '#!' && ! grep -q 'gvx-port: keyboard' "$GVXW"; then
     tmpw=$(mktemp)
-    awk '/^exec /{print "# gvx-port: keyboard (2) - X.Org evdev and XQuartz servers need generated keyboard files";
+    # (xmodmap: XQuartz's in /opt/X11/bin; "unix:N" is ":N" to its Xlib)
+    awk '/^exec /{print "# gvx-port: keyboard (3) - X.Org evdev and XQuartz servers need generated keyboard files";
                   print "if [ -z \"$XR_KEYBOARD\" ]; then";
-                  print "    if xmodmap -pke 2>/dev/null | grep -q \"^keycode  *36 = Return\"; then XR_KEYBOARD=LinuxPC101Keyboard.data; export XR_KEYBOARD";
-                  print "    elif xmodmap -pke 2>/dev/null | grep -q \"^keycode  *44 = Return\"; then XR_KEYBOARD=XQuartzMacKeyboard.data; export XR_KEYBOARD; fi";
+                  print "    gvx_km=`PATH=$PATH:/opt/X11/bin xmodmap -display \"${DISPLAY#unix}\" -pke 2>/dev/null`";
+                  print "    if echo \"$gvx_km\" | grep -q \"^keycode  *36 = Return\"; then XR_KEYBOARD=LinuxPC101Keyboard.data; export XR_KEYBOARD";
+                  print "    elif echo \"$gvx_km\" | grep -q \"^keycode  *44 = Return\"; then XR_KEYBOARD=XQuartzMacKeyboard.data; export XR_KEYBOARD; fi";
+                  print "    unset gvx_km";
                   print "fi"} {print}' "$GVXW" > "$tmpw" && cat "$tmpw" > "$GVXW"
     rm -f "$tmpw"
 fi

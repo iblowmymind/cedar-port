@@ -972,7 +972,12 @@ static XrmDatabase xdb[256];
 static int nxdb = 1;
 static uint32_t t_XOpenDisplay(CPU *C)
 {
-    Display *d = XOpenDisplay(A(0) ? gstr(A(0)) : NULL);
+    /* "unix:N" (the Solaris form of the local display, which GlobalView's initiator asks
+       for) is ":N" to the host's Xlib: XQuartz's libxcb takes "unix" for a host name */
+    const char *name = A(0) ? gstr(A(0)) : getenv("DISPLAY");
+    char nb[256];
+    if (name && !strncmp(name, "unix:", 5)) { snprintf(nb, sizeof nb, "%s", name + 4); name = nb; }
+    Display *d = XOpenDisplay(name);
     if (rt_trace & TR_THUNKS) rt_log("XOpenDisplay(%s) = %p", A(0) ? gstr(A(0)) : "(null)", (void *)d);
     if (!d) RETURN(0);
     for (int i = 1; i < 16; i++) if (!xdpy[i]) {

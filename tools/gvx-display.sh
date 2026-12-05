@@ -13,6 +13,8 @@
 #   GVX_DISPLAY_MODE=no     use $DISPLAY as it is (GVX_NESTED=no means the same)
 gvx_native=@NATIVE@
 [ -f $gvx_native/gvx-env.sh ] && . $gvx_native/gvx-env.sh
+# (macOS: XQuartz's X11 commands are in /opt/X11/bin, which a non-login shell may lack)
+case ":$PATH:" in *:/opt/X11/bin:*) ;; *) [ -d /opt/X11/bin ] && PATH=$PATH:/opt/X11/bin ;; esac
 gvx_updpy=$DISPLAY
 case " $* " in *" -cleanup "*) gvx_mode=no;; *) gvx_mode=${GVX_DISPLAY_MODE:-proxy};; esac
 [ "$GVX_NESTED" = no ] && gvx_mode=no
