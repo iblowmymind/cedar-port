@@ -3,16 +3,6 @@
 # bitsavers) into native Mach-O executables and runs them.
 name: macos-port
 on:
-  push:
-    branches: [feature/wonderful-lovelace-1sexh1]
-    paths:
-      - 'runtime/**'
-      - 'translator/**'
-      - 'xnskernel/**'
-      - 'x8proxy/**'
-      - 'tools/hostcc.py'
-      - 'tools/modport.py'
-      - '.github/workflows/macos-port.yml'
   workflow_dispatch:
 
 jobs:

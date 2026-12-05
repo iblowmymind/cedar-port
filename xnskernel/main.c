@@ -707,9 +707,16 @@ static void ether_rx(void)
 {
     uint8_t f[1600];
     ssize_t n;
-    while ((n = recv(ether_fd, f, sizeof f, 0)) >= 14) {
+    while ((n = recv(ether_fd, f, sizeof f, MSG_DONTWAIT)) >= 14) {   /* (drain; never wait here) */
         if (!(f[0] & 1) && memcmp(f, le_mac, 6)) continue;
         uint32_t sap = f[12] << 8 | f[13];
+        if (rt_trace & TR_FILES && n >= 14 + 30) {
+            const uint8_t *h = f + 14;
+            rt_log("xnsk: le rx from %02x%02x%02x%02x%02x%02x: IDP len %u type %u %02x%02x%02x%02x/%02x%02x%02x%02x%02x%02x/%02x%02x"
+                   " <- %02x%02x%02x%02x/%02x%02x", f[6], f[7], f[8], f[9], f[10], f[11], h[2] << 8 | h[3], h[5],
+                   h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15], h[16], h[17],
+                   h[18], h[19], h[20], h[21], h[28], h[29]);
+        }
         for (int i = 1; i < 32; i++) {
             struct leep *o = &leeps[i];
             if (o->used && o->bound && o->sap == sap) le_deliver(o, f + 6, f, f + 14, (uint32_t)n - 14);

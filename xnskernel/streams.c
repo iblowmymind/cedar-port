@@ -455,9 +455,14 @@ static struct mtimer *mt_find(uint32_t mp)
 }
 static void mt_fire(struct mtimer *t)
 {
+    if (rt_trace & TR_FILES) rt_log("xnsk: mi_timer %08x fires to queue %08x", t->mp, t->q);
     t->state = 2;
     t->tid = 0;
-    k_put(t->q, t->mp);
+    /* Mentat: the expired timer's message is putq()'d, so the queue's service procedure
+       handles it (xr's routing timer is not handled by its put procedure) */
+    uint32_t qi = LD32(t->q + Q_QINFO);
+    if (qi && LD32(qi + QI_SRVP)) putq(t->q, t->mp);
+    else k_put(t->q, t->mp);
 }
 
 int kern_run_timers(void)
@@ -710,6 +715,7 @@ K(mi_timer)
         t->state = 3;
     }
     t->tid = add_timer(ms, 0, 0, mp);
+    if (rt_trace & TR_FILES) rt_log("xnsk: mi_timer %08x armed: %d ms (state %d)", mp, ms, t->state);
     if (t->state != 3) t->state = 1;
     else t->state = 1;
     RETURN(0);

@@ -7,7 +7,7 @@
 # the applications from newAppls, as a fresh GlobalView installation does.
 #
 # Run it from the Actions tab (a release is made when "release" is given a tag name), or
-# push a tag v*.  A push that changes this file builds without releasing.
+# push a tag v*.  (macOS runners are expensive: nothing runs on ordinary pushes.)
 name: release
 on:
   workflow_dispatch:
@@ -17,8 +17,6 @@ on:
         default: ''
   push:
     tags: ['v*']
-    branches: [feature/wonderful-lovelace-1sexh1]   # (build only: a change to this file)
-    paths: ['.github/workflows/release.yml']
 
 permissions:
   contents: write

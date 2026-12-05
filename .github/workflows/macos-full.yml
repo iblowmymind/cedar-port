@@ -9,9 +9,6 @@ on:
       runners:
         description: 'JSON list of runners'
         default: '["macos-15"]'
-  push:
-    branches: [feature/wonderful-lovelace-1sexh1]
-    paths: ['.github/workflows/macos-full.yml']
 
 jobs:
   build:
