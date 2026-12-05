@@ -1,7 +1,7 @@
 # Full GlobalView build on macOS with install.sh (no license: GlobalView itself is not
 # started), then smoke tests of the installed native programs: the license tools, the XNS
 # services (xnskernel, xnsstart, tihelper) and startgvx -cleanup.  The logs are uploaded
-# (as artifacts, also when a step fails).
+# (as artifacts, also when a step fails).  XNS runs over stream sockets there.
 name: macos-full
 on:
   workflow_dispatch:
