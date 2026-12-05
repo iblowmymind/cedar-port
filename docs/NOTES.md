@@ -309,3 +309,13 @@ root: /opt/XSoft bind mount, /xws ... links, xwssysu account, binfmt_misc).
   credentials) any readable directory works (/var/tmp, /home/..., the CD); the earlier
   "path name entered is not accessible" outside /tmp was seen only in the root-run system
   mode, where GlobalView's real user was root and it ran as xwssysu.
+
+## Online help (Dec 5)
+The GVX Online Help button (a CUSP button: `EXECUTE UNIX '/online/online'`) runs the
+KnowledgeSet reader `krsm` (Motif, translated like every other program) on the help library
+online/krslibs/GVX.  It needed 31 more libc imports (abs, atof, __dtou/__ftou, qsort with a
+guest comparator, wide-character conversions, readv/writev, fdopen, ungetc, uname,
+tempnam, libthread and dl stubs) and a translator fix: a function address built by
+`sethi` in a branch's delay slot (`be,a L ; sethi %hi(F),%o2`, `or %o2,%lo(F),%o2` at L)
+was never seen, so the callback F had no translated entry.  The reader asks the X server
+for 75-dpi bitmap fonts (Debian: xfonts-75dpi; XQuartz has them).

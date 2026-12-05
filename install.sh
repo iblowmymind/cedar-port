@@ -114,7 +114,7 @@ if [ -n "$miss" ]; then
         echo "Install the Xcode command line tools (xcode-select --install), XQuartz (https://www.xquartz.org)"
         echo "and Python 3; bsdtar, curl and csh come with macOS."
     else
-        echo "Debian/Ubuntu: sudo apt install clang python3 curl csh libarchive-tools x11-utils x11-xserver-utils libx11-dev libxau-dev"
+        echo "Debian/Ubuntu: sudo apt install clang python3 curl csh libarchive-tools x11-utils x11-xserver-utils xfonts-75dpi xfonts-100dpi libx11-dev libxau-dev"
         echo "Fedora:        sudo dnf install clang python3 curl tcsh bsdtar xorg-x11-utils xorg-x11-server-utils libX11-devel libXau-devel"
     fi
     die "install the missing programs and run install.sh again"

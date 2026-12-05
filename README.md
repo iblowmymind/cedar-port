@@ -40,7 +40,7 @@ Requirements:
 * **Linux**: a C compiler (clang or gcc), Python 3, csh/tcsh, bsdtar (libarchive-tools),
   curl, the X11 utilities (xdpyinfo, xprop, xmodmap, xset, xrdb, xhost) and the Xlib/libXau
   development files.  Debian/Ubuntu:
-  `sudo apt install clang python3 curl csh libarchive-tools x11-utils x11-xserver-utils libx11-dev libxau-dev`
+  `sudo apt install clang python3 curl csh libarchive-tools x11-utils x11-xserver-utils xfonts-75dpi xfonts-100dpi libx11-dev libxau-dev`
 * **macOS**: the Xcode command line tools (`xcode-select --install`), Python 3 and
   [XQuartz](https://www.xquartz.org).
 

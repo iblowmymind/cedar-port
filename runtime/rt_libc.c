@@ -9,6 +9,8 @@
  */
 #include "host.h"
 #include "rt.h"
+#include <sys/uio.h>
+#include <sys/utsname.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1339,6 +1341,145 @@ static uint32_t t_strtod(CPU *C)
     C->f[0] = (uint32_t)(u >> 32); C->f[1] = (uint32_t)u;   /* doubles return in %f0/%f1 */
     RETURN(0);
 }
+/* ---- imports of the online help reader (KnowledgeSet krsm) and other programs ---- */
+static uint32_t t_abs(CPU *C) { RETURN((uint32_t)abs((int32_t)A(0))); }
+static uint32_t t_isascii(CPU *C) { RETURN(A(0) < 128); }
+static uint32_t t_isspace(CPU *C) { RETURN(A(0) < 256 && isspace((int)A(0))); }
+static uint32_t t_atof(CPU *C)
+{
+    double d = atof(gstr(A(0)));
+    uint64_t u; memcpy(&u, &d, 8);
+    C->f[0] = (uint32_t)(u >> 32); C->f[1] = (uint32_t)u;
+    RETURN(0);
+}
+/* __dtou(double in %o0:%o1) / __ftou(float in %o0): to unsigned */
+static uint32_t t___dtou(CPU *C)
+{
+    uint64_t u = ((uint64_t)A(0) << 32) | A(1); double d; memcpy(&d, &u, 8);
+    RETURN(d <= 0 ? 0u : d >= 4294967295.0 ? 0xffffffffu : (uint32_t)d);
+}
+static uint32_t t___ftou(CPU *C)
+{
+    uint32_t u = A(0); float f; memcpy(&f, &u, 4);
+    RETURN(f <= 0 ? 0u : f >= 4294967295.0f ? 0xffffffffu : (uint32_t)f);
+}
+static uint32_t t___assert(CPU *C)
+{
+    rt_log("assertion failed: %s, file %s, line %u", gstr(A(0)), gstr(A(1)), A(2));
+    rt_fatal(C, "guest assertion failed");
+    RETURN(0);
+}
+/* libthread entry points of a single-threaded program */
+static uint32_t t__thr_self(CPU *C) { RETURN(1); }
+static uint32_t t__cond_ok(CPU *C) { RETURN(0); }
+static uint32_t t__write(CPU *C) { ssize_t r = write(SA(0), G2H(A(1)), A(2)); if (r < 0) return fail_errno(C, errno); RETURN(r); }
+static uint32_t t_memmove(CPU *C) { if (A(2)) memmove(G2H(A(0)), G2H(A(1)), A(2)); RETURN(A(0)); }
+static uint32_t t_authdes_create(CPU *C) { RETURN(0); }
+static uint32_t t_xdrmem_create(CPU *C) { memset(G2H(A(0)), 0, 24); RETURN(0); }
+static uint32_t t_dlopen(CPU *C) { RETURN(0); }
+static uint32_t t_dlsym(CPU *C) { RETURN(0); }
+static uint32_t t_dlerror(CPU *C)
+{
+    static uint32_t msg;
+    if (!msg) { const char *m = "dynamic loading is not available"; msg = rt_gmalloc(strlen(m) + 1); strcpy((char *)G2H(msg), m); }
+    RETURN(msg);
+}
+static uint32_t t_uname(CPU *C)
+{
+    struct utsname u;
+    uname(&u);
+    uint32_t b = A(0);
+    memset(G2H(b), 0, 257 * 5);
+    strcpy((char *)G2H(b), "SunOS");
+    snprintf((char *)G2H(b + 257), 257, "%s", u.nodename);
+    strcpy((char *)G2H(b + 514), "5.6");
+    strcpy((char *)G2H(b + 771), "Generic_105181-05");
+    strcpy((char *)G2H(b + 1028), "sun4u");
+    RETURN(1);
+}
+static uint32_t t_tempnam(CPU *C)
+{
+    static unsigned seq;
+    const char *d = A(0) ? gstr(A(0)) : NULL, *pf = A(1) ? gstr(A(1)) : "tmp";
+    const char *t = getenv("TMPDIR");
+    if (!d || access(d, W_OK)) d = t && *t ? t : "/tmp";
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s/%.5s%d%u", d, pf, (int)getpid(), ++seq);
+    uint32_t g = rt_gmalloc(strlen(buf) + 1);
+    strcpy((char *)G2H(g), buf);
+    RETURN(g);
+}
+static uint32_t t_iov(CPU *C, int wr)
+{
+    struct iovec v[64];
+    int n = SA(2) > 64 ? 64 : SA(2);
+    for (int i = 0; i < n; i++) { v[i].iov_base = G2H(LD32(A(1) + 8 * i)); v[i].iov_len = LD32(A(1) + 8 * i + 4); }
+    ssize_t r = wr ? writev(SA(0), v, n) : readv(SA(0), v, n);
+    if (r < 0) return fail_errno(C, errno);
+    RETURN(r);
+}
+static uint32_t t_readv(CPU *C) { return t_iov(C, 0); }
+static uint32_t t_writev(CPU *C) { return t_iov(C, 1); }
+static uint32_t t_ungetc(CPU *C) { FILE *f = hf(A(1)); RETURN(f ? ungetc((int)A(0), f) : -1); }
+static uint32_t t_fdopen(CPU *C)
+{
+    FILE *f = fdopen(dup(SA(0)), gstr(A(1)));
+    if (!f) return fail_errno(C, errno);
+    if (!extra_files) { extra_files = rt_gmalloc(16 * MAXF); memset(G2H(extra_files), 0, 16 * MAXF); }
+    for (int s = 20; s < MAXF; s++) if (!hfile[s]) {
+        hfile[s] = f;
+        uint32_t g = gfp_of(s);
+        memset(G2H(g), 0, 16);
+        ST8(g + 12, 0x03); ST8(g + 13, SA(0) & 0xff);
+        RETURN(g);
+    }
+    fclose(f);
+    return fail_errno(C, EMFILE);
+}
+/* wide characters: the C locale (Solaris wchar_t is 32 bits) */
+static uint32_t t_mblen(CPU *C) { RETURN(A(0) ? (LDU8(A(0)) ? 1 : 0) : 0); }
+static uint32_t t_mbtowc(CPU *C)
+{
+    if (!A(1)) RETURN(0);
+    uint32_t c = LDU8(A(1));
+    if (A(0)) ST32(A(0), c);
+    RETURN(c ? 1 : 0);
+}
+static uint32_t t_wctomb(CPU *C) { if (!A(0)) RETURN(0); ST8(A(0), A(1) & 0xff); RETURN(1); }
+static uint32_t t_mbstowcs(CPU *C)
+{
+    uint32_t n = 0;
+    for (; n < A(2) || !A(0); n++) { uint32_t c = LDU8(A(1) + n); if (A(0)) ST32(A(0) + 4 * n, c); if (!c) break; }
+    RETURN(n);
+}
+static uint32_t t_wcstombs(CPU *C)
+{
+    uint32_t n = 0;
+    for (; n < A(2) || !A(0); n++) { uint32_t c = LD32(A(1) + 4 * n); if (A(0)) ST8(A(0) + n, c); if (!c) break; }
+    RETURN(n);
+}
+static uint32_t t_wslen(CPU *C) { uint32_t n = 0; while (LD32(A(0) + 4 * n)) n++; RETURN(n); }
+static uint32_t t_wscpy(CPU *C) { uint32_t i = 0, c; do { c = LD32(A(1) + 4 * i); ST32(A(0) + 4 * i, c); i++; } while (c); RETURN(A(0)); }
+/* qsort with the guest's comparison function (insertion merge sort on a host copy) */
+static uint32_t t_qsort(CPU *C)
+{
+    uint32_t base = A(0), n = A(1), sz = A(2), cmp = A(3);
+    if (n < 2 || !sz) RETURN(0);
+    uint32_t tmp = rt_gmalloc(sz);
+    for (uint32_t i = 1; i < n; i++) {           /* binary insertion sort: stable, few calls */
+        uint32_t lo = 0, hi = i;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2;
+            if ((int32_t)rt_call_guest(C, cmp, 2, base + mid * sz, base + i * sz) <= 0) lo = mid + 1; else hi = mid;
+        }
+        if (lo == i) continue;
+        memcpy(G2H(tmp), G2H(base + i * sz), sz);
+        memmove(G2H(base + (lo + 1) * sz), G2H(base + lo * sz), (size_t)(i - lo) * sz);
+        memcpy(G2H(base + lo * sz), G2H(tmp), sz);
+    }
+    rt_gfree(tmp);
+    RETURN(0);
+}
 static uint32_t t_wait3(CPU *C)
 {
     int st;
@@ -1533,7 +1674,7 @@ static const struct lthunk lthunks[] = {
     T(ttyname), T(sysconf), T(wait), T(waitpid), T(select), T(malloc), T(calloc), T(free), T(realloc),
     T(strlen), T(strcpy), T(strncpy), T(strcat), T(strncat), T(strcmp), T(strncmp), T(strcasecmp), T(strchr),
     T(strrchr), T(strpbrk), T(strstr), T(strdup), T(strtok), T(memcpy), T(memset), T(memcmp), T(bcopy), T(bzero),
-    T(atoi), T(atol), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
+    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(dlopen), T(dlsym), T(dlerror), T(uname), T(tempnam), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
     T(fgets), T(fputs), T(puts), T(fputc), T(fgetc), T(fread), T(fwrite), T(fseek), T(ftell), T(fileno),
     T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime), T(tzset),
     T(asctime), T(ctime), T(mktime), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),

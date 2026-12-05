@@ -330,6 +330,8 @@ class Translator:
                 d = self.insn(a + 4)
                 if d is not None and reach.get(a + 4) is None:
                     reach[a + 4] = 'd'
+                    if d.valid and d.kind == 'sethi' and d.rd:
+                        self.track_const(a + 4, d, end)   # a function address built in a delay slot
                 if d is not None and d.cti:
                     self.warnings['dcti-couple'] += 1
                 if x.kind == 'call':
@@ -519,9 +521,17 @@ class Translator:
             self.add_entry(c, 'cont')
 
     def track_const(self, a, x, end):
-        """sethi %hi(X),rd ; ... or/add rd,%lo(X),rd2  => X may be a code address."""
+        """sethi %hi(X),rd ; ... or/add rd,%lo(X),rd2  => X may be a code address.
+        The sethi may sit in a branch's delay slot (often annulled: "be,a L ; sethi %hi(F),%o2"
+        with "or %o2,%lo(F),%o2" at L): the target path is scanned too."""
         if a in self.img.relocs:
             return
+        p = self.insn(a - 4)
+        if p is not None and p.kind in ('bicc', 'fbfcc') and p.target is not None:
+            self.track_const_from(p.target - 4, x)
+        self.track_const_from(a, x)
+
+    def track_const_from(self, a, x):
         hi = x.imm
         for k in range(1, 6):
             y = self.insn(a + 4 * k)
