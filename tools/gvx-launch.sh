@@ -11,9 +11,26 @@
 #   GVX_TRACE   runtime tracing (syscalls,signals,files,thunks,calls,windows,mmap)
 #   GVX_LOG     runtime log file (default <install>/opt/XSoft/logs/gvxport.log)
 #   GVX_STANDALONE=yes, GVX_XNS_DOMAIN, GVX_XNS_ORG, GVX_XNS_ROUTER: see gvx-services.sh
+#   startgvx -fileservice: administration of the XNS File Service (if installed)
 OPT=@OPT@
 NATIVE=$OPT/GVX/native
 . "$NATIVE/gvx-env.sh"
+# startgvx -fileservice: the XNS File Service's administration (the 58adm terminal
+# interface the xnsadm account gets on Solaris: Logon, Enable, Register Server, Installer,
+# Install Service, Start Services, File Service, Create Volume, Add File Drawer ...)
+if [ "$1" = -fileservice ]; then
+    BS=$GVX_INSTALL_ROOT/scsx/bs5800
+    [ -x "$BS/bin/58adm" ] || { echo "startgvx: the XNS File Service is not installed" >&2; exit 1; }
+    sh "$NATIVE/gvx-services.sh" >/dev/null || exit 1
+    . "$NATIVE/gvx-env.sh"
+    cd "$BS" || exit 1
+    # as xnsadm (uid/gid 580 in GlobalView's accounts), with its .login's settings
+    exec env HOME="$BS" USER=xnsadm LOGNAME=xnsadm TERM=${TERM:-ansi} RECURS=YES \
+        BS5800_HOME="$BS" XNS=/usr/new/xns NLSPATH="$BS/adm/cmds/ROOT" \
+        BS5800_DEF_DOM="${GVX_XNS_DOMAIN:-Home}" BS5800_DEF_ORG="${GVX_XNS_ORG:-Xerox}" \
+        PATH="$BS/vcs:$BS/bin:$GVX_INSTALL_ROOT/usr/local/sunos/bin:/usr/bin:/bin" \
+        GVX_VCRED=580:580:580:580 GVX_LOG="$OPT/logs/fileservice.log" "$BS/bin/58adm"
+fi
 if [ -z "$DISPLAY" ] && [ "$(uname -s)" = Darwin ]; then
     open -a XQuartz 2>/dev/null
     DISPLAY=:0

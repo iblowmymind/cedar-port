@@ -82,4 +82,25 @@ if [ -x $OPT/SDS/bin/init_genesis ] && [ ! -f $G ]; then
     (cd / && GVX_LOG=$LOGS/init_genesis.log $OPT/SDS/bin/init_genesis) &&
         echo "SDS: Genesis file created ($(grep NetworkNumber $G))"
 fi
+# The XNS File Service (SDS fsCell: the Siemens BS5800 Courier server, /scsx/bs5800), when
+# installed: what scsxpost and the boot scripts do on Solaris.  The permission list is
+# applied once (fixval), then 58boot starts the server (px2.v2).  Administration is the
+# 58adm terminal interface of the xnsadm account: gvx-fileservice.  GVX_FILESERVICE=no
+# leaves it off.
+BS=$ROOT/scsx/bs5800
+sparc_elf() { [ "$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n')" = 0002 ]; }   # e_machine SPARC
+if [ -x "$BS/bin/58boot" ] && [ -x "$BS/bin/px2.v2" ] && ! sparc_elf "$BS/bin/px2.v2" && [ "${GVX_FILESERVICE:-yes}" != no ]; then
+    if ! pgrep -u $ME -f "$BS/bin/px2.v2" >/dev/null 2>&1; then
+        SOLSH=$ROOT/usr/local/sunos/bin/sh; [ -x "$SOLSH" ] || SOLSH=/bin/sh
+        export BS5800_HOME=$BS XNS=/usr/new/xns NLSPATH=$BS/adm/cmds/ROOT
+        export BS5800_DEF_DOM="$XNS_DOMAIN" BS5800_DEF_ORG="$XNS_ORG"
+        if [ ! -f "$BS/.gvx-fixval" ] && [ -x "$BS/etc/fixval" ]; then
+            (cd / && GVX_LOG=$LOGS/fileservice.log "$BS/etc/fixval" "$ROOT/etc/perms/bs5800" &&
+                GVX_LOG=$LOGS/fileservice.log "$BS/etc/fixval" -l "$ROOT/etc/perms/bs5800") >>$LOGS/fileservice.log 2>&1 &&
+                touch "$BS/.gvx-fixval"
+        fi
+        (cd "$BS" && GVX_LOG=$LOGS/fileservice.log detach "$SOLSH" bin/58boot </dev/null >>$LOGS/fileservice.log 2>&1 &)
+        echo "XNS: File Service started (log $LOGS/fileservice.log; administration: gvx-fileservice)"
+    fi
+fi
 exit 0

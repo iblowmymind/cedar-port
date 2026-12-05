@@ -583,7 +583,29 @@ class Installer:
     def sds_post(self, name):
         if name == 'cpnamefs':
             shutil.copy2(self.H('/scsx/bs5800/FS/NAME.FS'), self.H('/scsx/bs5800/FS') + '/NAME.FS.save')
-        # other SDS file-service scripts only touch the live system (rc, crontab)
+        elif name == 'fslogin-post':
+            # xnsadm's .login: the default domain and organization, then the 58adm TTY
+            dom = self.read_cfg('domain') or 'Home'; org = self.read_cfg('organ') or 'Xerox'
+            lg = self.H('/scsx/bs5800/.login')
+            old = open(lg, encoding='latin1').read() if os.path.exists(lg) else ''
+            if old:
+                shutil.copy2(lg, lg + '.last')
+            keep = [l for l in old.splitlines() if not re.match(r'\s*(setenv\s*BS5800_DEF_(DOM|ORG)|bin/58adm|logout)', l)]
+            keep += [f'setenv BS5800_DEF_ORG "{org}"', f'setenv BS5800_DEF_DOM "{dom}"', 'bin/58adm', 'logout']
+            open(lg, 'w', encoding='latin1').write('\n'.join(keep) + '\n')
+            self.log(f'        xnsadm .login: domain {dom}, organization {org}, then bin/58adm')
+        elif name == 'scsxpost':
+            # the SunOS System V utilities it checks for are provided at activation
+            # (/usr/5bin); fixval (the permission list) and 58boot run once the programs
+            # are translated (tools/gvx-services.sh)
+            # (relative links: they stay inside a relocatable install)
+            for link, target in (('/etc/XNSusers', '../opt/XSoft/SDS/system/XNSusers'),
+                                 ('/etc/xnsfs/config', '../../opt/XSoft/SDS/system/config')):
+                if not os.path.lexists(self.r(link)):
+                    os.makedirs(os.path.dirname(self.r(link)), exist_ok=True)
+                    os.symlink(target, self.r(link))
+                    self.log(f'        ln -s {target} {link}')
+        # (cpcatprints and the rest only touch the live system: rc, crontab)
 
     # installdriver -------------------------------------------------------------
     def installdriver(self, itype):
@@ -865,13 +887,13 @@ def main():
         ins.begin_session(a.cd21, 'OnlineHelp', ['config:gvxCell' + ('' if a.no_sds else ' sdsCell'),
                                                  'gvxEntry:/opt/XSoft/online', 'sdsEntry:/opt/XSoft/nal'])
         ins.ipinstall('install', [])
-        # family SDS: GVDS document services hosted in GVX.  The SunOS-only XNS File Service
-        # (fsCell, Siemens bs5800) cannot be installed on Solaris: its scsxpost script requires
-        # /usr/5bin (SunOS System V utilities) and aborts the installation.
+        # family SDS: GVDS document services hosted in GVX, and the XNS File Service (fsCell:
+        # the Siemens BS5800 Courier server in /scsx, run as Unix processes).  Its scsxpost
+        # script wants the SunOS System V utilities (/usr/5bin): the install provides them.
         if a.no_sds:
             ins.log('== SDS (Shared Document Services) skipped (--no-sds)')
         else:
-            ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
+            ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
                                               'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
             ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/SDS.menu'), ins.log))
 
@@ -900,7 +922,7 @@ def main():
         open(os.path.join(ins.tmp, 'tmpconfig.dat'), 'w').write('')
         ins.ipinstall('upgrade', menu_selection(os.path.join(cd233, 'controlfiles/GVX.menu'), ins.log))
         if not a.no_sds:
-            ins.begin_session(cd233, 'SDS', ['config:gvdsCell', 'sdsloc:/opt/XSoft/SDS',
+            ins.begin_session(cd233, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
                                              'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
             ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
     ins.log('mock installation finished')

@@ -1700,6 +1700,370 @@ static uint32_t t_getopt(CPU *C)
     RETURN(c);
 }
 
+
+/* ------------------------------------------------------------------ for the XNS File Service */
+/* (the SDS File Service: the Siemens BS5800 Courier server and its tools) */
+
+/* message catalogs: the Solaris gencat format (magic 0xff88ff89; set headers {set, nmsgs,
+   first message header}, message headers {msg, len, offset}).  catopen(name): a name with
+   a '/' is the file, else $NLSPATH (%N the name, %L/%l the language: C) */
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <limits.h>
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+struct gcat { uint8_t *d; size_t n; uint32_t strs[64][128]; };
+static struct gcat *gcats[16];
+static uint32_t t_catopen(CPU *C)
+{
+    const char *name = gstr(A(0));
+    char cand[8][1024]; int nc = 0;
+    if (strchr(name, '/')) snprintf(cand[nc++], 1024, "%s", name);
+    else {
+        const char *np = getenv("NLSPATH");
+        char spec[2048];
+        snprintf(spec, sizeof spec, "%s:/usr/lib/locale/C/LC_MESSAGES/%%N", np && *np ? np : "");
+        for (char *t = strtok(spec, ":"); t && nc < 8; t = strtok(NULL, ":")) {
+            char *o = cand[nc]; size_t k = 0;
+            for (const char *p = t; *p && k < 1000; p++) {
+                if (*p == '%' && p[1]) {
+                    p++;
+                    const char *r = *p == 'N' ? name : (*p == 'L' || *p == 'l') ? "C" : *p == '%' ? "%" : "";
+                    while (*r && k < 1000) o[k++] = *r++;
+                } else o[k++] = *p;
+            }
+            o[k] = 0;
+            if (k) nc++;
+        }
+        /* the BS5800 tools look up their catalogs by name beside them ($NLSPATH is a directory) */
+        if (np && *np && nc < 8 && !strchr(np, '%')) snprintf(cand[nc++], 1024, "%s/%s", np, name);
+    }
+    for (int i = 0; i < nc; i++) {
+        char hb[4096];
+        const char *hp = cand[i][0] == '/' ? rt_hpath(cand[i], hb, sizeof hb) : cand[i];
+        FILE *f = fopen(hp, "rb");
+        if (!f) continue;
+        struct gcat *c = calloc(1, sizeof *c);
+        fseek(f, 0, SEEK_END); c->n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+        c->d = malloc(c->n + 1);
+        if (fread(c->d, 1, c->n, f) != c->n) c->n = 0;
+        fclose(f);
+        if (c->n < 20 || be32(c->d) != 0xff88ff89u) { free(c->d); free(c); continue; }
+        for (int h = 0; h < 16; h++) if (!gcats[h]) { gcats[h] = c; RETURN(h + 1); }
+        free(c->d); free(c);
+        break;
+    }
+    set_gerrno(2);
+    RETURN(-1);
+}
+static uint32_t t_catgets(CPU *C)
+{
+    int h = SA(0) - 1, set = SA(1), num = SA(2);
+    uint32_t dflt = A(3);
+    if (h < 0 || h >= 16 || !gcats[h]) RETURN(dflt);
+    struct gcat *c = gcats[h];
+    if (set > 0 && set < 64 && num > 0 && num < 128 && c->strs[set][num]) RETURN(c->strs[set][num]);
+    uint32_t nsets = be32(c->d + 4), off_mh = be32(c->d + 12), off_msg = be32(c->d + 16);
+    for (uint32_t s = 0; s < nsets && 20 + 12 * (s + 1) <= c->n; s++) {
+        const uint8_t *sh = c->d + 20 + 12 * s;
+        if ((int)be32(sh) != set) continue;
+        uint32_t nm = be32(sh + 4), first = be32(sh + 8);
+        for (uint32_t m = 0; m < nm; m++) {
+            size_t o = off_mh + 12 * (first + m);
+            if (o + 12 > c->n) break;
+            const uint8_t *mh = c->d + o;
+            if ((int)be32(mh) != num) continue;
+            uint32_t len = be32(mh + 4), mo = off_msg + be32(mh + 8);
+            if (mo + len > c->n) break;
+            char *s2 = malloc(len + 1);
+            memcpy(s2, c->d + mo, len); s2[len] = 0;
+            uint32_t g = gstrdup(s2);
+            free(s2);
+            if (set > 0 && set < 64 && num > 0 && num < 128) c->strs[set][num] = g;
+            RETURN(g);
+        }
+    }
+    RETURN(dflt);
+}
+static uint32_t t_catclose(CPU *C)
+{
+    int h = SA(0) - 1;
+    if (h >= 0 && h < 16 && gcats[h]) { free(gcats[h]->d); free(gcats[h]); gcats[h] = 0; }
+    RETURN(0);
+}
+
+/* popen/pclose: the command runs as system() runs it (sh -c, through rt_host_exec) */
+static pid_t popen_pid[MAXF];
+static uint32_t t_popen(CPU *C)
+{
+    const char *cmd = gstr(A(0)), *mode = gstr(A(1));
+    int rd = mode[0] == 'r', p[2];
+    if (pipe(p) < 0) return fail_errno(C, errno);
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) { close(p[0]); close(p[1]); return fail_errno(C, errno); }
+    if (pid == 0) {
+        if (rd) { dup2(p[1], 1); } else { dup2(p[0], 0); }
+        close(p[0]); close(p[1]);
+        char *av[] = {"sh", "-c", (char *)cmd, 0};
+        rt_host_exec(rt_sol_exec_path("/bin/sh"), av, host_env_from_guest());
+        _exit(127);
+    }
+    int keep = rd ? p[0] : p[1];
+    close(rd ? p[1] : p[0]);
+    FILE *f = fdopen(keep, rd ? "r" : "w");
+    if (!f) { close(keep); return fail_errno(C, errno); }
+    if (!extra_files) { extra_files = rt_gmalloc(16 * MAXF); memset(G2H(extra_files), 0, 16 * MAXF); }
+    for (int s = 20; s < MAXF; s++) if (!hfile[s]) {
+        hfile[s] = f; popen_pid[s] = pid;
+        uint32_t g = gfp_of(s);
+        memset(G2H(g), 0, 16);
+        ST8(g + 12, rd ? 0x01 : 0x02); ST8(g + 13, keep & 0xff);
+        RETURN(g);
+    }
+    fclose(f);
+    return fail_errno(C, EMFILE);
+}
+static uint32_t t_pclose(CPU *C)
+{
+    int s = fslot(A(0));
+    if (s < 20 || s >= MAXF || !hfile[s] || !popen_pid[s]) RETURN(-1);
+    fclose(hfile[s]); hfile[s] = 0;
+    int st = 0;
+    pid_t pid = popen_pid[s]; popen_pid[s] = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) ;
+    RETURN(st);
+}
+
+/* execvp/execlp: the PATH of the program's environment */
+static uint32_t exec_path_search(CPU *C, const char *file, char **argv)
+{
+    char b[4096];
+    if (strchr(file, '/')) {
+        rt_host_exec(rt_sol_exec_path(rt_hpath(file, b, sizeof b)), argv, host_env_from_guest());
+        return fail_errno(C, errno);
+    }
+    char **env = host_env_from_guest();
+    const char *path = "/usr/bin:/bin";
+    for (int i = 0; env[i]; i++) if (!strncmp(env[i], "PATH=", 5)) { path = env[i] + 5; break; }
+    char pc[4096];
+    snprintf(pc, sizeof pc, "%s", path);
+    for (char *d = pc, *e; d; d = e) {
+        e = strchr(d, ':'); if (e) *e++ = 0;
+        char full[2048];
+        snprintf(full, sizeof full, "%s/%s", *d ? d : ".", file);
+        const char *hp = rt_hpath(full, b, sizeof b);
+        if (access(hp, X_OK) == 0) {
+            rt_host_exec(rt_sol_exec_path(hp), argv, env);
+            return fail_errno(C, errno);
+        }
+    }
+    return fail_errno(C, ENOENT);
+}
+static uint32_t t_execvp(CPU *C)
+{
+    char *argv[256];
+    int i;
+    for (i = 0; i < 255 && LD32(A(1) + 4 * i); i++) argv[i] = (char *)gstr(LD32(A(1) + 4 * i));
+    argv[i] = 0;
+    return exec_path_search(C, gstr(A(0)), argv);
+}
+static uint32_t t_execlp(CPU *C)
+{
+    char *argv[256];
+    int i;
+    for (i = 0; i < 255; i++) { uint32_t a = garg(C, 1 + i); if (!a) break; argv[i] = (char *)gstr(a); }
+    argv[i] = 0;
+    return exec_path_search(C, gstr(A(0)), argv);
+}
+
+/* telldir/seekdir on the directories of opendir */
+static uint32_t t_telldir(CPU *C)
+{
+    uint32_t i = LD32(A(0));
+    RETURN(i < 256 && hdir[i] ? (uint32_t)telldir(hdir[i]) : (uint32_t)-1);
+}
+static uint32_t t_seekdir(CPU *C)
+{
+    uint32_t i = LD32(A(0));
+    if (i < 256 && hdir[i]) seekdir(hdir[i], (long)(int32_t)A(1));
+    RETURN(0);
+}
+
+/* ndbm: a key/value file of its own (<file>.db: records of key length, value length, key,
+   value), read whole by dbm_open and rewritten by every change.  The File Service keeps
+   small tables in it.  datum results are returned like a struct (caller's [%sp+64]). */
+struct dbent { uint8_t *k, *v; uint32_t kl, vl; };
+struct gdbm { char path[2048]; struct dbent *e; int n, cap, it, ro; };
+static struct gdbm *gdbms[32];
+static void dbm_save(struct gdbm *d)
+{
+    if (d->ro) return;
+    char tmp[2100];
+    snprintf(tmp, sizeof tmp, "%s.%d", d->path, (int)getpid());
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    for (int i = 0; i < d->n; i++) {
+        uint8_t h[8] = {d->e[i].kl >> 24, d->e[i].kl >> 16, d->e[i].kl >> 8, d->e[i].kl,
+                        d->e[i].vl >> 24, d->e[i].vl >> 16, d->e[i].vl >> 8, d->e[i].vl};
+        fwrite(h, 1, 8, f); fwrite(d->e[i].k, 1, d->e[i].kl, f); fwrite(d->e[i].v, 1, d->e[i].vl, f);
+    }
+    fclose(f);
+    rename(tmp, d->path);
+}
+static int dbm_find(struct gdbm *d, const uint8_t *k, uint32_t kl)
+{
+    for (int i = 0; i < d->n; i++) if (d->e[i].kl == kl && !memcmp(d->e[i].k, k, kl)) return i;
+    return -1;
+}
+static struct gdbm *dbm_of(uint32_t h) { return h >= 1 && h <= 32 ? gdbms[h - 1] : NULL; }
+static uint32_t datum_ret(CPU *C, const uint8_t *p, uint32_t n)
+{
+    uint32_t dest = LD32(C->w[6] + 64), gp = 0;
+    if (p) { gp = rt_gmalloc(n + 1); memcpy(G2H(gp), p, n); ST8(gp + n, 0); }
+    if (dest) { ST32(dest, gp); ST32(dest + 4, p ? n : 0); }
+    C->w[0] = dest;
+    return C->w[7] + 12;
+}
+static uint32_t t_dbm_open(CPU *C)
+{
+    char gp[2048], hb[4096];
+    snprintf(gp, sizeof gp, "%s.db", gstr(A(0)));
+    int fl = SA(1);
+    const char *hp = rt_hpath(gp, hb, sizeof hb);
+    FILE *f = fopen(hp, "rb");
+    if (!f && !(fl & 0x100 /* O_CREAT */)) return fail_errno(C, ENOENT);
+    struct gdbm *d = calloc(1, sizeof *d);
+    snprintf(d->path, sizeof d->path, "%s", hp);
+    d->ro = (fl & 3) == 0;
+    if (f) {
+        uint8_t h[8];
+        while (fread(h, 1, 8, f) == 8) {
+            uint32_t kl = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3], vl = (uint32_t)h[4] << 24 | h[5] << 16 | h[6] << 8 | h[7];
+            if (d->n == d->cap) { d->cap = d->cap ? 2 * d->cap : 64; d->e = realloc(d->e, d->cap * sizeof *d->e); }
+            struct dbent *e = &d->e[d->n];
+            e->k = malloc(kl + 1); e->v = malloc(vl + 1); e->kl = kl; e->vl = vl;
+            if (fread(e->k, 1, kl, f) != kl || fread(e->v, 1, vl, f) != vl) { free(e->k); free(e->v); break; }
+            d->n++;
+        }
+        fclose(f);
+    } else {
+        int fd = open(hp, O_WRONLY | O_CREAT, SA(2) & 0777);
+        if (fd < 0) { free(d); return fail_errno(C, errno); }
+        close(fd);
+    }
+    for (int i = 0; i < 32; i++) if (!gdbms[i]) { gdbms[i] = d; RETURN(i + 1); }
+    free(d->e); free(d);
+    return fail_errno(C, EMFILE);
+}
+static uint32_t t_dbm_close(CPU *C)
+{
+    struct gdbm *d = dbm_of(A(0));
+    if (!d) RETURN(0);
+    for (int i = 0; i < d->n; i++) { free(d->e[i].k); free(d->e[i].v); }
+    free(d->e); free(d);
+    gdbms[A(0) - 1] = 0;
+    RETURN(0);
+}
+static uint32_t t_dbm_fetch(CPU *C)
+{
+    struct gdbm *d = dbm_of(A(0));
+    int i = d ? dbm_find(d, G2H(LD32(A(1))), LD32(A(1) + 4)) : -1;
+    return i < 0 ? datum_ret(C, NULL, 0) : datum_ret(C, d->e[i].v, d->e[i].vl);
+}
+static uint32_t t_dbm_store(CPU *C)
+{
+    struct gdbm *d = dbm_of(A(0));
+    if (!d || d->ro) RETURN(-1);
+    uint32_t kl = LD32(A(1) + 4), vl = LD32(A(2) + 4);
+    const uint8_t *k = G2H(LD32(A(1))), *v = G2H(LD32(A(2)));
+    int i = dbm_find(d, k, kl);
+    if (i >= 0 && A(3) == 0 /* DBM_INSERT */) RETURN(1);
+    if (i < 0) {
+        if (d->n == d->cap) { d->cap = d->cap ? 2 * d->cap : 64; d->e = realloc(d->e, d->cap * sizeof *d->e); }
+        i = d->n++;
+        d->e[i].k = malloc(kl + 1); memcpy(d->e[i].k, k, kl); d->e[i].kl = kl;
+    } else free(d->e[i].v);
+    d->e[i].v = malloc(vl + 1); memcpy(d->e[i].v, v, vl); d->e[i].vl = vl;
+    dbm_save(d);
+    RETURN(0);
+}
+static uint32_t t_dbm_delete(CPU *C)
+{
+    struct gdbm *d = dbm_of(A(0));
+    int i = d ? dbm_find(d, G2H(LD32(A(1))), LD32(A(1) + 4)) : -1;
+    if (i < 0) RETURN(-1);
+    free(d->e[i].k); free(d->e[i].v);
+    d->e[i] = d->e[--d->n];
+    dbm_save(d);
+    RETURN(0);
+}
+static uint32_t t_dbm_firstkey(CPU *C)
+{
+    struct gdbm *d = dbm_of(A(0));
+    if (!d || !d->n) return datum_ret(C, NULL, 0);
+    d->it = 1;
+    return datum_ret(C, d->e[0].k, d->e[0].kl);
+}
+static uint32_t t_dbm_nextkey(CPU *C)
+{
+    struct gdbm *d = dbm_of(A(0));
+    if (!d || d->it >= d->n) return datum_ret(C, NULL, 0);
+    int i = d->it++;
+    return datum_ret(C, d->e[i].k, d->e[i].kl);
+}
+
+/* msgsnd: a Solaris message (4-byte mtype) to the host's queue (a long mtype) */
+static uint32_t t_msgsnd(CPU *C)
+{
+    uint32_t sz = A(2);
+    struct { long mtype; char mtext[8192]; } m;
+    if (sz > sizeof m.mtext) return fail_errno(C, EINVAL);
+    m.mtype = (int32_t)LD32(A(1));
+    memcpy(m.mtext, G2H(A(1) + 4), sz);
+    int fl = (SA(3) & 04000) ? IPC_NOWAIT : 0;
+    if (msgsnd(SA(0), &m, sz, fl) < 0) return fail_errno(C, errno);
+    RETURN(0);
+}
+/* pathconf: Solaris names (_PC_LINK_MAX 1 .. _PC_VDISABLE 9) */
+static uint32_t t_pathconf(CPU *C)
+{
+    static const int map[] = {0, _PC_LINK_MAX, _PC_MAX_CANON, _PC_MAX_INPUT, _PC_NAME_MAX, _PC_PATH_MAX,
+                              _PC_PIPE_BUF, _PC_CHOWN_RESTRICTED, _PC_NO_TRUNC, _PC_VDISABLE};
+    int n = SA(1);
+    if (n < 1 || n > 9) return fail_errno(C, EINVAL);
+    char b[4096];
+    long r = pathconf(rt_path(A(0), b, sizeof b), map[n]);
+    if (r < 0 && errno) return fail_errno(C, errno);
+    RETURN((uint32_t)r);
+}
+/* realpath: the Solaris path (the install root left out) */
+static uint32_t t_realpath(CPU *C)
+{
+    char b[4096], r[PATH_MAX];
+    if (!realpath(rt_path(A(0), b, sizeof b), r)) return fail_errno(C, errno);
+    const char *root = getenv("GVX_ROOT");
+    const char *s = r;
+    if (root && *root && !strncmp(r, root, strlen(root)) && r[strlen(root)] == '/') s = r + strlen(root);
+    snprintf((char *)G2H(A(1)), 1024, "%s", s);
+    RETURN(A(1));
+}
+/* sbrk: the program break of the brk system call */
+static uint32_t t_sbrk(CPU *C)
+{
+    uint32_t old = rt_brk_cur;
+    int32_t inc = SA(0);
+    if (inc) {
+        uint32_t pc = C->w[7] + 8, o7 = C->w[7];
+        C->w[0] = old + (uint32_t)inc;
+        if (sysc(C, 17, NULL) < 0) { C->w[7] = o7; C->w[0] = (uint32_t)-1; return pc; }
+        C->w[7] = o7;
+    }
+    RETURN(old);
+}
+static uint32_t t_strncasecmp(CPU *C) { RETURN(strncasecmp(gstr(A(0)), gstr(A(1)), A(2))); }
+static uint32_t t_strspn(CPU *C) { RETURN(strspn(gstr(A(0)), gstr(A(1)))); }
+static uint32_t t_endpwent(CPU *C) { RETURN(0); }
+
 struct lthunk { const char *name; rt_thunk_fn fn; };
 static const struct lthunk lthunks[] = {
 #define T(n) {#n, t_##n}
@@ -1737,6 +2101,9 @@ static const struct lthunk lthunks[] = {
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},
     {"__priocntl", t_priocntl}, {"__priocntlset", t_priocntl}, {"putc", t_fputc}, {"getc", t_fgetc},
     {"_filbuf", t_fgetc}, {"__filbuf", t_fgetc},
+    T(catopen), T(catgets), T(catclose), T(popen), T(pclose), T(execvp), T(execlp), T(telldir), T(seekdir),
+    T(dbm_open), T(dbm_close), T(dbm_fetch), T(dbm_store), T(dbm_delete), T(dbm_firstkey), T(dbm_nextkey),
+    T(msgsnd), T(pathconf), T(realpath), T(sbrk), T(strncasecmp), T(strspn), T(endpwent),
 #undef T
     {0, 0}};
 

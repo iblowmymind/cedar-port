@@ -406,6 +406,12 @@ int linux2sol_errno(int e)
 
 /* ------------------------------------------------------------------ paths */
 static const char *groot;
+/* the Solaris directories a relocatable install provides (inside the install root) */
+static const char *const install_roots[] = {
+    "/opt/XSoft", "/XSoft", "/xws", "/online", "/nal", "/wfw", "/usr/openwin", "/usr/local/sunos", "/kernel/drv",
+    /* the XNS File Service (SDS fsCell: the BS5800 Courier server) */
+    "/scsx", "/export/scsx", "/XNSfileServers", "/export/XNSfileServers",
+};
 /* The GVX root overlay (GVX_ROOT, a relocatable install): a Solaris path that exists in
    the install root is used from there, so /opt/XSoft, /xws, /etc/passwd ... need not exist on
    the host.  /dev, /proc and /tmp are always the host's. */
@@ -435,7 +441,8 @@ static const char *overlay(const char *p, char *buf, size_t n)
 /* ------------------------------------------------------------------ accounts */
 /* GlobalView's account database (/etc/passwd, /etc/group) is synthesized, the same in
    every GVX process: a fixed Solaris 2.6 / GlobalView set (root, the system accounts,
-   xwssysu/xwssysg: the XWS special user and group gvx.initiator requires) plus the
+   xwssysu/xwssysg: the XWS special user and group gvx.initiator requires, xnsadm: the
+   File Service's administrator, /etc/perms/bs5800) plus the
    invoking host user and primary group.  The host's own databases are not consulted
    (macOS keeps its accounts in Open Directory; a Linux host has no xwssysu).  The host
    user's entries replace fixed ones with the same name or number (macOS: staff = 20). */
@@ -453,12 +460,13 @@ static const char *const fixed_passwd[] = {
     "noaccess:x:60002:60002:No Access User:/:",
     "nobody4:x:65534:65534:SunOS 4.x Nobody:/:",
     "xwssysu:x:26784:26784:GVX_User:/tmp:/bin/csh",
+    "xnsadm:x:580:580:XNS File Service administrator:/scsx/bs5800:/bin/csh",   /* SDS File Service */
 };
 static const char *const fixed_group[] = {
     "root::0:root", "other::1:", "bin::2:root,bin,daemon", "sys::3:root,bin,sys,adm",
     "adm::4:root,adm,daemon", "uucp::5:root,uucp", "mail::6:root", "tty::7:root,tty,adm",
     "lp::8:root,lp,adm", "nuucp::9:root,nuucp", "staff::10:", "daemon::12:root,daemon",
-    "sysadmin::14:", "nobody::60001:", "noaccess::60002:", "nogroup::65534:", "xwssysg::26784:",
+    "sysadmin::14:", "nobody::60001:", "noaccess::60002:", "nogroup::65534:", "xwssysg::26784:", "xnsadm::580:xnsadm",
 };
 static char acct_passwd[4096], acct_group[4096];
 static int field_eq(const char *line, int idx, const char *v)
@@ -934,8 +942,8 @@ int rt_rewrite_cmd(const char *in, char *out, size_t n)
         {"/usr/bin/cancel ", "/opt/XSoft/GVX/native/cancel"},
         {"lpstat ", "/opt/XSoft/GVX/native/lpstat"},
     };
-    static const char *const roots[] = {"/opt/XSoft", "/XSoft", "/xws", "/online", "/nal", "/wfw", "/usr/openwin",
-                                        "/usr/local/sunos", "/kernel/drv"};
+    const char *const *roots = install_roots;
+    const unsigned nroots = sizeof install_roots / sizeof *install_roots;
     const char *src = in;
     char *o = out, *end = out + n - 256;
     while (*src && o < end) {
@@ -950,7 +958,7 @@ int rt_rewrite_cmd(const char *in, char *out, size_t n)
                 src += l; hit = 1; break;
             }
         }
-        for (unsigned k = 0; !hit && bound && groot && k < sizeof roots / sizeof roots[0]; k++) {
+        for (unsigned k = 0; !hit && bound && groot && k < nroots; k++) {
             size_t l = strlen(roots[k]);
             if (strncmp(src, roots[k], l) || (src[l] && src[l] != '/' && !strchr(" ;|&)`'\":", src[l]))) continue;
             struct stat st;
@@ -975,15 +983,15 @@ int rt_rewrite_cmd(const char *in, char *out, size_t n)
    own variables (GVX_*) keep host paths. */
 int rt_unrelocate_env(const char *in, char *out, size_t n)
 {
-    static const char *const roots[] = {"/opt/XSoft", "/XSoft", "/xws", "/online", "/nal", "/wfw", "/usr/openwin",
-                                        "/usr/local/sunos", "/kernel/drv"};
+    const char *const *roots = install_roots;
+    const unsigned nroots = sizeof install_roots / sizeof *install_roots;
     if (!groot || !*groot || !strncmp(in, "GVX_", 4) || strlen(in) >= n) return 0;
     size_t gl = strlen(groot);
     const char *src = in;
     char *o = out;
     while (*src) {
         if (!strncmp(src, groot, gl)) {
-            for (unsigned k = 0; k < sizeof roots / sizeof roots[0]; k++) {
+            for (unsigned k = 0; k < nroots; k++) {
                 size_t l = strlen(roots[k]);
                 if (!strncmp(src + gl, roots[k], l) && (!src[gl + l] || src[gl + l] == '/' || strchr(" ;:", src[gl + l]))) {
                     src += gl;   /* drop the install root; the Solaris path follows */
