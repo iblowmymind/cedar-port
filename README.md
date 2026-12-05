@@ -51,7 +51,10 @@ No root/administrator rights are needed and nothing outside the install director
 changed (apart from the `startgvx` command and, if you agree, a PATH line in your shell
 profile).  Run `./install.sh --help` for the options (`--sds`, `--standalone`, `--cd21`,
 `--license`, `--prefix`, `--yes` ...).  To install or change the license later, run
-`./install.sh --license FILE` again: the finished steps are skipped.
+`./install.sh --license FILE` again: the finished steps are skipped.  To update, `git pull`
+and run `./install.sh` again: it rebuilds the native code when the translator or runtime
+changed, recompiling only what changed (and through ccache, if installed), and keeps your
+GlobalView file system.
 
 Requirements:
 

@@ -96,6 +96,17 @@ fi
 [ -n "$JOBS" ] || JOBS=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 2)
 stage_done() { [ -z "$FORCE" ] && [ -f "$PREFIX/.done-$1" ]; }
 mark() { touch "$PREFIX/.done-$1"; }
+# the native-code stage is redone when the translator, runtime or XNS host changed since
+# (a git pull followed by ./install.sh rebuilds what changed; unchanged files are reused)
+port_stamp() {
+    cat "$REPO"/translator/*.py "$REPO"/runtime/*.[chS] "$REPO"/xnskernel/*.[ch] \
+        "$REPO"/tools/port.py "$REPO"/tools/build_xnskernel.py "$REPO"/tools/hostcc.py 2>/dev/null | cksum | cut -d' ' -f1
+}
+port_done() { stage_done port && [ "$(cat "$PREFIX/.done-port")" = "$(port_stamp)" ]; }
+# a compiler cache, if one is installed (GVX_CC_LAUNCHER= turns it off)
+if [ -z "${GVX_CC_LAUNCHER+set}" ] && command -v ccache >/dev/null 2>&1; then
+    export GVX_CC_LAUNCHER=ccache
+fi
 
 # ------------------------------------------------------------------ prerequisites
 say "Checking prerequisites"
@@ -188,11 +199,12 @@ fi
 [ "$STOPAFTER" = install ] && { echo "stopped after the installer: $ROOT"; exit 0; }
 
 # ------------------------------------------------------------------ native code
-if ! stage_done port; then
-    say "Translating the SPARC programs into native code (this takes a while)"
+if ! port_done; then
+    if stage_done port; then say "The translator or runtime changed: rebuilding the native code (changed files only)"
+    else say "Translating the SPARC programs into native code (this takes a while)"; fi
     python3 "$REPO/tools/port.py" --root "$ROOT" --build "$BUILD/port" | grep -v '^   installed' || true
     python3 "$REPO/tools/build_xnskernel.py" --root "$ROOT"
-    mark port
+    port_stamp > "$PREFIX/.done-port"
 fi
 if [ -z "$NOMOD" ] && ! stage_done modules; then
     say "Translating the application modules (the longest step)"
