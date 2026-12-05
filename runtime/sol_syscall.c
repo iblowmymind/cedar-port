@@ -411,6 +411,10 @@ static const char *const install_roots[] = {
     "/opt/XSoft", "/XSoft", "/xws", "/online", "/nal", "/wfw", "/usr/openwin", "/usr/local/sunos", "/kernel/drv",
     /* the XNS File Service (SDS fsCell: the BS5800 Courier server) */
     "/scsx", "/export/scsx", "/XNSfileServers", "/export/XNSfileServers",
+    /* the Solaris commands tools/activate.sh emulates with shims in the install root
+       (GlobalView itself runs "eval /usr/sbin/swap -s"); single files, not directories:
+       the host's /usr/sbin stays the host's.  Same list as tools/relocate.py ROOTS. */
+    "/usr/sbin/swap", "/usr/sbin/psrinfo", "/usr/sbin/autopush",
 };
 /* The GVX root overlay (GVX_ROOT, a relocatable install): a Solaris path that exists in
    the install root is used from there, so /opt/XSoft, /xws, /etc/passwd ... need not exist on
@@ -532,6 +536,37 @@ static const char *acct_file(int group)
         }
     }
     return path[group];
+}
+
+/* Programs that check other programs' integrity (the XNS File Service's fixval and VCS
+   compare each file with the checksum and time in its "#VCS" verifier) must see the SPARC
+   originals, not their native translations: under the Solaris directories listed in
+   $GVX_READ_ORIGINALS (':'-separated), a translated program opened (for reading or
+   writing: fixval writes the installed verifiers into the files it checks) or stat'ed is
+   its original (ROOT/.sparc-originals, kept by tools/port.py); it still runs natively. */
+const char *rt_original_for_read(const char *hp, char *buf, size_t n)
+{
+    static const char *pref;
+    if (!pref) { pref = getenv("GVX_READ_ORIGINALS"); if (!pref) pref = ""; }
+    if (!*pref || !groot) return hp;
+    char rp[PATH_MAX], rg[PATH_MAX];
+    if (!realpath(hp, rp) || !realpath(groot, rg)) return hp;
+    size_t gl = strlen(rg);
+    if (strncmp(rp, rg, gl) || rp[gl] != '/') return hp;
+    const char *sol = rp + gl;
+    for (const char *q = pref; *q;) {
+        size_t l = strcspn(q, ":");
+        /* (a prefix given as a host path inside the install root counts as its Solaris path) */
+        if (l > gl && !strncmp(q, rg, gl) && q[gl] == '/') { q += gl; l -= gl; }
+        if (l && !strncmp(sol, q, l) && (sol[l] == '/' || !sol[l])) {
+            struct stat st;
+            snprintf(buf, n, "%s/.sparc-originals%s", rg, sol);
+            if (stat(buf, &st) == 0 && S_ISREG(st.st_mode)) return buf;
+            return hp;
+        }
+        q += l; if (*q) q++;
+    }
+    return hp;
 }
 
 /* a Solaris path (host string) -> the host path to use */
@@ -964,7 +999,9 @@ int rt_rewrite_cmd(const char *in, char *out, size_t n)
             struct stat st;
             char gb[4096];
             snprintf(gb, sizeof gb, "%s%s", groot, roots[k]);
-            if (stat(roots[k], &st) == 0 || stat(gb, &st) != 0) continue;
+            /* the install's copy wins, as in the overlay: a host directory of the same
+               name (left by an old system-mode activation) must not shadow it */
+            if (stat(gb, &st) != 0) continue;
             o += snprintf(o, end - o, "%s", groot);
             /* copy the root itself; the rest follows character by character */
             memcpy(o, src, l); o += l; src += l; hit = 1;
@@ -1155,6 +1192,25 @@ int rt_host_exec(const char *p, char **argv, char **envp)
         for (i = 0; envp[i] && strncmp(envp[i], "GVX_VCRED=", 10); i++) ;
         if (i < 510) { if (!envp[i]) envp[i + 1] = 0; envp[i] = vcenv; }
     }
+    /* the runtime's own settings go on to the new program even when the guest builds the
+       environment itself (the File Service's 58adm starts VCSR with one of its own) */
+    {
+        static const char *const keep[] = {"GVX_ROOT", "GVX_FAKEROOT", "GVX_LOG", "GVX_TRACE", "GVX_READ_ORIGINALS",
+                                           "GVX_XNSK_SOCKET", "GVX_INSTALL_ROOT", "GVX_TEST_PAGESIZE"};
+        static char kv[8][2048];
+        int n = 0;
+        while (envp[n]) n++;
+        for (unsigned k = 0; k < sizeof keep / sizeof *keep && n < 500; k++) {
+            const char *v = getenv(keep[k]);
+            size_t l = strlen(keep[k]);
+            if (!v) continue;
+            int have = 0;
+            for (int j = 0; j < n; j++) if (!strncmp(envp[j], keep[k], l) && envp[j][l] == '=') { have = 1; break; }
+            if (have) continue;
+            snprintf(kv[k], sizeof kv[k], "%s=%s", keep[k], v);
+            envp[n++] = kv[k]; envp[n] = 0;
+        }
+    }
     /* environment and arguments for host programs (XWSScript runs
        $XWS_TOPDIR/system/bin/GVXPackage): install-root directories the host does not
        have get the install root (translated programs accept either form) */
@@ -1164,6 +1220,7 @@ int rt_host_exec(const char *p, char **argv, char **envp)
         for (int pass = 0; pass < 2; pass++) {
             char **v = pass ? argv + 1 : envp;
             for (int k = 0; v[k] && (pass || k < 510); k++) {
+                if (!pass && !strncmp(v[k], "GVX_", 4)) continue;   /* the runtime's own: as they are */
                 size_t l = strlen(v[k]);
                 if (l > 4000 || used + l + 4096 > sizeof rw) continue;
                 if (rt_rewrite_cmd(v[k], rw + used, 4096 + l)) { v[k] = rw + used; used += strlen(rw + used) + 1; }
@@ -1256,6 +1313,8 @@ restart:
             if (rt_trace & TR_FILES) rt_log("open(\"%s\") = %d (virtual printer)", p, pr);
             CHK(pr);
         }
+        char ob[4096];
+        p = rt_original_for_read(p, ob, sizeof ob);
         long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
                : ((fl & O_ACCMODE) == O_RDONLY && !strcmp(p, "/etc/mnttab")) ? open_mnttab()
                : open(p, fl, A(2));
@@ -1298,7 +1357,9 @@ restart:
     }
     case 18: case 88: case 28: {
         struct stat st;
-        int r = n == 28 ? fstat(SA(0), &st) : n == 18 ? stat(PATH(0), &st) : lstat(PATH(0), &st);
+        char ob[4096];
+        int r = n == 28 ? fstat(SA(0), &st) : n == 18 ? stat(rt_original_for_read(PATH(0), ob, sizeof ob), &st)
+                                                      : lstat(rt_original_for_read(PATH(0), ob, sizeof ob), &st);
         if (r == 0 && n != 28 && S_ISREG(st.st_mode) && is_self_exe(PATH(0))) st.st_size = rt_image_end - rt_image;
         if (rt_trace & TR_FILES && n != 28) rt_log("%sstat(\"%s\") = %d", n == 88 ? "l" : "", gstr(A(0)), r < 0 ? -errno : r);
         if (r < 0) goto err;

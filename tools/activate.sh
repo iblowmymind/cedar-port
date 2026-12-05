@@ -82,13 +82,15 @@ fi
 mkdir -p "$SYS/usr/openwin/bin" "$SYS/usr/openwin/lib" "$SYS/usr/sbin" "$SYS/usr/local/sunos/bin"
 for t in xhost xrdb xset xmodmap; do
     p=$(command -v $t || true)
+    # (macOS: XQuartz's X11 commands are in /opt/X11/bin, which a non-login shell may not have on PATH)
+    [ -z "$p" ] && [ -x /opt/X11/bin/$t ] && p=/opt/X11/bin/$t
     [ -n "$p" ] && ln -sfn "$p" "$SYS/usr/openwin/bin/$t"
 done
 
 # psrinfo: XWSScript starts one PCR virtual processor per on-line CPU
 cat > "$SYS/usr/sbin/psrinfo" <<'EOF'
 #!/bin/sh
-n=${GVX_VPS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)}
+n=${GVX_VPS:-$(nproc 2>/dev/null || /usr/sbin/sysctl -n hw.ncpu 2>/dev/null || echo 1)}
 i=0
 while [ $i -lt $n ]; do
     echo "$i	on-line   since 01/01/98 00:00:00"
@@ -105,15 +107,30 @@ if [ -r /proc/meminfo ]; then
     case "$1" in
     -l) awk '/SwapTotal/{t=$2}/SwapFree/{f=$2}END{print "swapfile             dev  swaplo blocks   free";
          printf "/dev/swap            0,0      16 %d %d\n", t*2, f*2}' /proc/meminfo ;;
-    *)  awk '/MemTotal/{mt=$2}/MemAvailable/{ma=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}
-         END{used=(mt-ma)+(st-sf); avail=ma+sf;
+    *)  awk '/MemTotal/{mt=$2}/MemAvailable/{ma=$2}/MemFree/{mf=$2}/^Cached/{c=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}
+         END{if(!ma)ma=mf+c; used=(mt-ma)+(st-sf); avail=ma+sf;
              printf "total: %dk bytes allocated + %dk reserved = %dk used, %dk available\n", used*3/4, used/4, used, avail}' /proc/meminfo ;;
     esac
-else   # macOS: from the physical memory (macOS swaps to files on demand)
-    kb=$(( $(sysctl -n hw.memsize) / 1024 ))
+else   # macOS (no /proc/meminfo, no free): swap files are added on demand, so "available" is
+       # the reclaimable memory (vm_stat: free + inactive + speculative pages) plus the free
+       # swap (vm.swapusage), and at least the physical memory (hw.memsize)
+    PATH=$PATH:/usr/sbin:/usr/bin
+    mt=$(sysctl -n hw.memsize 2>/dev/null) || mt=
+    mt=$(( ${mt:-1073741824} / 1024 ))
+    ma=$(vm_stat 2>/dev/null | awk '/page size of/{ps=$(NF-1)}
+         /^Pages (free|inactive|speculative):/{n+=$NF}END{printf "%d\n", n*(ps?ps:4096)/1024}')
+    # "total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)" -> KB
+    read st su sf <<EOF
+$(sysctl -n vm.swapusage 2>/dev/null | awk '{for(i=1;i<NF;i++)if($i=="="){v=$(i+1);k=v+0;
+    if(v~/G$/)k*=1048576;else if(v~/M$/)k*=1024;else if(v!~/K$/)k/=1024;printf "%d ",k}}')
+EOF
+    st=${st:-0} sf=${sf:-0} ma=${ma:-0}
+    [ "$ma" -le "$mt" ] || ma=$mt
+    used=$((mt - ma + st - sf)) avail=$((ma + sf))
+    [ "$avail" -ge "$mt" ] || avail=$mt
     case "$1" in
-    -l) echo "swapfile             dev  swaplo blocks   free"; echo "/dev/swap            0,0      16 $((kb*2)) $((kb*2))" ;;
-    *)  echo "total: $((kb/8))k bytes allocated + $((kb/16))k reserved = $((kb*3/16))k used, $((kb*3/4))k available" ;;
+    -l) echo "swapfile             dev  swaplo blocks   free"; echo "/dev/swap            0,0      16 $((st*2)) $((sf*2))" ;;
+    *)  echo "total: $((used*3/4))k bytes allocated + $((used/4))k reserved = ${used}k used, ${avail}k available" ;;
     esac
 fi
 SWAPEOF

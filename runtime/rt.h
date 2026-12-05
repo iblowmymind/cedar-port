@@ -102,7 +102,8 @@ void rt_apply_nofile(void);
 /* file system path mapping */
 const char *rt_path(uint32_t guest_ptr, char *buf, size_t n);
 const char *rt_hpath(const char *sol_path, char *buf, size_t n);
-const char *rt_accounts(int group);   /* synthesized /etc/passwd (0), /etc/group (1) */
+const char *rt_accounts(int group);
+const char *rt_original_for_read(const char *hp, char *buf, size_t n);   /* synthesized /etc/passwd (0), /etc/group (1) */
 int rt_unrelocate_env(const char *in, char *out, size_t n);
 int rt_rewrite_cmd(const char *in, char *out, size_t n);
 int rt_is_sparc_elf(const char *host_path);

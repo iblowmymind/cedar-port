@@ -92,11 +92,16 @@ sparc_elf() { [ "$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n')" = 0002 
 if [ -x "$BS/bin/58boot" ] && [ -x "$BS/bin/px2.v2" ] && ! sparc_elf "$BS/bin/px2.v2" && [ "${GVX_FILESERVICE:-yes}" != no ]; then
     if ! pgrep -u $ME -f "$BS/bin/px2.v2" >/dev/null 2>&1; then
         SOLSH=$ROOT/usr/local/sunos/bin/sh; [ -x "$SOLSH" ] || SOLSH=/bin/sh
-        export BS5800_HOME=$BS XNS=/usr/new/xns NLSPATH=$BS/adm/cmds/ROOT
+        # (its integrity checks read the SPARC originals of the programs: see the runtime)
+        export BS5800_HOME=$BS XNS=/usr/new/xns NLSPATH=$BS/adm/cmds/ROOT GVX_READ_ORIGINALS=/export/scsx
         export BS5800_DEF_DOM="$XNS_DOMAIN" BS5800_DEF_ORG="$XNS_ORG"
+        # (the perm list names its Solaris directory: /etc/perms, through the install root)
+        PERMS=/etc/perms/bs5800; [ -n "$GVX_ROOT" ] || PERMS=$ROOT/etc/perms/bs5800
+        # (the perm list's ./tmp/init.root: the installer's /tmp copy; /tmp is the host's)
+        [ -f /tmp/init.root ] || cp -p "$ROOT/tmp/init.root" /tmp/init.root 2>/dev/null
         if [ ! -f "$BS/.gvx-fixval" ] && [ -x "$BS/etc/fixval" ]; then
-            (cd / && GVX_LOG=$LOGS/fileservice.log "$BS/etc/fixval" "$ROOT/etc/perms/bs5800" &&
-                GVX_LOG=$LOGS/fileservice.log "$BS/etc/fixval" -l "$ROOT/etc/perms/bs5800") >>$LOGS/fileservice.log 2>&1 &&
+            (cd / && GVX_LOG=$LOGS/fileservice.log "$BS/etc/fixval" "$PERMS" &&
+                GVX_LOG=$LOGS/fileservice.log "$BS/etc/fixval" -l "$PERMS") >>$LOGS/fileservice.log 2>&1 &&
                 touch "$BS/.gvx-fixval"
         fi
         (cd "$BS" && GVX_LOG=$LOGS/fileservice.log detach "$SOLSH" bin/58boot </dev/null >>$LOGS/fileservice.log 2>&1 &)

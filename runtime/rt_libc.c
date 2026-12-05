@@ -305,10 +305,37 @@ static uint32_t t_realloc(CPU *C)
 
 /* ------------------------------------------------------------------ strings */
 static uint32_t t_strlen(CPU *C) { RETURN(strlen(gstr(A(0)))); }
-static uint32_t t_strcpy(CPU *C) { strcpy((char *)G2H(A(0)), gstr(A(1))); RETURN(A(0)); }
-static uint32_t t_strncpy(CPU *C) { strncpy((char *)G2H(A(0)), gstr(A(1)), A(2)); RETURN(A(0)); }
-static uint32_t t_strcat(CPU *C) { strcat((char *)G2H(A(0)), gstr(A(1))); RETURN(A(0)); }
-static uint32_t t_strncat(CPU *C) { strncat((char *)G2H(A(0)), gstr(A(1)), A(2)); RETURN(A(0)); }
+/* String copies byte by byte, front to back, as Solaris' libc does: programs that copy a
+   string onto an overlapping part of itself (e.g. strcpy(p, p + 1) to delete a character)
+   get what they got on Solaris, not what an optimised host strcpy happens to do. */
+static uint32_t t_strcpy(CPU *C)
+{
+    char *d = (char *)G2H(A(0)); const char *s = gstr(A(1));
+    while ((*d++ = *s++)) ;
+    RETURN(A(0));
+}
+static uint32_t t_strncpy(CPU *C)
+{
+    char *d = (char *)G2H(A(0)); const char *s = gstr(A(1)); uint32_t n = A(2);
+    for (; n && *s; n--) *d++ = *s++;
+    for (; n; n--) *d++ = 0;
+    RETURN(A(0));
+}
+static uint32_t t_strcat(CPU *C)
+{
+    char *d = (char *)G2H(A(0)); const char *s = gstr(A(1));
+    while (*d) d++;
+    while ((*d++ = *s++)) ;
+    RETURN(A(0));
+}
+static uint32_t t_strncat(CPU *C)
+{
+    char *d = (char *)G2H(A(0)); const char *s = gstr(A(1)); uint32_t n = A(2);
+    while (*d) d++;
+    for (; n && *s; n--) *d++ = *s++;
+    *d = 0;
+    RETURN(A(0));
+}
 static uint32_t t_strcmp(CPU *C) { RETURN(strcmp(gstr(A(0)), gstr(A(1)))); }
 static uint32_t t_strncmp(CPU *C) { RETURN(strncmp(gstr(A(0)), gstr(A(1)), A(2))); }
 static uint32_t t_strcasecmp(CPU *C) { RETURN(strcasecmp(gstr(A(0)), gstr(A(1)))); }
@@ -454,6 +481,8 @@ static uint32_t t_fopen(CPU *C)
 {
     char b[4096];
     const char *p = rt_path(A(0), b, sizeof b);
+    char ob[4096];
+    p = rt_original_for_read(p, ob, sizeof ob);
     extern int rt_open_special(const char *p);
     int sfd = rt_open_special(p);
     FILE *f = sfd >= 0 ? fdopen(sfd, "r") : fopen(p, gstr(A(1)));

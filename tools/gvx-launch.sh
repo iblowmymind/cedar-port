@@ -26,7 +26,7 @@ if [ "$1" = -fileservice ]; then
     cd "$BS" || exit 1
     # as xnsadm (uid/gid 580 in GlobalView's accounts), with its .login's settings
     exec env HOME="$BS" USER=xnsadm LOGNAME=xnsadm TERM=${TERM:-ansi} RECURS=YES \
-        BS5800_HOME="$BS" XNS=/usr/new/xns NLSPATH="$BS/adm/cmds/ROOT" \
+        BS5800_HOME="$BS" XNS=/usr/new/xns NLSPATH="$BS/adm/cmds/ROOT" GVX_READ_ORIGINALS=/export/scsx \
         BS5800_DEF_DOM="${GVX_XNS_DOMAIN:-Home}" BS5800_DEF_ORG="${GVX_XNS_ORG:-Xerox}" \
         PATH="$BS/vcs:$BS/bin:$GVX_INSTALL_ROOT/usr/local/sunos/bin:/usr/bin:/bin" \
         GVX_VCRED=580:580:580:580 GVX_LOG="$OPT/logs/fileservice.log" "$BS/bin/58adm"
