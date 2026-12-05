@@ -5,3 +5,5 @@
 __pycache__/
 /dist/
 x8proxy/x8proxy
+# Claude Code local state (agent worktrees, settings)
+/.claude/
