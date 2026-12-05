@@ -105,9 +105,10 @@ static void iddel(idset_t *s, uint32_t id)
 typedef struct cell { uint16_t r, g, b; uint8_t used, writable; uint16_t refs; } cell_t;
 typedef struct cmap { uint32_t id; cell_t c[256]; struct cmap *next; } cmap_t;
 
-typedef struct gcst { uint32_t id; uint32_t func, fg, bg; struct gcst *next; } gcst_t;
+typedef struct gcst { uint32_t id; uint32_t func, fg, bg; int mono; struct gcst *next; } gcst_t;
+/* (mono: made for a depth-1 drawable, a bitmap: its pixels are bits, not colours) */
 
-enum { RP_NONE, RP_GEOMETRY, RP_GETIMAGE, RP_QUERYEXT, RP_LOCAL, RP_ALLOCNAMED, RP_STORENAMED, RP_WINATTR };
+enum { RP_NONE, RP_GEOMETRY, RP_GETIMAGE, RP_QUERYEXT, RP_LOCAL, RP_ALLOCNAMED, RP_STORENAMED, RP_WINATTR, RP_BITREV };
 typedef struct pend {
     uint16_t seq; int kind;
     uint8_t *local; size_t nlocal;   /* RP_LOCAL: the reply to send instead */
@@ -129,6 +130,7 @@ typedef struct conn {
     int sdepth, sbpp;        /* server root depth and bits per pixel for it */
     uint32_t rmask, gmask, bmask;
     int img_msb;             /* server image byte order */
+    int bits_lsb;            /* the server's bitmap bit order is LSBFirst (the client is shown MSBFirst) */
     int big_ok;
     struct conn *next;
 } conn_t;
@@ -254,7 +256,7 @@ static void gc_del(conn_t *c, uint32_t id)
    GXxor) with the ordinary colour translation: fills, stipples, CopyPlane, text and also
    CopyArea from pixmaps (whose pixels were translated when they were drawn: GlobalView's
    caret is such a copy) come out as on the 8-bit screen. */
-static uint32_t gc_pix(conn_t *c, gcst_t *g, uint32_t p) { (void)g; return spix(c, p); }
+static uint32_t gc_pix(conn_t *c, gcst_t *g, uint32_t p) { return g->mono ? p : spix(c, p); }
 static uint32_t server_func(uint32_t f) { return f == 6 ? 9 : f == 9 ? 6 : f; }
 static uint32_t gc_fg(conn_t *c, gcst_t *g) { return gc_pix(c, g, g->fg); }
 
@@ -336,7 +338,7 @@ static void gc_values(conn_t *c, uint32_t gcid, uint8_t *req, size_t len, size_t
     uint32_t nmask = mask;
     if (mask & 1) nmask |= 4 | 8;             /* (the pixels follow the function) */
     if (create) nmask |= 4 | 8;               /* the defaults (0, 1) are client pixels too */
-    if (mask & 1) v[0] = server_func(v[0]);
+    if ((mask & 1) && !g->mono) v[0] = server_func(v[0]);
     if (mask & 2) v[1] = 0xffffffffu;         /* plane mask */
     if (nmask & 4) v[2] = gc_fg(c, g);
     if (nmask & 8) v[3] = gc_pix(c, g, g->bg);
@@ -353,6 +355,14 @@ static void gc_values(conn_t *c, uint32_t gcid, uint8_t *req, size_t len, size_t
     (void)len; (void)nv;
 }
 
+static uint8_t bitrev8(uint8_t b)
+{
+    b = (b & 0xf0) >> 4 | (b & 0x0f) << 4;
+    b = (b & 0xcc) >> 2 | (b & 0x33) << 2;
+    return (b & 0xaa) >> 1 | (b & 0x55) << 1;
+}
+static void bitrev(uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = bitrev8(p[i]); }
+
 static int drawable_depth8(conn_t *c, uint32_t d)
 {
     int dp = idget(&c->pixdepth, d, 8);   /* windows and unknown drawables: depth 8 */
@@ -364,7 +374,12 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
     int fmt = req[1];
     uint32_t w = r16(c, req + 12), h = r16(c, req + 14);
     int left = req[20], depth = req[21];
-    if (depth != 8 || (fmt != 2 && fmt != 1)) { bput(&c->sout, req, len); return; }
+    if (depth != 8 || (fmt != 2 && fmt != 1)) {
+        /* XYBitmap, XYPixmap and 1-bit ZPixmap data follow the bitmap bit order */
+        if (c->bits_lsb && (fmt == 0 || fmt == 1 || depth == 1) && len > 24) bitrev(req + 24, len - 24);
+        bput(&c->sout, req, len);
+        return;
+    }
     uint32_t cin = (w + 3) & ~3u;   /* client: 8 bpp, pad 32 */
     int bpp = c->sbpp;
     uint32_t sline = ((w * bpp + 31) / 32) * 4;
@@ -384,7 +399,7 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
                 for (int pl = 0; pl < 8; pl++) {
                     const uint8_t *row = src + (size_t)pl * bl * h + (size_t)y * bl;
                     uint32_t bx = x + left;
-                    int bit = (row[bx >> 3] >> (bx & 7)) & 1;   /* LSBFirst bitmaps assumed */
+                    int bit = (row[bx >> 3] >> (7 - (bx & 7))) & 1;   /* MSBFirst, as presented */
                     px |= bit << (7 - pl);
                 }
             }
@@ -447,6 +462,9 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     case 55: {  /* CreateGC */
         uint32_t id = r32(c, q + 4);
         gc_del(c, id);
+        /* a GC for a bitmap (cursor shapes, stipples, clip masks) draws bits: its pixels
+           and function are not translated (GlobalView draws its cursors this way) */
+        gc_get(c, id)->mono = idget(&c->pixdepth, r32(c, q + 8), 8) == 1;
         gc_values(c, id, q, len, 12, &c->sout, 1);
         return;
     }
@@ -471,6 +489,8 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
             p->pixel = r32(c, q + 16);   /* client plane mask */
             q[1] = 2;
             w32(c, q + 16, 0xffffffffu);
+        } else if (c->bits_lsb && (q[1] == 1 || idget(&c->pixdepth, d, 8) == 1)) {
+            pend_add(c, RP_BITREV);   /* bitmap data comes back in the server's bit order */
         }
         break;
     }
@@ -638,7 +658,7 @@ static void fix_getimage(conn_t *c, pend_t *p, uint8_t *r, size_t len, buf_t *ou
                     uint32_t sp = c->sbpp == 32 ? (c->img_msb ? (uint32_t)s[0] << 24 | s[1] << 16 | s[2] << 8 | s[3]
                                                               : (uint32_t)s[3] << 24 | s[2] << 16 | s[1] << 8 | s[0])
                                                 : (c->img_msb ? s[0] << 8 | s[1] : s[1] << 8 | s[0]);
-                    if ((cell_for(c, sp) >> pl) & 1) o[32 + (size_t)k * bl * h + y * bl + (x >> 3)] |= 1 << (x & 7);
+                    if ((cell_for(c, sp) >> pl) & 1) o[32 + (size_t)k * bl * h + y * bl + (x >> 3)] |= 0x80 >> (x & 7);
                 }
             k++;
         }
@@ -696,6 +716,10 @@ static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
     case RP_GETIMAGE:
         fix_getimage(c, p, r, len, &c->cout);
         break;
+    case RP_BITREV:
+        if (len > 32) bitrev(r + 32, len - 32);
+        bput(&c->cout, r, len);
+        break;
     case RP_QUERYEXT:
         if (p->flags) { r[8] = 0; r[9] = 0; r[10] = 0; r[11] = 0; }
         bput(&c->cout, r, len);
@@ -735,6 +759,11 @@ static void rewrite_setup(conn_t *c, uint8_t *s, size_t len)
     uint16_t maxreq = r16(c, s + 26);
     int nscreens = s[28], nformats = s[29];
     c->img_msb = s[30] == 1;
+    /* Bitmaps: GlobalView builds its 1-bit images (cursors, icons, stipples) in Sun's
+       bit order, most significant bit first, whatever the server says.  Present
+       MSBFirst and reverse the bits of 1-bit image data for an LSBFirst server. */
+    c->bits_lsb = s[31] == 0;
+    s[31] = 1;
     size_t off = 40 + ((vlen + 3) & ~3u);
     uint8_t *fmts = s + off;
     off += 8 * nformats;
