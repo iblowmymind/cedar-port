@@ -262,6 +262,31 @@ void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t 
         set_prot(a, len, prot);
         return r;
     }
+    /* A shared file mapping whose host page is otherwise free, of a file that ends within
+       the guest's mapping (PCR's small shared files: the print queue's map, ...): map the
+       whole host page from the file.  All processes then share it as on Solaris; the rest
+       of the host page lies past the end of the file, so nothing beyond the guest's pages
+       is ever written to it.  (A copy, below, would give each process its own.) */
+    if (fd >= 0 && (flags & MAP_SHARED)) {
+        uint64_t lo = a & ~m, hi = ((uint64_t)a + len + m) & ~(uint64_t)m;
+        off_t hoff = off - (off_t)(a - lo);
+        struct stat st;
+        int ok = hoff >= 0 && !(hoff & m) && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                 st.st_size <= off + (off_t)((len + 0x1fff) & ~0x1fffu);
+        for (uint64_t q = lo; ok && q < hi; q += 4096)
+            if ((q < (a & ~0xfffu) || q >= (uint64_t)a + len) && gmap[q >> 12]) ok = 0;
+        if (ok) {
+            void *r = mmap(G2H((uint32_t)lo), hi - lo, hprot ? hprot : PROT_READ, flags | MAP_FIXED, fd, hoff);
+            if (r != MAP_FAILED) {
+                if (rt_trace & TR_MMAP) rt_log("shared file mapping at %08x (%u bytes) mapped directly as host page(s) %08x-%08x",
+                                               a, len, (uint32_t)lo, (uint32_t)(hi - 1));
+                rt_mark(a, len, 1);
+                set_prot(a, len, prot);
+                for (uint64_t hp = lo; hp < hi; hp += rt_hps) hp_apply((uint32_t)hp);
+                return G2H(a);
+            }
+        }
+    }
     /* part of a host page: anonymous memory, file contents read in.  A read-only file
        mapping (shared or not) becomes a copy, writable on the host: protecting it would
        make its whole host page read-only for the neighbours (a write the program never
