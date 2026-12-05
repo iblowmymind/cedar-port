@@ -65,17 +65,7 @@ static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uin
                     const void *ctl, uint32_t cl, const void *data, uint32_t dl)
 {
     struct xmsg h = {op, a, b, c, d, cl, dl};
-    struct iovec iov[3] = {{&h, sizeof h}, {(void *)ctl, cl}, {(void *)data, dl}};
-    struct msghdr mh = {.msg_iov = iov, .msg_iovlen = 3};
-    ssize_t r;
-    for (;;) {
-        r = sendmsg(fd, &mh, MSG_NOSIGNAL | MSG_DONTWAIT);
-        if (r >= 0) break;
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) break;
-        struct pollfd pf = {fd, POLLOUT, 0};
-        poll(&pf, 1, -1);
-    }
+    ssize_t r = xmsg_send(fd, &h, ctl, data, MSG_NOSIGNAL | MSG_DONTWAIT);
     return r < 0 ? -errno : 0;
 }
 
@@ -85,7 +75,7 @@ static struct xpkt *recv_pkt(int fd, int nonblock)
     static uint8_t buf[sizeof(struct xmsg) + 2 * XNS_MAXPKT];
     ssize_t n;
     for (;;) {
-        n = recv(fd, buf, sizeof buf, MSG_DONTWAIT);
+        n = xmsg_recv(fd, buf, sizeof buf, 1);
         if (n >= 0 || errno == EINTR) { if (n >= 0) break; continue; }
         if (errno != EAGAIN && errno != EWOULDBLOCK) break;
         if (nonblock) break;
@@ -148,7 +138,7 @@ static void free_pkt(struct xpkt *p) { if (p) { free(p->ctl); free(p->data); fre
 /* open(): returns a host descriptor or -errno */
 int rt_xns_open(const char *dev, int oflag)
 {
-    int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    int fd = socket(AF_UNIX, XNSK_SOCKTYPE, 0);
     if (fd < 0) return -errno;
     struct sockaddr_un sa = {.sun_family = AF_UNIX};
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", XNSK_SOCKET);

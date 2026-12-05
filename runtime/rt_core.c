@@ -812,7 +812,10 @@ static void *guest_main(void *unused)
     uint32_t *ga = calloc(g_argc + 1, 4), *ge = calloc(envc + 1, 4);
     uint32_t platform = push_str(&sp, "SUNW,Ultra-1");
     uint32_t execname = push_str(&sp, rt_guest_execname ? rt_guest_execname : g_argv[0]);
-    for (int i = envc - 1; i >= 0; i--) ge[i] = push_str(&sp, g_envp[i]);
+    for (int i = envc - 1; i >= 0; i--) {
+        char eb[8192];
+        ge[i] = push_str(&sp, rt_unrelocate_env(g_envp[i], eb, sizeof eb) ? eb : g_envp[i]);
+    }
     for (int i = g_argc - 1; i >= 0; i--) ga[i] = push_str(&sp, g_argv[i]);
     sp &= ~7u;
     /* auxv (type,value) pairs */

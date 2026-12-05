@@ -100,9 +100,7 @@ static void send_pkt(struct kstream *s, uint32_t op, uint32_t a, uint32_t b, con
 {
     if (s->sock < 0) return;
     struct xmsg h = {op, a, b, 0, 0, cl, dl};
-    struct iovec iov[3] = {{&h, sizeof h}, {(void *)ctl, cl}, {(void *)data, dl}};
-    struct msghdr mh = {.msg_iov = iov, .msg_iovlen = 3};
-    if (sendmsg(s->sock, &mh, MSG_NOSIGNAL) < 0 && errno != EPIPE)
+    if (xmsg_send(s->sock, &h, ctl, data, MSG_NOSIGNAL) < 0 && errno != EPIPE)
         rt_log("xnsk: stream %d: send failed: %s", s->id, strerror(errno));
 }
 
@@ -921,11 +919,12 @@ void rt_native_main(CPU *C, int argc, char **argv)
     add_devname("xs", "xs_xr");
     add_devname("pextim", "pextim_xpe");
     load_autopush(apfile);
-    int ls = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    int ls = socket(AF_UNIX, XNSK_SOCKTYPE, 0);
     struct sockaddr_un sa = {.sun_family = AF_UNIX};
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", XNSK_SOCKET);
     unlink(XNSK_SOCKET);
-    if (bind(ls, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(ls, 64) < 0) {
+    if (ls < 0 || bind(ls, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(ls, 64) < 0) {
+        rt_log("xnsk: cannot listen on %s: %s", XNSK_SOCKET, strerror(errno));
         fprintf(stderr, "xnskernel: cannot listen on %s: %s\n", XNSK_SOCKET, strerror(errno));
         _exit(1);
     }
@@ -987,7 +986,7 @@ void rt_native_main(CPU *C, int argc, char **argv)
             if (k == ether_k) continue;
             struct kstream *s = &streams[map[k]];
             if (!(pf[k].revents & (POLLIN | POLLHUP | POLLERR)) || !s->used) continue;
-            ssize_t n = recv(s->sock, pkt, sizeof pkt, 0);
+            ssize_t n = xmsg_recv(s->sock, pkt, sizeof pkt, 0);
             if (n <= 0) {                 /* every holder of the descriptor has closed it */
                 close(s->sock);
                 s->sock = -1;

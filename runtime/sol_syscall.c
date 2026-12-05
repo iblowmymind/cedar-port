@@ -870,6 +870,36 @@ int rt_rewrite_cmd(const char *in, char *out, size_t n)
     return strcmp(in, out) != 0;
 }
 
+/* The inverse, for the environment a translated program starts with: in a relocatable
+   install the launch scripts (run by the host shell) set variables such as XWS_TOPDIR to
+   host paths inside the install root; the program gets the Solaris paths back (the overlay
+   finds them), as on a Solaris installation.  GlobalView keeps some of these paths in
+   fixed-size strings: XWS_TOPDIR + "/system/printing/printingVol" must fit.  The runtime's
+   own variables (GVX_*) keep host paths. */
+int rt_unrelocate_env(const char *in, char *out, size_t n)
+{
+    static const char *const roots[] = {"/opt/XSoft", "/XSoft", "/xws", "/online", "/nal", "/wfw", "/usr/openwin",
+                                        "/usr/local/sunos", "/kernel/drv"};
+    if (!groot || !*groot || !strncmp(in, "GVX_", 4) || strlen(in) >= n) return 0;
+    size_t gl = strlen(groot);
+    const char *src = in;
+    char *o = out;
+    while (*src) {
+        if (!strncmp(src, groot, gl)) {
+            for (unsigned k = 0; k < sizeof roots / sizeof roots[0]; k++) {
+                size_t l = strlen(roots[k]);
+                if (!strncmp(src + gl, roots[k], l) && (!src[gl + l] || src[gl + l] == '/' || strchr(" ;:", src[gl + l]))) {
+                    src += gl;   /* drop the install root; the Solaris path follows */
+                    break;
+                }
+            }
+        }
+        *o++ = *src++;
+    }
+    *o = 0;
+    return strcmp(in, out) != 0;
+}
+
 #if RT_FILE_SHM
 /* SysV shared memory on macOS (RT_FILE_SHM).  PCR shares its heap between its VP processes through SysV
    segments of up to 32 MB; macOS's SysV limits are a few MB in all, and its shmat() cannot

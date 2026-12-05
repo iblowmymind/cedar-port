@@ -1,0 +1,142 @@
+# Prebuilt releases: GlobalView installed and translated into native code on Linux x86-64
+# and macOS arm64, packaged with setup.sh (which installs it for a user without a compiler:
+# Shared Document Services yes/no, standalone yes/no, the license file).
+#
+# Built without a license: none is ever part of a release.  The NS volume is not part of it
+# either: GlobalView creates it on the user's machine the first time it starts and installs
+# the applications from newAppls, as a fresh GlobalView installation does.
+#
+# Run it from the Actions tab (a release is made when "release" is given a tag name), or
+# push a tag v*.  A push that changes this file builds without releasing.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Tag name for a GitHub release (empty: build only, as artifacts)'
+        default: ''
+  push:
+    tags: ['v*']
+    branches: [feature/wonderful-lovelace-1sexh1]   # (build only: a change to this file)
+    paths: ['.github/workflows/release.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    env:
+      P: ${{ github.workspace }}/../gvbuild
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo apt-get install -yq clang csh libarchive-tools x11-utils x11-xserver-utils libx11-dev libxau-dev zip
+          else
+            brew install libx11 libxau pkg-config
+            brew install --cask xquartz
+            echo /opt/X11/bin >> "$GITHUB_PATH"
+          fi
+
+      - name: Cache the GlobalView CDs
+        uses: actions/cache@v4
+        with:
+          path: media
+          key: gvx-media-v1
+
+      - name: Fetch the GlobalView CDs from bitsavers
+        run: |
+          mkdir -p media
+          for f in 600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz GVX_2.3.2_19980721.iso.gz GVX_2.3.3_19990422.iso.gz; do
+            [ -s media/$f ] && continue
+            for m in https://bitsavers.trailing-edge.com https://bitsavers.org http://www.bitsavers.org; do
+              curl -fL --retry 3 -o media/$f "$m/bits/Xerox/XSoft/GVX/$f" && break
+            done
+          done
+
+      - name: The Xerox installer, without and with Shared Document Services
+        run: |
+          CDS="--cd21 media/600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz --cd232 media/GVX_2.3.2_19980721.iso.gz --cd233 media/GVX_2.3.3_19990422.iso.gz"
+          ./install.sh --yes --no-license --sds no --stop-after install --prefix "$P" --bin "$P/bin" $CDS
+          mv "$P/root" "$P/root-nosds"; rm -f "$P/.done-install"
+          ./install.sh --yes --no-license --sds yes --stop-after install --prefix "$P" --bin "$P/bin" $CDS
+          cp -a "$P/root" "$P/root-sds"
+
+      - name: Native code (the long step)
+        run: |
+          ./install.sh --yes --no-license --sds yes --prefix "$P" --bin "$P/bin"
+          python3 tools/variant.py make "$P/root-sds" "$P/root-nosds" "$P/nosds.tar"
+
+      - name: Package
+        run: |
+          V=${{ github.event.inputs.release || github.ref_name }}
+          case "$V" in ""|*/*) V=$(date +%Y%m%d)-$(git rev-parse --short HEAD) ;; esac
+          B=GlobalView-$V-${{ matrix.platform }}
+          D=dist/$B
+          mkdir -p "$D/variants" "$D/gvx-port"
+          # the install, without what belongs to this build machine
+          (cd "$P" && tar cf - --exclude=root/cdrom --exclude=root/.sparc-originals \
+              --exclude=root/opt/XSoft/GVX/system/ns --exclude='root/opt/XSoft/logs/*' root) | (cd "$D" && tar xpf -)
+          [ ! -e "$D/root/opt/XSoft/GVX/system/ns" ] || { echo "an NS volume is in the build"; exit 1; }
+          sed -i.bak "/^$(id -un):/d" "$D/root/etc/passwd" "$D/root/etc/group" && rm -f "$D"/root/etc/*.bak
+          rm -f "$D/root/opt/XSoft/License/license.dat" "$D"/root/opt/XSoft/Comm/hostid.*
+          # the tools setup.sh and the installed GlobalView use (no x8proxy source: it is prebuilt)
+          cp -R tools translator runtime xnskernel docs README.md "$D/gvx-port/"
+          touch "$D/gvx-port/.prebuilt"
+          cp "$P/nosds.tar" "$D/variants/"
+          cp tools/setup.sh "$D/setup.sh"; chmod 755 "$D/setup.sh"
+          cp README.md "$D/README.md"
+          arch=$(uname -m); [ "$arch" = aarch64 ] && arch=arm64
+          printf 'RELEASE_OS=%s\nRELEASE_ARCH=%s\nRELEASE_VERSION=%s\n' "$(uname -s)" "$arch" "$V" > "$D/release.info"
+          (cd dist && zip -qry "$B.zip" "$B")
+          ls -la dist
+          echo "ZIP=dist/$B.zip" >> "$GITHUB_ENV"
+
+      - name: Test setup.sh
+        run: |
+          d=$(mktemp -d)
+          (cd dist && unzip -q "$(basename "$ZIP")" -d "$d")
+          "$d"/GlobalView-*/setup.sh --yes --no-license --sds no --prefix "$d/inst" --bin "$d/bin"
+          test ! -e "$d/inst/root/opt/XSoft/SDS"
+          test ! -e "$d/inst/root/opt/XSoft/GVX/newAppls/GVDS:_Clearinghouse:_Service"
+          "$d"/GlobalView-*/setup.sh --yes --no-license --sds yes --prefix "$d/inst2" --bin "$d/bin2"
+          test -e "$d/inst2/root/opt/XSoft/SDS"
+          file "$d/inst2/root/opt/XSoft/GVX/system/bin/GVXPackage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlobalView-${{ matrix.platform }}
+          path: ${{ env.ZIP }}
+          compression-level: 0
+
+  release:
+    needs: build
+    if: github.event.inputs.release != '' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release || github.ref_name }}
+        run: |
+          ls -R out
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "GlobalView for X $TAG" \
+              --notes "Xerox GlobalView for X 2.1 + 2.3.3, translated into native code. Unzip, run ./setup.sh (it asks for your license file, whether to install Shared Document Services and whether this is a standalone workstation), then start GlobalView with startgvx. The first start installs the applications into the GlobalView file system (a few minutes)."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/*/*.zip

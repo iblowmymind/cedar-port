@@ -41,7 +41,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     srcs = [os.path.join(RT, f) for f in RT_SRC] + [os.path.join(XK, f) for f in sorted(os.listdir(XK)) if f.endswith('.c')]
-    flags = ['-O2', '-g', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', XK, '-fno-stack-protector'] + hostcc.x11_cflags()
+    flags = ['-O2', '-g', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', XK, '-fno-stack-protector'] + hostcc.x11_cflags() + os.environ.get('GVX_CFLAGS', '').split()
 
     def comp(src):
         o = os.path.join(work, os.path.basename(src) + '.o')
