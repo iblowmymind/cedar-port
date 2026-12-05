@@ -264,6 +264,17 @@ if [ -f "$SGVX" ] && grep -q '^		setenv DISPLAY unix:0$' "$SGVX"; then
         cat "$SGVX.tmp$$" > "$SGVX" && rm -f "$SGVX.tmp$$"
 fi
 GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
+# Without Shared Document Services, GVX/bin/gvx is the initiator program itself; the SDS
+# installation renames it gvx.initiator and puts a script in its place (which sets
+# XWS_PCRARGS).  Do the same, so the display and keyboard setup below have a script to go in.
+if [ -f "$GVXW" ] && ! head -c 2 "$GVXW" | grep -q '#!'; then
+    mv -f "$GVXW" "$ROOT/opt/XSoft/GVX/bin/gvx.initiator"
+    O="$ROOT/.sparc-originals/opt/XSoft/GVX/bin"
+    [ -f "$O/gvx" ] && mv -f "$O/gvx" "$O/gvx.initiator"
+    printf '#! /bin/sh\nexec /opt/XSoft/GVX/bin/gvx.initiator $*\n' > "$GVXW"
+    chmod 755 "$GVXW"
+    echo "GVX/bin/gvx: the initiator is gvx.initiator, started by a script (as with SDS)"
+fi
 # Display: GlobalView 2.x draws for monochrome and 8-bit PseudoColor framebuffers with
 # Sun's default colormap (white is pixel 0, black pixel 1) and cannot initialise a 24-bit
 # screen.  The gvx wrapper sources native/gvx-display.sh, which on any other display puts
