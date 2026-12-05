@@ -18,8 +18,8 @@
  *     shape (NoOperation, or GetInputFocus when a reply is due), so sequence numbers stay
  *     aligned, and its reply is replaced by the proxy's;
  *   - pixel values in window attributes and GCs become the TrueColor pixel of the cell's
- *     colour; GXxor ink becomes the XOR of the white and ink colours, so inverting
- *     highlights still swap black and white; plane masks become all-ones;
+ *     colour; GXxor is drawn as GXequiv (white being all ones on the server), so XOR
+ *     carets, highlights and copies still swap black and white; plane masks become all-ones;
  *   - depth-8 pixmaps become server-depth pixmaps; PutImage of 8-bit ZPixmap/XYPixmap
  *     data is expanded through the colormap; GetImage replies are mapped back to cells;
  *     GetGeometry and GetImage report depth 8;
@@ -247,15 +247,16 @@ static void gc_del(conn_t *c, uint32_t id)
     for (gcst_t **pp = &c->gcs; *pp; pp = &(*pp)->next)
         if ((*pp)->id == id) { gcst_t *g = *pp; *pp = g->next; free(g); return; }
 }
-static uint32_t gc_fg(conn_t *c, gcst_t *g)
-{
-    switch (g->func) {
-    case 6: /* GXxor */ case 9: /* GXequiv */
-        return spix(c, 0) ^ spix(c, g->fg);
-    default:
-        return spix(c, g->fg);
-    }
-}
+/* XOR drawing.  On the 8-bit screen white is pixel 0 and black pixel 1, so XOR with white
+   changes nothing and XOR with black swaps black and white.  The proxy draws white as the
+   server's all-ones pixel and black as zero, and under that mapping XOR becomes its
+   complement: T(a ^ b) = ~(T(a) ^ T(b)).  So GXxor is sent as GXequiv (and GXequiv as
+   GXxor) with the ordinary colour translation: fills, stipples, CopyPlane, text and also
+   CopyArea from pixmaps (whose pixels were translated when they were drawn: GlobalView's
+   caret is such a copy) come out as on the 8-bit screen. */
+static uint32_t gc_pix(conn_t *c, gcst_t *g, uint32_t p) { (void)g; return spix(c, p); }
+static uint32_t server_func(uint32_t f) { return f == 6 ? 9 : f == 9 ? 6 : f; }
+static uint32_t gc_fg(conn_t *c, gcst_t *g) { return gc_pix(c, g, g->fg); }
 
 /* ------------------------------------------------------------------ pending replies */
 static pend_t *pend_add(conn_t *c, int kind)
@@ -333,11 +334,12 @@ static void gc_values(conn_t *c, uint32_t gcid, uint8_t *req, size_t len, size_t
     if (mask & 4) g->fg = v[2];
     if (mask & 8) g->bg = v[3];
     uint32_t nmask = mask;
-    if (mask & 1) nmask |= 4;                 /* function changes the ink mapping */
+    if (mask & 1) nmask |= 4 | 8;             /* (the pixels follow the function) */
     if (create) nmask |= 4 | 8;               /* the defaults (0, 1) are client pixels too */
+    if (mask & 1) v[0] = server_func(v[0]);
     if (mask & 2) v[1] = 0xffffffffu;         /* plane mask */
     if (nmask & 4) v[2] = gc_fg(c, g);
-    if (nmask & 8) v[3] = spix(c, g->bg);
+    if (nmask & 8) v[3] = gc_pix(c, g, g->bg);
     int nn = __builtin_popcount(nmask);
     size_t nlen = off_mask + 4 + 4 * nn;
     uint8_t *o = malloc(nlen);
@@ -406,10 +408,21 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
     free(o);
 }
 
+static int trace_req;   /* X8PROXY_TRACE=1: each request (opcode, length, GC function) */
 static void handle_request(conn_t *c, uint8_t *q, size_t len)
 {
     uint8_t op = q[0];
     c->seq++;
+    if (trace_req) {
+        /* drawing requests carry the GC at +8 (+12 for CopyArea/CopyPlane) */
+        uint32_t gcid = (op >= 64 && op <= 77) ? r32(c, q + 8) : (op == 62 || op == 63) ? r32(c, q + 12) : 0;
+        gcst_t *g = NULL;
+        for (gcst_t *x = c->gcs; gcid && x; x = x->next) if (x->id == gcid) g = x;
+        fprintf(stderr, "x8proxy: req %u len %zu sub %u%s", op, len, q[1], "");
+        if (op == 62 || op == 63) fprintf(stderr, " src %#x (depth %d) dst %#x", r32(c, q + 4), idget(&c->pixdepth, r32(c, q + 4), 8), r32(c, q + 8));
+        if (g) fprintf(stderr, " gc %#x func %u fg %u bg %u", gcid, g->func, g->fg, g->bg);
+        fputc('\n', stderr);
+    }
     switch (op) {
     case 1: {   /* CreateWindow */
         if (q[1] == 8) q[1] = 0;
@@ -929,6 +942,7 @@ int main(int argc, char **argv)
 {
     int num = -1;
     upstream = getenv("DISPLAY");
+    trace_req = getenv("X8PROXY_TRACE") != NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-display") && i + 1 < argc) upstream = argv[++i];
         else if (!strcmp(argv[i], "-n") && i + 1 < argc) num = atoi(argv[++i]);
