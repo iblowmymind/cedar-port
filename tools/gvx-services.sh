@@ -41,13 +41,15 @@ fi
 [ "${GVX_STANDALONE:-no}" = yes ] && exit 0
 
 [ -x "$NATIVE/xnskernel" ] && [ -d "$ROOT/kernel/drv" ] || exit 0
+SOCK=${GVX_XNSK_SOCKET:-/tmp/.xnskernel}
+ME=$(id -u)
 for i in 1 2 3 4 5; do   # a host that is shutting down
-    [ -S /tmp/.xnskernel ] || ! pgrep -x xnskernel >/dev/null 2>&1 || break; sleep 1
+    [ -S $SOCK ] || ! pgrep -u $ME -x xnskernel >/dev/null 2>&1 || break; sleep 1
 done
 COMM=$OPT/Comm/bin
-if ! pgrep -x xnskernel >/dev/null 2>&1; then
+if ! pgrep -u $ME -x xnskernel >/dev/null 2>&1; then
     # XNS daemons bound to an earlier host (they ignore SIGTERM, like on Solaris)
-    pkill -9 -f "$COMM/(xnsstart|tihelper)" 2>/dev/null || true
+    pkill -9 -u $ME -f "$COMM/(xnsstart|tihelper)" 2>/dev/null || true
     GVX_TRACE=${GVX_XNSK_TRACE:-} GVX_LOG=$LOGS/xnskernel.log "$NATIVE/xnskernel" \
         -d "$ROOT/kernel/drv" -a "$COMM/install.ap" </dev/null >/dev/null 2>&1 || echo "warning: xnskernel did not start"
 fi
@@ -66,13 +68,13 @@ if [ -f $COMM/xnsup.awk ] && { ! grep -q "\"default domain\" \"$XNS_DOMAIN\"" $C
     awk -f $COMM/xnsup.awk $t | sed "s|^$COMM/xnsstart |&$XNS_RFLAG|" > $COMM/xnsup && chmod 755 $COMM/xnsup
     rm -f $t
 fi
-if [ -x $COMM/xnsup ] && ! pgrep -f "$COMM/tihelper" >/dev/null 2>&1; then
+if [ -x $COMM/xnsup ] && ! pgrep -u $ME -f "$COMM/tihelper" >/dev/null 2>&1; then
     (cd / && GVX_LOG=$LOGS/xnsup.log detach /bin/csh -f $COMM/xnsup </dev/null >>$LOGS/xnsup.log 2>&1 &)
     echo "XNS: xnsup started (domain $XNS_DOMAIN, organization $XNS_ORG; log $LOGS/xnsup.log)"
 fi
 # GVX needs the TI variables tihelper sets (ti_init_info) before it starts
-i=0; while [ $i -lt 30 ]; do pgrep -f "$COMM/tihelper" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done
-pgrep -f "$COMM/tihelper" >/dev/null 2>&1 || echo "warning: tihelper is not running; see $LOGS/xnsup.log"
+i=0; while [ $i -lt 30 ]; do pgrep -u $ME -f "$COMM/tihelper" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done
+pgrep -u $ME -f "$COMM/tihelper" >/dev/null 2>&1 || echo "warning: tihelper is not running; see $LOGS/xnsup.log"
 # (a Genesis file written while routing was off has no network number: redo it)
 G=$OPT/SDS/system/Genesis
 grep -q '^NetworkNumber:H' $G 2>/dev/null && [ -n "$XNS_RFLAG" ] && rm -f $G

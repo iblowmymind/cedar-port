@@ -963,6 +963,69 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
 }
 #endif
 
+/* Run a program for the guest (execve and the libc exec thunks): the command and
+   environment adjustments a host program needs, then execve.  argv and envp are modified
+   in place (envp needs a free slot).  Returns only on failure. */
+int rt_host_exec(const char *p, char **argv, char **envp)
+{
+    int i;
+    /* GlobalView's UNIX Printing runs the Solaris LP commands through sh -c
+       ("LC_ALL=C;export LC_ALL;/usr/bin/lp -c -d <printer> <file>", "lpstat -o",
+       "/usr/bin/cancel <id>"): the host shell would find the host's commands, so
+       point them at the native shims (tools/gvx-lp.py) when those are installed */
+    static char shcmd[8192];
+    if (argv[0] && argv[1] && argv[2] && !strcmp(argv[1], "-c") && strlen(argv[2]) < 4096) {
+        if (rt_rewrite_cmd(argv[2], shcmd, sizeof shcmd)) argv[2] = shcmd;
+    }
+    /* virtual credentials for the new program */
+    static char vcenv[96];
+    if (vc_on) {
+        snprintf(vcenv, sizeof vcenv, "GVX_VCRED=%u:%u:%u:%u", vc_ruid, vc_euid, vc_rgid, vc_egid);
+        for (i = 0; envp[i] && strncmp(envp[i], "GVX_VCRED=", 10); i++) ;
+        if (i < 510) { if (!envp[i]) envp[i + 1] = 0; envp[i] = vcenv; }
+    }
+    /* environment and arguments for host programs (XWSScript runs
+       $XWS_TOPDIR/system/bin/GVXPackage): install-root directories the host does not
+       have get the install root (translated programs accept either form) */
+    if (groot) {
+        static char rw[64 * 1024];
+        size_t used = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            char **v = pass ? argv + 1 : envp;
+            for (int k = 0; v[k] && (pass || k < 510); k++) {
+                size_t l = strlen(v[k]);
+                if (l > 4000 || used + l + 4096 > sizeof rw) continue;
+                if (rt_rewrite_cmd(v[k], rw + used, 4096 + l)) { v[k] = rw + used; used += strlen(rw + used) + 1; }
+            }
+            if (!argv[0]) break;
+        }
+    }
+    /* a SPARC executable (a helper stored in the NS volume): run it through sparcexec,
+       as binfmt_misc does where it is registered */
+    static char sxb[4096];
+    const char *sx = rt_hpath("/opt/XSoft/GVX/native/sparcexec", sxb, sizeof sxb);
+    if (rt_is_sparc_elf(p) && access(sx, X_OK) == 0) {
+        static char *nargv[260];
+        int k = 0;
+        nargv[k++] = (char *)sx; nargv[k++] = (char *)p;
+        for (int j = 0; argv[j] && k < 258; j++) nargv[k++] = argv[j];
+        if (k == 2) nargv[k++] = (char *)p;
+        nargv[k] = 0;
+        if (rt_trace) rt_log("execve(\"%s\") via sparcexec", p);
+        fflush(NULL);
+        execve(sx, nargv, envp);
+        return -1;
+    }
+    if (rt_trace) {
+        char ab[2048]; int o = 0;
+        for (int k = 0; argv[k] && o < 2000; k++) o += snprintf(ab + o, sizeof ab - o, " '%s'", argv[k]);
+        rt_log("execve(\"%s\")%s", p, ab);
+    }
+    fflush(NULL);
+    execve(p, argv, envp);
+    return -1;
+}
+
 uint32_t sol_syscall(CPU *C, uint32_t pc)
 {
     uint32_t n = C->g[1], r0 = 0, r1 = C->w[1];
@@ -1443,51 +1506,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         for (i = 0; i < 511 && A(2) && LD32(A(2) + 4 * i); i++) envp[i] = (char *)gstr(LD32(A(2) + 4 * i));
         envp[i] = 0;
         const char *p = rt_sol_exec_path(PATH(0));
-        /* GlobalView's UNIX Printing runs the Solaris LP commands through sh -c
-           ("LC_ALL=C;export LC_ALL;/usr/bin/lp -c -d <printer> <file>", "lpstat -o",
-           "/usr/bin/cancel <id>"): the host shell would find the host's commands, so
-           point them at the native shims (tools/gvx-lp.py) when those are installed */
-        static char shcmd[8192];
-        if (argv[0] && argv[1] && argv[2] && !strcmp(argv[1], "-c") && strlen(argv[2]) < 4096) {
-            if (rt_rewrite_cmd(argv[2], shcmd, sizeof shcmd)) argv[2] = shcmd;
-        }
-        /* virtual credentials for the new program */
-        static char vcenv[96];
-        if (vc_on) {
-            snprintf(vcenv, sizeof vcenv, "GVX_VCRED=%u:%u:%u:%u", vc_ruid, vc_euid, vc_rgid, vc_egid);
-            for (i = 0; envp[i] && strncmp(envp[i], "GVX_VCRED=", 10); i++) ;
-            if (i < 510) { if (!envp[i]) envp[i + 1] = 0; envp[i] = vcenv; }
-        }
-        /* PATH for host shells: install-root directories the host does not have */
-        static char pathenv[4096];
-        for (i = 0; envp[i]; i++)
-            if (!strncmp(envp[i], "PATH=", 5) && strlen(envp[i]) < 2048) {
-                if (rt_rewrite_cmd(envp[i], pathenv, sizeof pathenv)) envp[i] = pathenv;
-                break;
-            }
-        /* a SPARC executable (a helper stored in the NS volume): run it through sparcexec,
-           as binfmt_misc does where it is registered */
-        static char sxb[4096];
-        const char *sx = rt_hpath("/opt/XSoft/GVX/native/sparcexec", sxb, sizeof sxb);
-        if (rt_is_sparc_elf(p) && access(sx, X_OK) == 0) {
-            static char *nargv[260];
-            int k = 0;
-            nargv[k++] = (char *)sx; nargv[k++] = (char *)p;
-            for (int j = 0; argv[j] && k < 258; j++) nargv[k++] = argv[j];
-            if (k == 2) nargv[k++] = (char *)p;
-            nargv[k] = 0;
-            if (rt_trace) rt_log("execve(\"%s\") via sparcexec", p);
-            fflush(NULL);
-            execve(sx, nargv, envp);
-            goto err;
-        }
-        if (rt_trace) {
-            char ab[2048]; int o = 0;
-            for (int k = 0; argv[k] && o < 2000; k++) o += snprintf(ab + o, sizeof ab - o, " '%s'", argv[k]);
-            rt_log("execve(\"%s\")%s", p, ab);
-        }
-        fflush(NULL);
-        execve(p, argv, envp);
+        rt_host_exec(p, argv, envp);
         goto err;
     }
     case 60: RET(umask(A(0)));

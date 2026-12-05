@@ -7,6 +7,12 @@
 #include "host.h"
 #include "rt.h"
 #include "xnsproto.h"
+
+const char *rt_xnsk_socket(void)
+{
+    const char *e = getenv("GVX_XNSK_SOCKET");
+    return e && *e ? e : XNSK_SOCKET_DEFAULT;
+}
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

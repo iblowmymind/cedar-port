@@ -201,6 +201,7 @@ chmod 755 "$NATIVE/modport"
     if [ $MODE = relocatable ]; then
         echo "GVX_ROOT='$ROOT'; export GVX_ROOT"
         [ "$(id -u)" != 0 ] && echo "GVX_FAKEROOT=1; export GVX_FAKEROOT   # virtual Solaris uids (runtime)"
+        echo "GVX_XNSK_SOCKET=/tmp/.xnskernel-\$(id -u); export GVX_XNSK_SOCKET   # this user's XNS STREAMS host"
         echo "PATH='$SYS/usr/local/sunos/bin':\$PATH; export PATH"
     fi
     echo "export GVX_INSTALL_ROOT GVX_OPT GVX_INSTALL_MODE"

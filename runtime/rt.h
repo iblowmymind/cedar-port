@@ -97,6 +97,7 @@ const char *rt_hpath(const char *sol_path, char *buf, size_t n);
 int rt_rewrite_cmd(const char *in, char *out, size_t n);
 int rt_is_sparc_elf(const char *host_path);
 int rt_priv_ok(int r);
+int rt_host_exec(const char *path, char **argv, char **envp);
 int rt_seteuid(uint32_t u);
 int rt_setegid(uint32_t g);
 

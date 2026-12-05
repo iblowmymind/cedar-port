@@ -385,7 +385,7 @@ static char **host_env_from_guest(void)
     static char *e[1024];
     uint32_t env = environ_addr ? LD32(environ_addr) : 0;
     int i = 0;
-    for (; env && LD32(env + 4 * i) && i < 1023; i++) e[i] = (char *)gstr(LD32(env + 4 * i));
+    for (; env && LD32(env + 4 * i) && i < 1020; i++) e[i] = (char *)gstr(LD32(env + 4 * i));
     e[i] = 0;
     return e;
 }
@@ -767,8 +767,7 @@ static uint32_t t_execv(CPU *C)
     argv[i] = 0;
     const char *p = rt_sol_exec_path(rt_path(A(0), b, sizeof b));
     if (rt_trace) rt_log("execv(\"%s\")", p);
-    fflush(NULL);
-    execve(p, argv, host_env_from_guest());
+    rt_host_exec(p, argv, host_env_from_guest());
     return fail_errno(C, errno);
 }
 static uint32_t t_execl(CPU *C)
@@ -780,8 +779,7 @@ static uint32_t t_execl(CPU *C)
     argv[i] = 0;
     const char *p = rt_sol_exec_path(rt_path(A(0), b, sizeof b));
     if (rt_trace) rt_log("execl(\"%s\")", p);
-    fflush(NULL);
-    execve(p, argv, host_env_from_guest());
+    rt_host_exec(p, argv, host_env_from_guest());
     return fail_errno(C, errno);
 }
 static uint32_t t_system(CPU *C)
@@ -789,7 +787,11 @@ static uint32_t t_system(CPU *C)
     if (!A(0)) RETURN(1);
     fflush(NULL);
     pid_t p = fork();
-    if (p == 0) { execle(rt_sol_exec_path("/bin/sh"), "sh", "-c", gstr(A(0)), (char *)0, host_env_from_guest()); _exit(127); }
+    if (p == 0) {
+        char *av[] = {"sh", "-c", (char *)gstr(A(0)), 0};
+        rt_host_exec(rt_sol_exec_path("/bin/sh"), av, host_env_from_guest());
+        _exit(127);
+    }
     int st;
     waitpid(p, &st, 0);
     RETURN(st);

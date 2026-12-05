@@ -12,6 +12,8 @@
  */
 #include "host.h"
 #include "rt.h"
+#include <stddef.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -86,6 +88,25 @@ static socklen_t sa_in(uint32_t ga, socklen_t len, struct sockaddr_storage *h)
     h->ss_family = LDU16(ga);
     if (h->ss_family == AF_UNIX) {
         struct sockaddr_un *u = (struct sockaddr_un *)h;
+        /* the socket's file through the install overlay (GlobalView's command channels live
+           in /opt/XSoft/GVX/misc); a path too long for sun_path gets a short alias in /tmp */
+        char gp[sizeof u->sun_path + 1], hb[4096];
+        size_t gl = len > 2 ? len - 2 : 0;
+        if (gl > sizeof gp - 1) gl = sizeof gp - 1;
+        memcpy(gp, G2H(ga + 2), gl); gp[gl] = 0;
+        const char *hp = gp[0] ? rt_hpath(gp, hb, sizeof hb) : gp;
+        if (hp != gp && strcmp(hp, gp)) {
+            if (strlen(hp) >= sizeof u->sun_path) {
+                uint32_t hsh = 2166136261u;
+                for (const char *c = hp; *c; c++) hsh = (hsh ^ (uint8_t)*c) * 16777619u;
+                char d[64];
+                snprintf(d, sizeof d, "/tmp/.gvx-sock-%u", (unsigned)getuid());
+                mkdir(d, 0700);
+                snprintf(u->sun_path, sizeof u->sun_path, "%s/%08x", d, hsh);
+            } else
+                snprintf(u->sun_path, sizeof u->sun_path, "%s", hp);
+            len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(u->sun_path) + 1);
+        }
         if (rt_trace & TR_FILES) rt_log("unix socket address %s", u->sun_path);
     }
     return len;
