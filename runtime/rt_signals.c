@@ -295,6 +295,10 @@ static void fill_siginfo(uint32_t a, int s, siginfo_t *si, uint32_t fault_addr)
 #if HOST_MACOS
     else if (code > 0x10000) code = 0;                   /* other SI_* (SI_TIMER, SI_MESGQ ...) */
 #endif
+    /* a fault in the guest window: SEGV_MAPERR where the guest has nothing mapped (page 0,
+       holes), SEGV_ACCERR where its protection forbids the access (PCR's write barrier) -
+       the host sees PROT_NONE reservation everywhere and says ACCERR (or, on macOS, SIGBUS) */
+    if (si && s == 11 && code > 0) code = rt_is_mapped(fault_addr, 1) ? 2 : 1;
     ST32(a + 4, (uint32_t)code);
     ST32(a + 8, si ? linux2sol_errno(si->si_errno) : 0);
     if (s == 11 || s == 10 || s == 4 || s == 8) ST32(a + 12, fault_addr);

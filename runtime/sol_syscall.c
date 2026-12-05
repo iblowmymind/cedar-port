@@ -963,6 +963,37 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
 }
 #endif
 
+/* In a shell command, prefix each command word that names a SPARC executable with
+   sparcexec ("sparcexec FILE ARGV0 ARGS...").  Returns 1 if out differs from in. */
+static int sparc_cmd_words(const char *in, char *out, size_t n)
+{
+    char sxb[4096];
+    const char *sx = rt_hpath("/opt/XSoft/GVX/native/sparcexec", sxb, sizeof sxb);
+    if (access(sx, X_OK)) return 0;
+    const char *src = in;
+    char *o = out, *end = out + n - 64;
+    int at_cmd = 1, changed = 0;
+    while (*src && o < end) {
+        if (at_cmd && (*src == ' ' || *src == '\t')) { *o++ = *src++; continue; }
+        if (at_cmd && *src == '/') {
+            size_t wl = strcspn(src, " \t;|&()<>\n");
+            char w[1024];
+            if (wl < sizeof w) {
+                memcpy(w, src, wl); w[wl] = 0;
+                if (rt_is_sparc_elf(w) && (size_t)(end - o) > strlen(sx) + 2 * wl + 4) {
+                    o += sprintf(o, "%s %s %s", sx, w, w);
+                    src += wl; at_cmd = 0; changed = 1;
+                    continue;
+                }
+            }
+        }
+        at_cmd = strchr(";|&(\n", *src) != NULL;
+        *o++ = *src++;
+    }
+    *o = 0;
+    return changed;
+}
+
 /* Run a program for the guest (execve and the libc exec thunks): the command and
    environment adjustments a host program needs, then execve.  argv and envp are modified
    in place (envp needs a free slot).  Returns only on failure. */
@@ -973,9 +1004,14 @@ int rt_host_exec(const char *p, char **argv, char **envp)
        ("LC_ALL=C;export LC_ALL;/usr/bin/lp -c -d <printer> <file>", "lpstat -o",
        "/usr/bin/cancel <id>"): the host shell would find the host's commands, so
        point them at the native shims (tools/gvx-lp.py) when those are installed */
-    static char shcmd[8192];
+    static char shcmd[8192], shcmd2[8192];
     if (argv[0] && argv[1] && argv[2] && !strcmp(argv[1], "-c") && strlen(argv[2]) < 4096) {
         if (rt_rewrite_cmd(argv[2], shcmd, sizeof shcmd)) argv[2] = shcmd;
+        /* a SPARC program run by the shell (the font rasterizer GlobalView keeps in its NS
+           volume): through sparcexec, which the host shell does not know about */
+        if (sparc_cmd_words(argv[2], shcmd2, sizeof shcmd2)) {
+            memcpy(shcmd, shcmd2, sizeof shcmd); argv[2] = shcmd;
+        }
     }
     /* virtual credentials for the new program */
     static char vcenv[96];

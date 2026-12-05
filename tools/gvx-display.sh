@@ -22,6 +22,24 @@ if [ "$gvx_mode" != no ]; then
         gvx_mode=no   # already a Sun-style 8-bit screen
     fi
 fi
+# GlobalView's window code assumes a window manager (its window-tree check after logon
+# dereferences a NIL sibling otherwise).  Desktops always have one; a bare X server (Xvfb, a
+# remote X server) gets mwm/olwm/twm.  A manager that advertises neither EWMH nor Motif
+# properties makes the one started here exit at once (the display is taken).
+if [ "$gvx_mode" = proxy ] && command -v xprop >/dev/null 2>&1 &&
+   ! xprop -root _NET_SUPPORTING_WM_CHECK _MOTIF_WM_INFO 2>/dev/null | grep -q "^_NET_SUPPORTING_WM_CHECK(WINDOW)\|^_MOTIF_WM_INFO(_MOTIF_WM_INFO) ="; then
+    for wm in mwm olwm twm; do
+        if command -v $wm >/dev/null 2>&1; then
+            if [ $wm = mwm ]; then
+                (mwm -xrm "Mwm*enforceKeyFocus: False" -xrm "Mwm*startupKeyFocus: False" </dev/null >/dev/null 2>&1 &)
+            else
+                ($wm </dev/null >/dev/null 2>&1 &)
+            fi
+            echo "GVX: no window manager on $DISPLAY; started $wm"
+            sleep 1; break
+        fi
+    done
+fi
 case "$gvx_mode" in
 proxy)
     gvx_state=/tmp/.gvx-x8proxy.`id -u`
