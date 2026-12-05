@@ -16,6 +16,8 @@
  */
 #include "rt.h"
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +81,62 @@ void rt_sig_mask_set(const uint32_t m[4])
 }
 
 static int blocked(int s) { return (gmask[(s - 1) / 32] >> ((s - 1) % 32)) & 1; }
+
+/* Signals reach the guest at the next safe point, not inside a blocking host call: a
+   signal that arrives just before the runtime blocks (in poll, select, sigsuspend, pause)
+   would only be noticed after something else woke it.  Solaris runs the handler at once,
+   so PCR relies on it (its virtual processor sleeps in sigsuspend until an I/O slave
+   signals it).  Hence: sigsuspend/pause check and sleep with host signals blocked, and the
+   handler writes a byte to a per-process "wake pipe" that every blocking poll/select also
+   waits on (see rt_sig_wake_fd). */
+static int wakefd[2] = {-1, -1};
+static void wake_init(void)
+{
+    if (wakefd[0] >= 0) { close(wakefd[0]); close(wakefd[1]); wakefd[0] = wakefd[1] = -1; }
+    int p[2];
+    if (pipe(p) < 0) return;
+    /* among the runtime's own descriptors, which the guest cannot see (above its soft
+       limit, raised meanwhile): never on a number the guest may use itself */
+    struct rlimit rl, rl0;
+    getrlimit(RLIMIT_NOFILE, &rl0);
+    rl = rl0; rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+    int h[2];
+    for (int i = 0; i < 2; i++) h[i] = fcntl(p[i], F_DUPFD_CLOEXEC, RT_RESERVED_FD + 90 + i);
+    setrlimit(RLIMIT_NOFILE, &rl0);
+    close(p[0]); close(p[1]);
+    if (h[0] < 0 || h[1] < 0) {
+        if (h[0] >= 0) close(h[0]);
+        if (h[1] >= 0) close(h[1]);
+        rt_log("signal wake pipe: %s (blocking waits may miss a signal)", strerror(errno));
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        fcntl(h[i], F_SETFL, fcntl(h[i], F_GETFL) | O_NONBLOCK);
+        wakefd[i] = h[i];
+    }
+}
+/* the read end, for a blocking poll/select to wait on too (-1: none); drains it first */
+int rt_sig_wake_fd(void)
+{
+    if (wakefd[0] < 0 || fcntl(wakefd[0], F_GETFD) < 0) return -1;
+    char b[64];
+    while (read(wakefd[0], b, sizeof b) > 0) {}
+    return wakefd[0];
+}
+/* a signal the guest does not block is waiting for delivery */
+int rt_sig_unmasked_pending(void) { return (pending[0] & ~gmask[0]) || (pending[1] & ~gmask[1]); }
+/* sleep until such a signal arrives (it may already have) */
+static void wait_unmasked(void)
+{
+    sigset_t all, prev;
+    sigfillset(&all);
+    sigdelset(&all, SIGSEGV); sigdelset(&all, SIGBUS); sigdelset(&all, SIGILL); sigdelset(&all, SIGFPE);
+    sigprocmask(SIG_BLOCK, &all, &prev);
+    while (!rt_sig_unmasked_pending()) sigsuspend(&prev);
+    sigprocmask(SIG_SETMASK, &prev, NULL);
+}
+void rt_sig_pause(void) { wait_unmasked(); }
 
 /* ------------------------------------------------------------------ host side */
 static void host_handler(int hs, siginfo_t *si, void *uc);
@@ -217,11 +275,14 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
     if (!s) return;
     pinfo[s] = *si;
     __atomic_or_fetch(&pending[(s - 1) / 32], 1u << ((s - 1) % 32), __ATOMIC_SEQ_CST);
-    if (!blocked(s)) C->sigpending = 1;
+    if (!blocked(s)) {
+        C->sigpending = 1;
+        if (wakefd[1] >= 0) { char c = 0; if (write(wakefd[1], &c, 1) < 0) {} }
+    }
     errno = saved_errno;
 }
 
-void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = (nbrk || nwatch) ? 1 : 0; }
+void rt_sig_after_fork(void) { pending[0] = pending[1] = 0; rt_cpu.sigpending = (nbrk || nwatch) ? 1 : 0; wake_init(); }
 
 /* ------------------------------------------------------------------ guest frame */
 /* ucontext offsets (Solaris 2.6, 32-bit SPARC) */
@@ -621,9 +682,7 @@ uint32_t sol_sigsuspend(CPU *C, uint32_t maskp, uint32_t *redirect)
     memcpy(old, gmask, sizeof old);
     for (int i = 0; i < 4; i++) nm[i] = LD32(maskp + 4 * i);
     rt_sig_mask_set(nm);
-    sigset_t empty;
-    sigemptyset(&empty);
-    while (!((pending[0] & ~gmask[0]) || (pending[1] & ~gmask[1]))) sigsuspend(&empty);
+    wait_unmasked();
     /* deliver with the temporary mask in effect, then restore */
     uint32_t resume = C->pc + 4;
     uint32_t r = rt_deliver_signals(C, resume);
@@ -637,6 +696,7 @@ void rt_signals_init(CPU *C)
 {
     stack_t ss = {.ss_sp = hstack, .ss_size = sizeof hstack, .ss_flags = 0};
     sigaltstack(&ss, NULL);
+    wake_init();
     for (int s = 1; s < NSOLSIG; s++) install_host(s);
     break_init();
     watch_init();

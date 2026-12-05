@@ -76,6 +76,9 @@ int linux2sol_errno(int e);
 uint32_t rt_sig_mask_get(int word);
 void rt_sig_mask_set(const uint32_t m[4]);
 void rt_sig_after_fork(void);
+int rt_sig_wake_fd(void);
+int rt_sig_unmasked_pending(void);
+void rt_sig_pause(void);
 
 /* imports (dynamic binaries) */
 void rt_imports_init(CPU *C);

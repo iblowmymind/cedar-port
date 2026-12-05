@@ -1728,7 +1728,7 @@ restart:
     case 47: if (vc_on) { r0 = vc_rgid; r1 = vc_egid; goto ok2; } r0 = getgid(); r1 = getegid(); goto ok2;
     case 46: if (vc_on) CHK(vc_setgid(A(0), 0)); PCHK(setgid(A(0)));
     case 27: RET(alarm(A(0)));
-    case 29: pause(); errno = EINTR; goto err;
+    case 29: rt_sig_pause(); errno = EINTR; goto err;
     case 30: {
         /* (a translated program under $GVX_READ_ORIGINALS: its original gets the time
            too, since that is the file its verifier is checked against) */
@@ -1960,6 +1960,9 @@ restart:
             ST32(arg, p); RET(0);
         }
         case 0x7415: case 0x5415: CHK(tcsetpgrp(fd, LD32(arg)));
+        case 0x7471:    /* TIOCNOTTY: give up the controlling terminal (a helper about to run detached) */
+            if (!isatty(fd)) { errno = ENOTTY; goto err; }
+            CHK(ioctl(fd, TIOCNOTTY, 0));
         case 0x4004667f: {  /* FIONREAD */
             int v;
             if (ioctl(fd, FIONREAD, &v) < 0) goto err;
@@ -2229,7 +2232,7 @@ restart:
     }
     case 87: {  /* poll(fds, n, timeout) */
         int nf = SA(1);
-        struct pollfd pf[1024];
+        struct pollfd pf[1025];
         if (nf > 1024) { errno = EINVAL; goto err; }
         for (int i = 0; i < nf; i++) {
             pf[i].fd = (int32_t)LD32(A(0) + 8 * i);
@@ -2239,8 +2242,20 @@ restart:
         /* XNS streams may hold messages already read from the host connection */
         int buffered = 0;
         for (int i = 0; i < nf; i++) if (rt_xns_pending(pf[i].fd)) buffered = 1;
-        int r = host_poll(pf, nf, buffered ? 0 : SA(2));
+        /* a blocking poll also wakes for a signal (see rt_sig_wake_fd): Solaris returns
+           EINTR when a handler ran, and so do we, also for one that came just before */
+        int wk = -1, tmo = buffered ? 0 : SA(2);
+        if (tmo != 0) {
+            if (rt_sig_unmasked_pending()) { errno = EINTR; goto err; }
+            wk = rt_sig_wake_fd();
+            if (wk >= 0) { pf[nf].fd = wk; pf[nf].events = POLLIN; pf[nf].revents = 0; }
+        }
+        int r = host_poll(pf, nf + (wk >= 0), tmo);
         if (r < 0) goto err;
+        if (wk >= 0 && pf[nf].revents) {
+            r--;
+            if (r == 0) { errno = EINTR; goto err; }
+        }
         if (buffered) {
             r = 0;
             for (int i = 0; i < nf; i++) {
