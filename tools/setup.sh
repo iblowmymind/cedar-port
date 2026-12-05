@@ -113,6 +113,13 @@ if [ $SDS = no ]; then
     echo "without Shared Document Services"
     python3 "$REPO/tools/variant.py" apply "$ROOT" "$HERE/variants/nosds.tar"
 fi
+# An update keeps the GlobalView file system (the NS volume: desktops, documents, the
+# installed applications); the next start installs this release's newAppls into it,
+# replacing applications of the same name.  GVX_FRESH=yes starts from an empty one.
+if [ -d "$ROOT.old/opt/XSoft/GVX/system/ns" ] && [ ! -e "$ROOT/opt/XSoft/GVX/system/ns" ] && [ "${GVX_FRESH:-no}" != yes ]; then
+    mv "$ROOT.old/opt/XSoft/GVX/system/ns" "$ROOT/opt/XSoft/GVX/system/ns"
+    echo "kept the GlobalView file system (NS volume) of the earlier install"
+fi
 chmod -R u+w "$ROOT"
 
 # ------------------------------------------------------------------ activation
