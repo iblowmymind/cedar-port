@@ -179,6 +179,32 @@ def watch_drop(drop):
         time.sleep(2)
 
 
+def watch_session():
+    """Exit once GlobalView has quit: no GVXPackage of this install has run for two checks
+    in a row (a minute apart), after one was seen or ten minutes went by."""
+    gvx = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'system', 'bin', 'GVXPackage')
+    seen, missing, waited = False, 0, 0
+    while True:
+        time.sleep(60)
+        waited += 60
+        try:
+            out = subprocess.run(['ps', '-A', '-o', 'command='], capture_output=True, text=True).stdout
+        except OSError:
+            continue
+        running = any(gvx in l.replace('//', '/') for l in out.splitlines())
+        seen = seen or running
+        missing = 0 if running else missing + 1
+        if missing >= 2 and (seen or waited >= 600):
+            log('GlobalView is not running: exiting')
+            pidf = '/tmp/.gvx-printd.%d.pid' % os.getuid()
+            try:
+                if open(pidf).read().strip() == str(os.getpid()):
+                    os.unlink(pidf)
+            except OSError:
+                pass
+            os._exit(0)
+
+
 def main():
     args = sys.argv[1:]
     dev = os.environ.get('GVX_PRINTER_DEV') or '/tmp/.gvx-printer/bpp0'
@@ -215,6 +241,7 @@ def main():
     except OSError:
         pass
     threading.Thread(target=watch_drop, args=(drop,), daemon=True).start()
+    threading.Thread(target=watch_session, daemon=True).start()
     log(f'virtual LaserJet on {dev}')
     for f in sorted(os.listdir(d)):
         if f.startswith('spool-') and f.endswith('.pcl'):

@@ -69,4 +69,7 @@ sleep 2
 for p in "$re/GVX/+system/bin/GVXPackage" "$re/GVX/+bin/gvx\\.initiator" "$re/GVX/+system/bin/XWSScript"; do
     pkill -KILL -u "$(id -u)" -f "$p" 2>/dev/null
 done
+# and the display proxy and the virtual printer, which GlobalView's last session started
+pkill -TERM -u "$(id -u)" -f "$re/GVX/+native/(x8proxy|gvx-printd\\.py)" 2>/dev/null
+rm -f /tmp/.gvx-x8proxy.$(id -u) /tmp/.gvx-x8proxy.$(id -u).out /tmp/.gvx-printd.$(id -u).pid
 exit $rc

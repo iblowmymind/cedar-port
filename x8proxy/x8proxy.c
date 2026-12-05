@@ -54,6 +54,7 @@
 #include <X11/Xauth.h>
 
 static int verbose;
+static int idle_exit = 300;  /* -idle: seconds without clients before exiting (0: never) */
 static void logf_(const char *fmt, ...)
 {
     if (!verbose) return;
@@ -764,6 +765,13 @@ static void rewrite_setup(conn_t *c, uint8_t *s, size_t len)
        MSBFirst and reverse the bits of 1-bit image data for an LSBFirst server. */
     c->bits_lsb = s[31] == 0;
     s[31] = 1;
+    /* ...and the image byte order MSBFirst too: GlobalView's own X library swaps the
+       16-bit words of some bitmaps (the text caret) to the byte order it is shown, and
+       with MSBFirst bit and byte order 1-bit data is one plain stream of bytes, which
+       per-byte bit reversal turns into the LSBFirst/LSBFirst stream the server wants.
+       (8-bit pixel data, all the client sees otherwise, has no byte order.)  A server
+       with mixed orders keeps its byte order. */
+    if (c->bits_lsb == !c->img_msb) s[30] = 1;
     size_t off = 40 + ((vlen + 3) & ~3u);
     uint8_t *fmts = s + off;
     off += 8 * nformats;
@@ -976,7 +984,8 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "-display") && i + 1 < argc) upstream = argv[++i];
         else if (!strcmp(argv[i], "-n") && i + 1 < argc) num = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-v")) verbose = 1;
-        else die("usage: x8proxy [-display host:N] [-n N] [-v]");
+        else if (!strcmp(argv[i], "-idle") && i + 1 < argc) idle_exit = atoi(argv[++i]);
+        else die("usage: x8proxy [-display host:N] [-n N] [-idle SECONDS] [-v]");
     }
     if (!upstream) die("no DISPLAY");
     signal(SIGPIPE, SIG_IGN);
@@ -1000,6 +1009,7 @@ int main(int argc, char **argv)
     printf(":%d\n", num);
     fflush(stdout);
     logf_("display :%d -> %s", num, upstream);
+    int served = 0;
     for (;;) {
         struct pollfd pf[1 + 2 * 64];
         conn_t *cs[64];
@@ -1010,8 +1020,17 @@ int main(int argc, char **argv)
             pf[n++] = (struct pollfd){c->cfd, POLLIN | (c->cout.n ? POLLOUT : 0), 0};
             pf[n++] = (struct pollfd){c->sfd, (c->sfd >= 0 ? POLLIN : 0) | (c->sout.n ? POLLOUT : 0), 0};
         }
-        if (poll(pf, n, -1) < 0) { if (errno == EINTR) continue; die("poll: %s", strerror(errno)); }
+        /* GlobalView has quit: once it has been connected and no client is left for
+           idle_exit seconds (default 300; 0 = never), the proxy goes too */
+        int pr = poll(pf, n, (served && !conns && idle_exit > 0) ? idle_exit * 1000 : -1);
+        if (pr < 0) { if (errno == EINTR) continue; die("poll: %s", strerror(errno)); }
+        if (pr == 0 && served && !conns) {
+            logf_("no clients for %d s: exiting", idle_exit);
+            unlink(sa.sun_path);
+            exit(0);
+        }
         if (pf[0].revents & POLLIN) {
+            served = 1;
             int fd = accept(lfd, NULL, NULL);
             if (fd >= 0) {
                 conn_t *c = calloc(1, sizeof *c);

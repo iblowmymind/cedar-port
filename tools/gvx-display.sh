@@ -46,13 +46,18 @@ case "$gvx_mode" in
 proxy)
     gvx_state=/tmp/.gvx-x8proxy.`id -u`
     n=; up=
-    [ -f $gvx_state ] && read n up < $gvx_state
+    [ -f $gvx_state ] && read n up pid < $gvx_state
+    # (a proxy from before an update, whose program has changed since, is replaced)
+    if [ -n "$n" ] && [ $gvx_native/x8proxy -nt $gvx_state ]; then
+        [ -n "$pid" ] && kill $pid 2>/dev/null
+        n=
+    fi
     if [ -z "$n" ] || [ "$up" != "$DISPLAY" ] || ! xdpyinfo -display :$n >/dev/null 2>&1; then
         rm -f $gvx_state.out
-        ($gvx_native/x8proxy -display "$DISPLAY" > $gvx_state.out 2>>/tmp/.gvx-x8proxy.`id -u`.log &)
+        pid=`$gvx_native/x8proxy -display "$DISPLAY" > $gvx_state.out 2>>/tmp/.gvx-x8proxy.\`id -u\`.log & echo $!`
         i=0; while [ ! -s $gvx_state.out ] && [ $i -lt 50 ]; do sleep 0.1; i=`expr $i + 1`; done
         n=`sed -n 's/^://p' $gvx_state.out`
-        [ -n "$n" ] && echo "$n $DISPLAY" > $gvx_state
+        [ -n "$n" ] && echo "$n $DISPLAY $pid" > $gvx_state
     fi
     if [ -n "$n" ]; then
         echo "GVX: 8-bit display :$n (x8proxy) on $DISPLAY"
@@ -96,4 +101,4 @@ fi
 # UNIX Printing's printer list follows the host's printers
 [ -x $gvx_native/gvx-printers.sh ] && $gvx_native/gvx-printers.sh @OPT@/GVX/lp
 GVX_HOST_DISPLAY=$gvx_updpy; export GVX_HOST_DISPLAY   # for gvx-lp.py's print dialog
-unset gvx_mode gvx_dpy gvx_state gvx_native gvx_pid gvx_updpy n up i
+unset gvx_mode gvx_dpy gvx_state gvx_native gvx_pid gvx_updpy n up i pid
