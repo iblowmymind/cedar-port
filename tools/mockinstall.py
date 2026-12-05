@@ -509,7 +509,10 @@ class Installer:
             self.cp_rp_contents(os.path.join(self.installdir, src), dest)
             for dp, dns, fns in os.walk(self.H(dest)):
                 for n in dns + fns:
-                    os.chown(os.path.join(dp, n), UIDS['xwssysu'], GIDS['xwssysg'], follow_symlinks=False)
+                    try:
+                        os.chown(os.path.join(dp, n), UIDS['xwssysu'], GIDS['xwssysg'], follow_symlinks=False)
+                    except PermissionError:
+                        pass   # an install by an ordinary user keeps the user's ownership
             x11 = '/usr/lib/X11'
             os.makedirs(self.r(x11 + '/app-defaults'), exist_ok=True)
             krsm = self.r(x11 + '/app-defaults/KRSM')

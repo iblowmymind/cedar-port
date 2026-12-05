@@ -204,6 +204,10 @@ chmod 755 "$NATIVE/modport"
         echo "GVX_XNSK_SOCKET=/tmp/.xnskernel-\$(id -u); export GVX_XNSK_SOCKET   # this user's XNS STREAMS host"
         echo "PATH='$SYS/usr/local/sunos/bin':\$PATH; export PATH"
     fi
+    # XNS choices made at installation (the launcher's environment can still override them)
+    [ -n "${GVX_STANDALONE:-}" ] && echo ": \${GVX_STANDALONE:=$GVX_STANDALONE}; export GVX_STANDALONE"
+    [ -n "${GVX_XNS_DOMAIN:-}" ] && echo ": \${GVX_XNS_DOMAIN:=$GVX_XNS_DOMAIN}; export GVX_XNS_DOMAIN"
+    [ -n "${GVX_XNS_ORG:-}" ] && echo ": \${GVX_XNS_ORG:=$GVX_XNS_ORG}; export GVX_XNS_ORG"
     echo "export GVX_INSTALL_ROOT GVX_OPT GVX_INSTALL_MODE"
 } > "$NATIVE/gvx-env.sh"
 
