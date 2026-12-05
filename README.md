@@ -32,7 +32,8 @@ and whether this is a **standalone** workstation (no XNS network).  It then
 No root/administrator rights are needed and nothing outside the install directory is
 changed (apart from the `startgvx` command and, if you agree, a PATH line in your shell
 profile).  Run `./install.sh --help` for the options (`--sds`, `--standalone`, `--cd21`,
-`--license`, `--prefix`, `--yes` ...).
+`--license`, `--prefix`, `--yes` ...).  To install or change the license later, run
+`./install.sh --license FILE` again: the finished steps are skipped.
 
 Requirements:
 

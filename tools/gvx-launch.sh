@@ -22,7 +22,7 @@ fi
 [ -n "$DISPLAY" ] || { echo "startgvx: no X display (set DISPLAY)" >&2; exit 1; }
 case " $* " in *" -cleanup "*) ;; *)
     [ -s "$OPT/License/license.dat" ] || {
-        echo "startgvx: no GlobalView license is installed; install yours with: startgvx -license FILE" >&2; exit 1; } ;;
+        echo "startgvx: no GlobalView license is installed; install yours with install.sh --license FILE (setup.sh for a prebuilt release)" >&2; exit 1; } ;;
 esac
 sh "$NATIVE/gvx-services.sh" || exit 1
 SYS=; [ "$GVX_INSTALL_MODE" = relocatable ] && SYS=$GVX_INSTALL_ROOT

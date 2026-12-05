@@ -24,7 +24,8 @@
 #   --cd232 ISO|DIR       GlobalView 2.3.2 CD (fills files missing from the 2.3.3 image)
 #   --cd233 ISO|DIR       GlobalView 2.3.3 CD
 #   --license FILE        your GlobalView license file (license.dat)
-#   --no-license          build without one (install it later: startgvx -license FILE)
+#   --no-license          build without one (install it later: ./install.sh --license FILE,
+#                         which only installs the license when the rest is done)
 #   --no-modules          do not translate the application modules ahead of time (each is
 #                         translated the first time GlobalView loads it)
 #   --sds yes|no          install Shared Document Services (Clearinghouse, mail, print and
@@ -79,7 +80,8 @@ ask BIN "Put the startgvx command in" "$HOME/.local/bin"
 ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" yes
 ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
 SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
-[ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat; empty: install it later)" ""
+[ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat)" ""
+[ -n "$NOLIC" ] || [ -n "$LICENSE" ] || die "a GlobalView license file is required (--license FILE; --no-license to build without one)"
 mkdir -p "$PREFIX" "$BIN"
 PREFIX=$(cd "$PREFIX" && pwd)
 ROOT=$PREFIX/root; MEDIA=$PREFIX/media; BUILD=$PREFIX/build
@@ -200,6 +202,17 @@ say "Activating the install"
 GVX_INSTALL_MODE=relocatable GVX_STANDALONE=$STANDALONE sh "$REPO/tools/activate.sh" "$ROOT"
 mark activate
 
+# ------------------------------------------------------------------ the license
+# (the installer copied it; installed again here so that ./install.sh --license FILE on a
+# finished install just installs a license)
+if [ -s "$LICENSE" ]; then
+    mkdir -p "$ROOT/opt/XSoft/License"
+    cp "$LICENSE" "$ROOT/opt/XSoft/License/license.dat" && chmod 644 "$ROOT/opt/XSoft/License/license.dat"
+    echo "license installed: $ROOT/opt/XSoft/License/license.dat"
+else
+    echo "no license installed: GlobalView will not start until you run ./install.sh --license FILE"
+fi
+
 # ------------------------------------------------------------------ the startgvx command
 cat > "$BIN/startgvx" <<EOF
 #!/bin/sh
@@ -207,13 +220,6 @@ cat > "$BIN/startgvx" <<EOF
 #   startgvx -cleanup     clear what a crashed GlobalView left behind
 # Environment: GVX_STANDALONE=yes|no, GVX_XNS_DOMAIN, GVX_XNS_ORG, GVX_DISPLAY_MODE
 # (proxy|xephyr|no), GVX_PRINT_ACTION (dialog|save|none), GVX_VPS.
-#   startgvx -license FILE   install your GlobalView license file
-if [ "\$1" = -license ]; then
-    [ -f "\$2" ] || { echo "startgvx: no license file \$2" >&2; exit 1; }
-    cp "\$2" "$ROOT/opt/XSoft/License/license.dat" && chmod 644 "$ROOT/opt/XSoft/License/license.dat" &&
-        echo "GlobalView license installed"
-    exit
-fi
 exec "$ROOT/opt/XSoft/GVX/native/gvx-launch" "\$@"
 EOF
 chmod 755 "$BIN/startgvx"
