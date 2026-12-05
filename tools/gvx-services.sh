@@ -93,7 +93,7 @@ if [ -x "$BS/bin/58boot" ] && [ -x "$BS/bin/px2.v2" ] && ! sparc_elf "$BS/bin/px
     if ! pgrep -u $ME -f "$BS/bin/px2.v2" >/dev/null 2>&1; then
         SOLSH=$ROOT/usr/local/sunos/bin/sh; [ -x "$SOLSH" ] || SOLSH=/bin/sh
         # (its integrity checks read the SPARC originals of the programs: see the runtime)
-        export BS5800_HOME=$BS XNS=/usr/new/xns NLSPATH=$BS/adm/cmds/ROOT GVX_READ_ORIGINALS=/export/scsx
+        export BS5800_HOME=$BS XNS=/usr/new/xns NLSPATH=$BS/adm/cmds/ROOT GVX_READ_ORIGINALS=/scsx
         export BS5800_DEF_DOM="$XNS_DOMAIN" BS5800_DEF_ORG="$XNS_ORG"
         # (the perm list names its Solaris directory: /etc/perms, through the install root)
         PERMS=/etc/perms/bs5800; [ -n "$GVX_ROOT" ] || PERMS=$ROOT/etc/perms/bs5800

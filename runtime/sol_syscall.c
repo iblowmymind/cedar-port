@@ -546,25 +546,40 @@ static const char *acct_file(int group)
    its original (ROOT/.sparc-originals, kept by tools/port.py); it still runs natively. */
 const char *rt_original_for_read(const char *hp, char *buf, size_t n)
 {
-    static const char *pref;
-    if (!pref) { pref = getenv("GVX_READ_ORIGINALS"); if (!pref) pref = ""; }
-    if (!*pref || !groot) return hp;
-    char rp[PATH_MAX], rg[PATH_MAX];
-    if (!realpath(hp, rp) || !realpath(groot, rg)) return hp;
+    /* the prefixes, resolved once to real host paths (a prefix may be a Solaris path
+       or a host path inside the install root, and may go through symbolic links:
+       /scsx -> /opt/XSoft/SDS/scsx) */
+    static char *res[8]; static int nres = -1; static char rg[PATH_MAX];
+    if (nres < 0) {
+        nres = 0;
+        const char *pref = getenv("GVX_READ_ORIGINALS");
+        if (pref && *pref && groot && realpath(groot, rg)) {
+            size_t gl = strlen(rg);
+            for (const char *q = pref; *q && nres < 8;) {
+                size_t l = strcspn(q, ":");
+                char t[PATH_MAX], r[PATH_MAX];
+                if (l > gl && !strncmp(q, rg, gl) && q[gl] == '/')
+                    snprintf(t, sizeof t, "%.*s", (int)l, q);
+                else
+                    snprintf(t, sizeof t, "%s%.*s", rg, (int)l, q);
+                if (l && realpath(t, r) && !strncmp(r, rg, gl) && r[gl] == '/')
+                    res[nres++] = strdup(r);
+                q += l; if (*q) q++;
+            }
+        }
+    }
+    if (!nres) return hp;
+    char rp[PATH_MAX];
+    if (!realpath(hp, rp)) return hp;
     size_t gl = strlen(rg);
-    if (strncmp(rp, rg, gl) || rp[gl] != '/') return hp;
-    const char *sol = rp + gl;
-    for (const char *q = pref; *q;) {
-        size_t l = strcspn(q, ":");
-        /* (a prefix given as a host path inside the install root counts as its Solaris path) */
-        if (l > gl && !strncmp(q, rg, gl) && q[gl] == '/') { q += gl; l -= gl; }
-        if (l && !strncmp(sol, q, l) && (sol[l] == '/' || !sol[l])) {
+    for (int i = 0; i < nres; i++) {
+        size_t l = strlen(res[i]);
+        if (!strncmp(rp, res[i], l) && (rp[l] == '/' || !rp[l])) {
             struct stat st;
-            snprintf(buf, n, "%s/.sparc-originals%s", rg, sol);
+            snprintf(buf, n, "%s/.sparc-originals%s", rg, rp + gl);
             if (stat(buf, &st) == 0 && S_ISREG(st.st_mode)) return buf;
             return hp;
         }
-        q += l; if (*q) q++;
     }
     return hp;
 }
@@ -869,22 +884,113 @@ static int linux_poll_to_sol(int l)
 
 /* termios: Solaris struct { u32 iflag, oflag, cflag, lflag; u8 cc[19]; } */
 static const int cc_s2l[16] = {VINTR, VQUIT, VERASE, VKILL, VEOF, VEOL, VEOL2, -1, VSTART, VSTOP, VSUSP, -1, VREPRINT, VDISCARD, VWERASE, VLNEXT};
+/* termios flags: Solaris (SVR4) values <-> the host's (Linux shares most of them; macOS
+   has the BSD values), bit by bit */
+struct tflag { uint32_t sol; tcflag_t host; };
+#define TF(s, h) {s, h}
+static const struct tflag tf_i[] = {
+    TF(01, IGNBRK), TF(02, BRKINT), TF(04, IGNPAR), TF(010, PARMRK), TF(020, INPCK),
+    TF(040, ISTRIP), TF(0100, INLCR), TF(0200, IGNCR), TF(0400, ICRNL),
+#ifdef IUCLC
+    TF(01000, IUCLC),
+#endif
+    TF(02000, IXON), TF(04000, IXANY), TF(010000, IXOFF),
+#ifdef IMAXBEL
+    TF(020000, IMAXBEL),
+#endif
+    {0, 0}};
+static const struct tflag tf_o[] = {
+    TF(01, OPOST),
+#ifdef OLCUC
+    TF(02, OLCUC),
+#endif
+    TF(04, ONLCR), TF(010, OCRNL), TF(020, ONOCR), TF(040, ONLRET),
+#ifdef OFILL
+    TF(0100, OFILL),
+#endif
+#ifdef OFDEL
+    TF(0200, OFDEL),
+#endif
+#ifdef NL1
+    TF(0400, NL1),
+#endif
+#if defined(CR1) && defined(CR2) && defined(CR3)
+    TF(01000, CR1), TF(02000, CR2),
+#endif
+#if defined(TAB1) && defined(TAB2)
+    TF(04000, TAB1), TF(010000, TAB2),
+#endif
+#ifdef BS1
+    TF(020000, BS1),
+#endif
+#ifdef VT1
+    TF(040000, VT1),
+#endif
+#ifdef FF1
+    TF(0100000, FF1),
+#endif
+    {0, 0}};
+static const struct tflag tf_c[] = {
+    TF(0100, CSTOPB), TF(0200, CREAD), TF(0400, PARENB), TF(01000, PARODD), TF(02000, HUPCL),
+    TF(04000, CLOCAL), {0, 0}};
+static const struct tflag tf_l[] = {
+    TF(01, ISIG), TF(02, ICANON),
+#ifdef XCASE
+    TF(04, XCASE),
+#endif
+    TF(010, ECHO), TF(020, ECHOE), TF(040, ECHOK), TF(0100, ECHONL), TF(0200, NOFLSH),
+    TF(0400, TOSTOP), TF(01000, ECHOCTL), TF(02000, ECHOPRT), TF(04000, ECHOKE),
+    TF(020000, FLUSHO), TF(040000, PENDIN), TF(0100000, IEXTEN), {0, 0}};
+static const speed_t sol_speeds[] = {B0, B50, B75, B110, B134, B150, B200, B300, B600, B1200,
+                                     B1800, B2400, B4800, B9600, B19200, B38400};
+static tcflag_t tf_tohost(const struct tflag *t, uint32_t v, tcflag_t keep)
+{
+    tcflag_t r = keep;
+    for (; t->sol; t++) { r &= ~t->host; if (v & t->sol) r |= t->host; }
+    return r;
+}
+static uint32_t tf_tosol(const struct tflag *t, tcflag_t v)
+{
+    uint32_t r = 0;
+    for (; t->sol; t++) if ((v & t->host) == t->host && t->host) r |= t->sol;
+    return r;
+}
+static uint32_t cflag_tosol(const struct termios *t)
+{
+    uint32_t r = tf_tosol(tf_c, t->c_cflag);
+    switch (t->c_cflag & CSIZE) { case CS6: r |= 020; break; case CS7: r |= 040; break; case CS8: r |= 060; break; }
+    speed_t sp = cfgetospeed(t);
+    for (unsigned i = 0; i < 16; i++) if (sol_speeds[i] == sp) { r |= i; break; }
+    return r;
+}
+static void cflag_tohost(struct termios *t, uint32_t v)
+{
+    t->c_cflag = tf_tohost(tf_c, v, t->c_cflag & ~CSIZE);
+    static const tcflag_t cs[4] = {CS5, CS6, CS7, CS8};
+    t->c_cflag |= cs[(v >> 4) & 3];
+    if ((v & 017) && (v & 017) < 16) { cfsetospeed(t, sol_speeds[v & 017]); cfsetispeed(t, sol_speeds[v & 017]); }
+}
+/* the (other) masks: all host bits a Solaris flag word controls */
+static tcflag_t tf_mask(const struct tflag *t) { tcflag_t m = 0; for (; t->sol; t++) m |= t->host; return m; }
+
 static void put_termios(uint32_t a, struct termios *t)
 {
-    ST32(a, t->c_iflag); ST32(a + 4, t->c_oflag); ST32(a + 8, t->c_cflag);
-    uint32_t lf = t->c_lflag & ~0x1000u;
-    if (t->c_lflag & FLUSHO) lf |= 0x2000;
-    ST32(a + 12, lf);
+    ST32(a, tf_tosol(tf_i, t->c_iflag)); ST32(a + 4, tf_tosol(tf_o, t->c_oflag));
+    ST32(a + 8, cflag_tosol(t)); ST32(a + 12, tf_tosol(tf_l, t->c_lflag));
     for (int i = 0; i < 19; i++) ST8(a + 16 + i, 0);
     for (int i = 0; i < 16; i++) if (cc_s2l[i] >= 0) ST8(a + 16 + i, t->c_cc[cc_s2l[i]]);
     if (!(t->c_lflag & ICANON)) { ST8(a + 16 + 4, t->c_cc[VMIN]); ST8(a + 16 + 5, t->c_cc[VTIME]); }
 }
+static void set_flags(struct termios *t, uint32_t i, uint32_t o, uint32_t c, uint32_t l)
+{
+    t->c_iflag = tf_tohost(tf_i, i, t->c_iflag & ~tf_mask(tf_i));
+    t->c_oflag = tf_tohost(tf_o, o, t->c_oflag & ~tf_mask(tf_o));
+    cflag_tohost(t, c);
+    t->c_lflag = tf_tohost(tf_l, l, t->c_lflag & ~tf_mask(tf_l));
+}
 static void get_termios(uint32_t a, struct termios *t)
 {
-    t->c_iflag = LD32(a); t->c_oflag = LD32(a + 4); t->c_cflag = LD32(a + 8);
-    uint32_t lf = LD32(a + 12);
-    t->c_lflag = lf & ~0x3000u;
-    if (lf & 0x2000) t->c_lflag |= FLUSHO;
+    set_flags(t, LD32(a), LD32(a + 4), LD32(a + 8), LD32(a + 12));
     for (int i = 0; i < 16; i++) if (cc_s2l[i] >= 0) t->c_cc[cc_s2l[i]] = LDU8(a + 16 + i);
     if (!(t->c_lflag & ICANON)) { t->c_cc[VMIN] = LDU8(a + 16 + 4); t->c_cc[VTIME] = LDU8(a + 16 + 5); }
 }
@@ -1338,7 +1444,13 @@ restart:
     case 12: CHK(chdir(PATH(0)));
     case 13: RET(time(NULL));
     case 14: CHK(mknod(PATH(0), A(1), A(2)));
-    case 15: CHK(chmod(PATH(0), A(1)));
+    case 15: {
+        const char *cp = PATH(0);
+        char ob[4096];
+        const char *orig = rt_original_for_read(cp, ob, sizeof ob);
+        if (orig != cp) chmod(orig, A(1));
+        CHK(chmod(cp, A(1)));
+    }
     case 16: PCHK(chown(PATH(0), SA(1), SA(2)));
     case 17: {  /* brk */
         uint32_t nb = A(0);
@@ -1399,11 +1511,18 @@ restart:
     case 27: RET(alarm(A(0)));
     case 29: pause(); errno = EINTR; goto err;
     case 30: {
+        /* (a translated program under $GVX_READ_ORIGINALS: its original gets the time
+           too, since that is the file its verifier is checked against) */
+        const char *up = PATH(0);
+        char ob[4096];
+        const char *orig = rt_original_for_read(up, ob, sizeof ob);
         if (A(1)) {
             struct utimbuf u = {.actime = LD32(A(1)), .modtime = LD32(A(1) + 4)};
-            CHK(utime(PATH(0), &u));
+            if (orig != up) utime(orig, &u);
+            CHK(utime(up, &u));
         }
-        CHK(utime(PATH(0), NULL));
+        if (orig != up) utime(orig, NULL);
+        CHK(utime(up, NULL));
     }
     case 33: CHK(access(PATH(0), A(1)));
     case 36: sync(); RET(0);
@@ -1586,7 +1705,8 @@ restart:
             if (tcgetattr(fd, &t) < 0) goto err;
             if (req == 0x540d) put_termios(arg, &t);
             else { /* termio: u16 flags x4, u8 line, u8 cc[8] */
-                ST16(arg, t.c_iflag); ST16(arg + 2, t.c_oflag); ST16(arg + 4, t.c_cflag); ST16(arg + 6, t.c_lflag);
+                ST16(arg, tf_tosol(tf_i, t.c_iflag)); ST16(arg + 2, tf_tosol(tf_o, t.c_oflag));
+                ST16(arg + 4, cflag_tosol(&t)); ST16(arg + 6, tf_tosol(tf_l, t.c_lflag));
                 ST8(arg + 8, 0);
                 for (int i = 0; i < 8; i++) ST8(arg + 9 + i, cc_s2l[i] >= 0 ? t.c_cc[cc_s2l[i]] : 0);
             }
@@ -1597,6 +1717,14 @@ restart:
             if (tcgetattr(fd, &t) < 0) goto err;
             get_termios(arg, &t);
             CHK(tcsetattr(fd, req == 0x540e ? TCSANOW : req == 0x540f ? TCSADRAIN : TCSAFLUSH, &t));
+        }
+        case 0x5402: case 0x5403: case 0x5404: {   /* TCSETA / TCSETAW / TCSETAF (struct termio) */
+            struct termios t;
+            if (tcgetattr(fd, &t) < 0) goto err;
+            set_flags(&t, LDU16(arg), LDU16(arg + 2), LDU16(arg + 4), LDU16(arg + 6));
+            for (int i = 0; i < 8; i++) if (cc_s2l[i] >= 0) t.c_cc[cc_s2l[i]] = LDU8(arg + 9 + i);
+            if (!(t.c_lflag & ICANON)) { t.c_cc[VMIN] = LDU8(arg + 9 + 4); t.c_cc[VTIME] = LDU8(arg + 9 + 5); }
+            CHK(tcsetattr(fd, req == 0x5402 ? TCSANOW : req == 0x5403 ? TCSADRAIN : TCSAFLUSH, &t));
         }
         case 0x5468: {  /* TIOCGWINSZ */
             struct winsize ws;

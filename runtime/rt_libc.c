@@ -118,8 +118,16 @@ static uint32_t t_getcwd(CPU *C)
 {
     char b[4096];
     if (!getcwd(b, sizeof b)) return fail_errno(C, errno);
-    if (strlen(b) + 1 > A(1)) return fail_errno(C, ERANGE);
-    strcpy((char *)G2H(A(0)), b);
+    /* in a relocatable install, the Solaris view: inside the install root, the path below
+       it (the File Service's VCS names files in its verifiers from the working directory) */
+    const char *r = b, *root = getenv("GVX_ROOT");
+    char rr[4096];
+    if (root && *root && realpath(root, rr)) {
+        size_t l = strlen(rr);
+        if (!strncmp(b, rr, l) && (b[l] == '/' || !b[l])) r = b[l] ? b + l : "/";
+    }
+    if (strlen(r) + 1 > A(1)) return fail_errno(C, ERANGE);
+    strcpy((char *)G2H(A(0)), r);
     RETURN(A(0));
 }
 static uint32_t t_time(CPU *C) { time_t t = time(NULL); if (A(0)) ST32(A(0), t); RETURN(t); }

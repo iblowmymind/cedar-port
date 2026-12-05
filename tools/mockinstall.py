@@ -894,7 +894,7 @@ def main():
             ins.log('== SDS (Shared Document Services) skipped (--no-sds)')
         else:
             ins.begin_session(a.cd21, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
-                                              'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
+                                              'scsxroot:/opt/XSoft/SDS/scsx', 'fsvol:/opt/XSoft/SDS/XNSfileServers'])
             ins.ipinstall('install', menu_selection(os.path.join(a.cd21, 'controlfiles/SDS.menu'), ins.log))
 
     if a.stage in ('all', '233'):
@@ -923,7 +923,7 @@ def main():
         ins.ipinstall('upgrade', menu_selection(os.path.join(cd233, 'controlfiles/GVX.menu'), ins.log))
         if not a.no_sds:
             ins.begin_session(cd233, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
-                                             'scsxroot:/export/scsx/scsx', 'fsvol:/export/XNSfileServers'])
+                                             'scsxroot:/opt/XSoft/SDS/scsx', 'fsvol:/opt/XSoft/SDS/XNSfileServers'])
             ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
     ins.log('mock installation finished')
 
