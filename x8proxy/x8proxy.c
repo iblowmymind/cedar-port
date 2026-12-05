@@ -37,6 +37,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/time.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -424,7 +425,15 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
     free(o);
 }
 
-static int trace_req;   /* X8PROXY_TRACE=1: each request (opcode, length, GC function) */
+static int trace_req;   /* X8PROXY_TRACE=1: each request (opcode, length, GC function), event, reply and error, timed */
+static double trace_t0;
+static double trace_now(void)
+{
+    struct timeval tv; gettimeofday(&tv, NULL);
+    double t = tv.tv_sec + tv.tv_usec / 1e6;
+    if (!trace_t0) trace_t0 = t;
+    return t - trace_t0;
+}
 static void handle_request(conn_t *c, uint8_t *q, size_t len)
 {
     uint8_t op = q[0];
@@ -434,7 +443,10 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         uint32_t gcid = (op >= 64 && op <= 77) ? r32(c, q + 8) : (op == 62 || op == 63) ? r32(c, q + 12) : 0;
         gcst_t *g = NULL;
         for (gcst_t *x = c->gcs; gcid && x; x = x->next) if (x->id == gcid) g = x;
-        fprintf(stderr, "x8proxy: req %u len %zu sub %u%s", op, len, q[1], "");
+        fprintf(stderr, "x8proxy: %9.3f req %u seq %u len %zu sub %u", trace_now(), op, (unsigned)(c->seq & 0xffff), len, q[1]);
+        if (len >= 8 && ((op >= 2 && op <= 15) || op == 18 || op == 19 || op == 20 || op == 25 || op == 42))
+            fprintf(stderr, " win %#x", r32(c, q + 4));
+        if (len >= 12 && (op == 18 || op == 19 || op == 20)) fprintf(stderr, " atom %u", r32(c, q + 8));
         if (op == 62 || op == 63) fprintf(stderr, " src %#x (depth %d) dst %#x", r32(c, q + 4), idget(&c->pixdepth, r32(c, q + 4), 8), r32(c, q + 8));
         if (g) fprintf(stderr, " gc %#x func %u fg %u bg %u", gcid, g->func, g->fg, g->bg);
         fputc('\n', stderr);
@@ -687,6 +699,12 @@ static void fix_getimage(conn_t *c, pend_t *p, uint8_t *r, size_t len, buf_t *ou
 static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
 {
     uint16_t seq = r16(c, r + 2);
+    if (trace_req) {
+        if (r[0] == 0) fprintf(stderr, "x8proxy: %9.3f error %u seq %u major %u value %#x\n", trace_now(), r[1], seq, r[10], r32(c, r + 4));
+        else if (r[0] == 1) fprintf(stderr, "x8proxy: %9.3f reply seq %u len %zu\n", trace_now(), seq, len);
+        else fprintf(stderr, "x8proxy: %9.3f event %u%s seq %u win %#x %#x\n", trace_now(), r[0] & 0x7f,
+                     (r[0] & 0x80) ? " (sent)" : "", seq, r32(c, r + 4), r32(c, r + 8));
+    }
     if (r[0] == 0) {   /* error */
         pend_t *p = pend_take(c, seq);
         if (p && p->kind == RP_LOCAL) { bput(&c->cout, p->local, p->nlocal); free(p->local); free(p); return; }
