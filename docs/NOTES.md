@@ -103,7 +103,7 @@ destroying the neighbouring heap zone header (later `VM.WriteProtectFault` at ad
 (`ibm(rs6k-101)` -> `evdev`), and activate.sh adds a block to the gvx wrapper that sets
 `XR_KEYBOARD` when the X server reports Return at keycode 36.
 
-## Milestone: logon screen (docs/logon-option-sheet.png)
+## Milestone: logon screen
 
 With the XNS STREAMS host running (tools/activate.sh starts it), GVX boots through PCR/Cedar,
 loads ~133 application modules natively and shows the Logon Option Sheet.  Also on screen: the
@@ -140,7 +140,7 @@ cache must be (re)filled after newAppls install (tools/modport.py scan).
 
 ## Loader check (Dec 4, 14:40)
 
-docs/loader/*.png: the Application Loader opened from a desktop copy of the Loader icon,
+The Application Loader, opened from a desktop copy of the Loader icon and checked on
 every page (plus the rows page-down skips).  All applications are RUNNING with Auto Run;
 Document Viewer is IDLE by design (the read-only counterpart of the Document Editor).
 Licensing (gvxport.log, gvx.initiator): 19 of 20 checkouts succeed from license.dat with
@@ -183,8 +183,7 @@ to get a standalone workstation.  Three more pieces were needed:
   Wait until the sheet turns read-only, then restart XNS and GVX (the "reboot UNIX" step).
   After the restart, the Clearinghouse log says "Clearinghouse Service functions are now
   available".  The logon `Admin` / administrator password then authenticates against the
-  Clearinghouse (Admin:Home:Xerox), and Directory > Network lists the Xerox organization
-  (docs/clearinghouse-network-directory.png).  Before the Clearinghouse exists, the logon
+  Clearinghouse (Admin:Home:Xerox), and Directory > Network lists the Xerox organization.  Before the Clearinghouse exists, the logon
   falls back to the local workstation account.
 
 ## Intermittent startup crashes: window after a synchronous fault (Dec 4, 17:45)
@@ -216,7 +215,7 @@ restored it.  Crash-rate harness, 12 boots each: before 4 failures in 11, after 
 x8proxy (x8proxy/x8proxy.c) is an X protocol proxy that gives GlobalView an 8-bit
 PseudoColor screen with Sun's colormap (white 0, black 1) on any TrueColor display.
 GlobalView's windows are ordinary windows on the desktop, managed by the user's window
-manager (docs/truecolor-x8proxy.png: Xvfb at depth 24 with mwm).
+manager (tested on Xvfb at depth 24 with mwm).
 - Setup: root depth 8; one PseudoColor visual that reuses the server's root visual id;
   pixmap formats 1 and 8; max request length cut so that PutImage still fits at 32 bpp.
 - Colormaps live in the proxy (Alloc*/Store*/QueryColors).  A request handled locally
