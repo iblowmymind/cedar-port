@@ -286,6 +286,20 @@ int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
         rt_log("XNS ioctl fd %d %#x (ic_cmd %#x, %u bytes) -> rval %d errno %u, %u bytes back", fd, cmd, c, outl,
                (int)p->h.a, p->h.b, p->h.data_len);
     if (p->h.b) { *res = -(int)p->h.b; free_pkt(p); return 1; }
+    if (cmd == 0x530c || cmd == 0x5316) {
+        /* messages the lower stream's head passed up before the link: to the multiplexor */
+        int lfd = (int)arg;
+        struct xpkt *m;
+        while ((m = next_msg(lfd, 1))) {
+            if (m->h.op == X_MSG) {
+                uint32_t cl = m->h.ctl_len > m->coff ? m->h.ctl_len - m->coff : 0;
+                uint32_t dl = m->h.data_len > m->doff ? m->h.data_len - m->doff : 0;
+                send_req(lfd, X_REINJECT, m->h.a, m->h.b, 0, 0, m->ctl + m->coff, cl, m->data + m->doff, dl);
+                if (rt_trace & TR_FILES) rt_log("XNS I_LINK: message (%u+%u bytes) of fd %d handed to the multiplexor", cl, dl, lfd);
+            }
+            free_pkt(m);
+        }
+    }
     switch (cmd) {
     case 0x5308: {
         uint32_t n = p->h.data_len, max = (int32_t)LD32(arg + 8) > 0 ? LD32(arg + 8) : 0;

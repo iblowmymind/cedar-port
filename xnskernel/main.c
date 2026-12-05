@@ -499,6 +499,23 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
     case X_WRITE:
         k_putnext(WRQ(s->head), mk_data(data, h->data_len, M_DATA));
         break;
+    case X_REINJECT: {
+        /* On Solaris a lower stream's head holds what arrived before the link, and the
+           local SPP handshake goes through service queues, so the multiplexor (courmux)
+           is linked before a connection's first data arrives.  Here that data can reach
+           the process first: it gives it back, and it goes up into the multiplexor. */
+        if (!s->linked) break;
+        uint32_t mp = 0;
+        if (h->ctl_len) mp = mk_data(ctl, h->ctl_len, h->a == 2 ? M_PCPROTO : M_PROTO);
+        if (h->data_len || !mp) {
+            uint32_t d = mk_data(data, h->data_len, M_DATA);
+            if (mp) ST32(mp + B_CONT, d); else mp = d;
+        }
+        ST8(mp + B_BAND, h->b);
+        rt_log("xnsk: stream %d: message received before its I_LINK passed to the multiplexor", s->id);
+        k_put(s->head, mp);
+        break;
+    }
     case X_IOCTL:
         do_ioctl(s, h, data);
         break;

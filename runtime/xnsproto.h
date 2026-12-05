@@ -24,6 +24,9 @@ enum {
     X_IOCREPLY,      /* k->c  a=rval b=errno; data = returned payload        */
     X_MSG,           /* k->c  a=kind (0 data, 1 proto, 2 pcproto) b=band    */
     X_ERROR,         /* k->c  a=errno (M_ERROR / M_HANGUP)                   */
+    X_REINJECT,      /* c->k  a=kind b=band; ctl + data: a message the stream head had
+                        passed up before the stream was linked under a multiplexor
+                        (I_LINK), handed to the multiplexor's lower read side    */
 };
 
 struct xmsg {

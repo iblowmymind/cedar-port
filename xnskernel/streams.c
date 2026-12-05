@@ -362,8 +362,23 @@ static void flushq(uint32_t q, int flag)
         mp = nx;
     }
 }
+/* XNSK_MSGTRACE=1: every message put to a queue (module, side, type, size, first bytes) */
+static void msg_trace(uint32_t q, uint32_t mp)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XNSK_MSGTRACE"); on = e && *e && *e != '0'; }
+    if (!on || !mp) return;
+    uint32_t mi = qinfo_minfo(q), nm = mi ? LD32(mi + 4) : 0;
+    uint32_t db = LD32(mp + B_DATAP), rp = LD32(mp + B_RPTR), wp = LD32(mp + B_WPTR);
+    char hex[3 * 24 + 1] = "";
+    uint32_t n = wp > rp ? wp - rp : 0;
+    for (uint32_t i = 0; i < n && i < 24; i++) sprintf(hex + 3 * i, " %02x", LDU8(rp + i));
+    rt_log("xnsk: msg -> %s %s q %08x: type %02x len %u total %u:%s", nm ? gs(nm) : "?",
+           (LD32(q + Q_FLAG) & QREADR) ? "rd" : "wr", q, db ? LDU8(db + DB_TYPE) : 0xff, n, k_msgdsize(mp), hex);
+}
 void k_put(uint32_t q, uint32_t mp)
 {
+    msg_trace(q, mp);
     uint32_t qi = LD32(q + Q_QINFO);
     if (!qi || !LD32(qi + QI_PUTP)) {
         rt_log("xnsk: put to queue %08x without put procedure; message dropped", q);
@@ -455,7 +470,7 @@ static struct mtimer *mt_find(uint32_t mp)
 }
 static void mt_fire(struct mtimer *t)
 {
-    if (rt_trace & TR_FILES) rt_log("xnsk: mi_timer %08x fires to queue %08x", t->mp, t->q);
+    if (rt_trace & TR_SIGNALS) rt_log("xnsk: mi_timer %08x fires to queue %08x", t->mp, t->q);
     t->state = 2;
     t->tid = 0;
     /* Mentat: the expired timer's message is putq()'d, so the queue's service procedure
@@ -715,7 +730,7 @@ K(mi_timer)
         t->state = 3;
     }
     t->tid = add_timer(ms, 0, 0, mp);
-    if (rt_trace & TR_FILES) rt_log("xnsk: mi_timer %08x armed: %d ms (state %d)", mp, ms, t->state);
+    if (rt_trace & TR_SIGNALS) rt_log("xnsk: mi_timer %08x armed: %d ms (state %d)", mp, ms, t->state);
     if (t->state != 3) t->state = 1;
     else t->state = 1;
     RETURN(0);
