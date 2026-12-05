@@ -226,6 +226,7 @@ static uint32_t t_select(CPU *C)
     if (r < 0) return fail_errno(C, errno);
     if (wk >= 0 && FD_ISSET(wk, &s[0])) {
         FD_CLR(wk, &s[0]);
+        rt_sig_wake_hit();
         if (--r == 0) return fail_errno(C, EINTR);
     }
     for (int k = 0; k < 3; k++) {

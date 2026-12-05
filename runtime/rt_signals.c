@@ -17,6 +17,7 @@
 #include "rt.h"
 #include <signal.h>
 #include <fcntl.h>
+#include <time.h>
 #include <sys/resource.h>
 #include <setjmp.h>
 #include <stdlib.h>
@@ -93,6 +94,8 @@ static int wakefd[2] = {-1, -1};
 static void wake_init(void)
 {
     if (wakefd[0] >= 0) { close(wakefd[0]); close(wakefd[1]); wakefd[0] = wakefd[1] = -1; }
+    const char *e = getenv("GVX_WAKE_PIPE");   /* GVX_WAKE_PIPE=0: none (for comparison) */
+    if (e && *e == '0') return;
     int p[2];
     if (pipe(p) < 0) return;
     /* among the runtime's own descriptors, which the guest cannot see (above its soft
@@ -115,6 +118,26 @@ static void wake_init(void)
         fcntl(h[i], F_SETFL, fcntl(h[i], F_GETFL) | O_NONBLOCK);
         wakefd[i] = h[i];
     }
+}
+static volatile int wake_lastsig;   /* the last signal that wrote the pipe (diagnostics) */
+/* stop using the pipe in this process (it misbehaves here: see the log) */
+void rt_sig_wake_disable(const char *why)
+{
+    if (wakefd[0] < 0) return;
+    rt_log("signal wake pipe disabled in this process: %s (last signal %d)", why, wake_lastsig);
+    close(wakefd[0]); close(wakefd[1]);
+    wakefd[0] = wakefd[1] = -1;
+}
+/* a wake-up ended a blocking poll/select: one too many per second means something floods
+   the process with signals, and the waits would turn into a busy loop */
+void rt_sig_wake_hit(void)
+{
+    static struct timespec t0;
+    static int n;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (t.tv_sec != t0.tv_sec) { t0 = t; n = 0; }
+    if (++n > 500) rt_sig_wake_disable("more than 500 wake-ups in a second");
 }
 /* the read end, for a blocking poll/select to wait on too (-1: none); drains it first */
 int rt_sig_wake_fd(void)
@@ -277,7 +300,7 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
     __atomic_or_fetch(&pending[(s - 1) / 32], 1u << ((s - 1) % 32), __ATOMIC_SEQ_CST);
     if (!blocked(s)) {
         C->sigpending = 1;
-        if (wakefd[1] >= 0) { char c = 0; if (write(wakefd[1], &c, 1) < 0) {} }
+        if (wakefd[1] >= 0) { char c = 0; wake_lastsig = s; if (write(wakefd[1], &c, 1) < 0) {} }
     }
     errno = saved_errno;
 }

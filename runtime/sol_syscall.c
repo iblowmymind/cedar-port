@@ -1521,8 +1521,8 @@ int rt_host_exec(const char *p, char **argv, char **envp)
     {
         static const char *const keep[] = {"GVX_ROOT", "GVX_FAKEROOT", "GVX_LOG", "GVX_TRACE", "GVX_READ_ORIGINALS",
                                            "GVX_XNSK_SOCKET", "GVX_INSTALL_ROOT", "GVX_TEST_PAGESIZE",
-                                           "GVX_SHM_ARENA", "GVX_FILE_SHM"};
-        static char kv[10][2048];
+                                           "GVX_SHM_ARENA", "GVX_FILE_SHM", "GVX_WAKE_PIPE"};
+        static char kv[11][2048];
         int n = 0;
         while (envp[n]) n++;
         for (unsigned k = 0; k < sizeof keep / sizeof *keep && n < 500; k++) {
@@ -2252,7 +2252,15 @@ restart:
         }
         int r = host_poll(pf, nf + (wk >= 0), tmo);
         if (r < 0) goto err;
-        if (wk >= 0 && pf[nf].revents) {
+        if (wk >= 0 && (pf[nf].revents & ~POLLIN)) {
+            /* the host reports the pipe itself as bad: stop using it, poll again without */
+            char why[64];
+            snprintf(why, sizeof why, "poll reports revents %#x on it", pf[nf].revents);
+            rt_sig_wake_disable(why);
+            if (r == 1) { r = host_poll(pf, nf, tmo); if (r < 0) goto err; }
+            else r--;
+        } else if (wk >= 0 && pf[nf].revents) {
+            rt_sig_wake_hit();
             r--;
             if (r == 0) { errno = EINTR; goto err; }
         }

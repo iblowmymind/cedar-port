@@ -77,6 +77,8 @@ uint32_t rt_sig_mask_get(int word);
 void rt_sig_mask_set(const uint32_t m[4]);
 void rt_sig_after_fork(void);
 int rt_sig_wake_fd(void);
+void rt_sig_wake_disable(const char *why);
+void rt_sig_wake_hit(void);
 int rt_sig_unmasked_pending(void);
 void rt_sig_pause(void);
 
