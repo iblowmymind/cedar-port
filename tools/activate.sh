@@ -161,6 +161,22 @@ while read t id key mode uid gid n; do
 done
 IPCSEOF
 chmod 755 "$SYS/usr/local/sunos/bin/ipcs"
+# XWSScript and XWSCleanup split ps/ipcs lines with "set $line": on an empty line (macOS's
+# ipcs prints them) that lists every shell variable, into pcr.log and the terminal.
+# "set -- $line" splits the same way and does not.
+python3 - "$ROOT/opt/XSoft/GVX/system/bin/XWSScript" "$ROOT/opt/XSoft/GVX/system/bin/XWSCleanup" <<'SETEOF'
+import os, re, sys
+for p in sys.argv[1:]:
+    if not os.path.isfile(p):
+        continue
+    t = open(p, 'rb').read().decode('latin1')
+    n = re.sub(r'(?m)^(\s*)set \$line\s*$', r'\1set -- $line', t)
+    if n != t:
+        mode = os.stat(p).st_mode & 0o7777
+        os.chmod(p, mode | 0o200)
+        open(p, 'wb').write(n.encode('latin1'))
+        os.chmod(p, mode)
+SETEOF
 
 # Solaris date(1) for translated programs: xnstime -s runs "date mmddHHMM[[cc]yy]" to set
 # the clock from the XNS time service.  The host clock is kept (it is the time source the

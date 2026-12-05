@@ -44,8 +44,29 @@ esac
 sh "$NATIVE/gvx-services.sh" || exit 1
 SYS=; [ "$GVX_INSTALL_MODE" = relocatable ] && SYS=$GVX_INSTALL_ROOT
 cd "${HOME:-/}" 2>/dev/null || cd /
-exec env \
-    SHELL=/bin/csh LANG=C OPENWINHOME=$SYS/usr/openwin \
-    PATH=$SYS/usr/local/sunos/bin:/usr/bin:/bin:/usr/sbin:$SYS/usr/openwin/bin:$OPT/bin \
-    DISPLAY=$DISPLAY GVX_VPS=${GVX_VPS:-1} GVX_LOG=${GVX_LOG:-$OPT/logs/gvxport.log} \
-    /bin/csh -f $OPT/bin/startgvx "$@"
+run_startgvx() {
+    env SHELL=/bin/csh LANG=C OPENWINHOME=$SYS/usr/openwin \
+        PATH=$SYS/usr/local/sunos/bin:/usr/bin:/bin:/usr/sbin:$SYS/usr/openwin/bin:$OPT/bin \
+        DISPLAY=$DISPLAY GVX_VPS=${GVX_VPS:-1} GVX_LOG=${GVX_LOG:-$OPT/logs/gvxport.log} \
+        /bin/csh -f $OPT/bin/startgvx "$@"
+}
+case " $* " in *" -cleanup "*) ;; *)
+    exec env SHELL=/bin/csh LANG=C OPENWINHOME=$SYS/usr/openwin \
+        PATH=$SYS/usr/local/sunos/bin:/usr/bin:/bin:/usr/sbin:$SYS/usr/openwin/bin:$OPT/bin \
+        DISPLAY=$DISPLAY GVX_VPS=${GVX_VPS:-1} GVX_LOG=${GVX_LOG:-$OPT/logs/gvxport.log} \
+        /bin/csh -f $OPT/bin/startgvx "$@" ;;
+esac
+run_startgvx "$@"
+# startgvx -cleanup: Xerox's XWSCleanup kills the processes of the xwssysu account, which
+# GlobalView's processes are not (they are the user's); stop this install's that are left
+# (not the XNS services, which stay up between sessions)
+rc=$?
+re=$(printf '%s' "$OPT" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+for p in "$re/GVX/+system/bin/GVXPackage" "$re/GVX/+bin/gvx\\.initiator" "$re/GVX/+system/bin/XWSScript"; do
+    pkill -TERM -u "$(id -u)" -f "$p" 2>/dev/null
+done
+sleep 2
+for p in "$re/GVX/+system/bin/GVXPackage" "$re/GVX/+bin/gvx\\.initiator" "$re/GVX/+system/bin/XWSScript"; do
+    pkill -KILL -u "$(id -u)" -f "$p" 2>/dev/null
+done
+exit $rc
