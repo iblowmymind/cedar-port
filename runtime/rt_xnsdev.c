@@ -282,9 +282,16 @@ int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
     if (r < 0) { *res = r; return 1; }
     struct xpkt *p = wait_reply(fd, X_IOCREPLY);
     if (!p) { *res = -EIO; return 1; }
-    if (rt_trace & TR_FILES)
-        rt_log("XNS ioctl fd %d %#x (ic_cmd %#x, %u bytes) -> rval %d errno %u, %u bytes back", fd, cmd, c, outl,
-               (int)p->h.a, p->h.b, p->h.data_len);
+    if (rt_trace & TR_FILES) {
+        char hx[3 * 48 + 1] = "", tx[49] = "";
+        const uint8_t *ob = (const uint8_t *)out;
+        for (uint32_t i = 0; ob && i < outl && i < 48; i++) {
+            sprintf(hx + 3 * i, " %02x", ob[i]);
+            tx[i] = ob[i] >= 32 && ob[i] < 127 ? ob[i] : '.'; tx[i + 1] = 0;
+        }
+        rt_log("XNS ioctl fd %d %#x (ic_cmd %#x, %u bytes) -> rval %d errno %u, %u bytes back;%s |%s|", fd, cmd, c, outl,
+               (int)p->h.a, p->h.b, p->h.data_len, hx, tx);
+    }
     if (p->h.b) { *res = -(int)p->h.b; free_pkt(p); return 1; }
     if (cmd == 0x530c || cmd == 0x5316) {
         /* messages the lower stream's head passed up before the link: to the multiplexor */

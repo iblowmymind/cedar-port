@@ -69,7 +69,8 @@ if [ -f $COMM/xnsup.awk ] && { ! grep -q "\"default domain\" \"$XNS_DOMAIN\"" $C
     rm -f $t
 fi
 if [ -x $COMM/xnsup ] && ! pgrep -u $ME -f "$COMM/tihelper" >/dev/null 2>&1; then
-    (cd / && GVX_LOG=$LOGS/xnsup.log detach /bin/csh -f $COMM/xnsup </dev/null >>$LOGS/xnsup.log 2>&1 &)
+    # (GVX_XNSUP_TRACE: runtime tracing for the XNS helpers alone, e.g. syscalls,files)
+    (cd / && GVX_TRACE=${GVX_XNSUP_TRACE:-$GVX_TRACE} GVX_LOG=$LOGS/xnsup.log detach /bin/csh -f $COMM/xnsup </dev/null >>$LOGS/xnsup.log 2>&1 &)
     echo "XNS: xnsup started (domain $XNS_DOMAIN, organization $XNS_ORG; log $LOGS/xnsup.log)"
 fi
 # GVX needs the TI variables tihelper sets (ti_init_info) before it starts
