@@ -22,6 +22,14 @@ void rt_mark(uint32_t a, uint32_t len, int v);
 int rt_is_mapped(uint32_t a, uint32_t len);
 uint32_t rt_find_free(uint32_t len, uint32_t below, uint32_t align);
 void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t off);
+int rt_protect(uint32_t a, uint32_t len, int prot);
+int rt_unmap(uint32_t a, uint32_t len);
+int rt_split_fault(uint32_t ga, uint32_t *nb, int max);
+void rt_split_done(uint32_t ga);
+void rt_force_writable(uint32_t ga);
+void rt_sync_shared(uint32_t a, uint32_t len, int unmap);
+int rt_resolve_split(CPU *C, uint32_t a, uint32_t len, uint32_t resume_pc);
+extern uint32_t rt_hps, rt_gps;   /* host page size; page size the guest is told */
 
 /* control */
 gfn rt_lookup(uint32_t pc);

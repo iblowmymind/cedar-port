@@ -922,7 +922,7 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
         if (fd < 0) { errno = EINVAL; return -1; }
         struct stat st;
         fstat(fd, &st);
-        uint32_t len = ((uint32_t)st.st_size + 0xfff) & ~0xfffu, addr = a2;
+        uint32_t len = ((uint32_t)st.st_size + rt_hps - 1) & ~(rt_hps - 1), addr = a2;
         if (!addr) addr = rt_find_free(len, 0xef000000u, 1 << 16);
         if (a3 & 020000 /*SHM_RND*/) addr &= ~(uint32_t)0xffff;
         void *h = mmap(G2H(addr), len, PROT_READ | ((a3 & 010000) ? 0 : PROT_WRITE), MAP_SHARED | MAP_FIXED, fd, 0);
@@ -1066,7 +1066,8 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
 {
     uint32_t n = C->g[1], r0 = 0, r1 = C->w[1];
     char pbuf0[4096], pbuf1[4096];
-    int e = 0;
+    int e = 0, split_retry = 0;
+restart:
     if (rt_trace & TR_SYSCALLS)
         rt_log("syscall %u %s(%#x, %#x, %#x, %#x, %#x) pc=%08x", n, scname(n), A(0), A(1), A(2), A(3), A(4), pc);
     if (rt_trace & TR_FILES) {
@@ -1090,6 +1091,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     }
     case 1:     /* exit */
         if (rt_trace) rt_log("exit(%d)", SA(0));
+        rt_sync_shared(0, 0xffffffffu, 0);
         fflush(NULL);
         _exit(SA(0));
     case 2: case 143: case 119: {   /* fork, fork1, vfork */
@@ -1147,7 +1149,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     case 17: {  /* brk */
         uint32_t nb = A(0);
         if (nb < rt_brk_start) RET(0);
-        uint32_t newp = (nb + 0x1fff) & ~0x1fffu;
+        uint32_t newp = (nb + rt_gps - 1) & ~(rt_gps - 1);
         if (newp > rt_brk_mapped) {
             for (uint32_t q = rt_brk_mapped; q < newp; q += 4096)
                 if (rt_is_mapped(q, 1)) { errno = ENOMEM; goto err; }
@@ -1254,7 +1256,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
             uint32_t addr = A(2);
             struct shmid_ds ds;
             if (shmctl(SA(1), IPC_STAT, &ds) < 0) goto err;
-            uint32_t len = (ds.shm_segsz + 0xfff) & ~0xfffu;
+            uint32_t len = (ds.shm_segsz + rt_hps - 1) & ~(rt_hps - 1);
             if (!addr) addr = rt_find_free(len, 0xef000000u, 1 << 16);
             if (A(3) & 020000 /*SHM_RND*/) addr &= ~(uint32_t)0xffff;
 #ifdef SHM_REMAP
@@ -1791,7 +1793,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     }
     case 114: { /* mincore */
         unsigned char v[4096];
-        uint32_t len = A(1), np = (len + 8191) / 8192;
+        uint32_t len = A(1), np = (len + rt_gps - 1) / rt_gps;
         for (uint32_t i = 0; i < np; i++) ST8(A(2) + i, 1);
         (void)v;
         RET(0);
@@ -1805,28 +1807,28 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         if (fl & 0x100) { lf |= MAP_ANONYMOUS; fd = -1; }
         uint32_t alen = (len + 0xfff) & ~0xfffu;
         if (!(fl & 0x10)) {
+            alen = (len + rt_hps - 1) & ~(rt_hps - 1);
             /* Solaris treats a non-MAP_FIXED address only as a hint */
-            int free_hint = addr && !(addr & 0xfff) && (uint64_t)addr + alen <= 0xef000000u;
+            int free_hint = addr && !(addr & (rt_hps - 1)) && (uint64_t)addr + alen <= 0xef000000u;
             for (uint32_t q = 0; free_hint && q < alen; q += 4096) if (rt_is_mapped(addr + q, 1)) free_hint = 0;
-            if (!free_hint) addr = rt_find_free(alen, 0xef000000u, 8192);
+            if (!free_hint) addr = rt_find_free(alen, 0xef000000u, rt_gps);
             if (!addr) { errno = ENOMEM; goto err; }
         }
         void *h = rt_map_fixed(addr, alen, prot, lf, fd, (off_t)A(5));
-        if (h == MAP_FAILED) goto err;
+        if (h == MAP_FAILED) {
+            if (rt_trace & TR_MMAP) rt_log("mmap(%08x, %#x, prot %d, flags %#x, fd %d, off %#x) at %08x failed: %s", A(0), len, prot, fl, fd, A(5), addr, strerror(errno));
+            goto err;
+        }
         if (rt_trace & TR_MMAP) rt_log("mmap(%08x, %#x, prot %d, flags %#x, fd %d, off %#x) = %08x", A(0), len, prot, fl, fd, A(5), addr);
         RET((fl & 0x80000000u) ? addr : 0);
     }
     case 116: {
-        uint32_t a = A(0) & ~0xfffu, l = (A(1) + (A(0) & 0xfff) + 0xfff) & ~0xfffu;
         if (rt_trace & TR_MMAP) rt_log("mprotect(%08x, %#x, %d)", A(0), A(1), A(2));
-        CHK(mprotect(G2H(a), l, A(2) & 7));
+        CHK(rt_protect(A(0), A(1), A(2) & 7));
     }
     case 117: {
-        uint32_t l = (A(1) + 0xfff) & ~0xfffu;
         if (rt_trace & TR_MMAP) rt_log("munmap(%08x, %#x)", A(0), A(1));
-        if (mmap(G2H(A(0)), l, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) goto err;
-        rt_mark(A(0), l, 0);
-        RET(0);
+        CHK(rt_unmap(A(0), A(1)));
     }
     case 121: case 122: {
         int cnt = SA(2);
@@ -1868,7 +1870,7 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
         case 3: RET(sysconf(_SC_CHILD_MAX));
         case 4: RET(sysconf(_SC_OPEN_MAX) > 1024 ? 1024 : sysconf(_SC_OPEN_MAX));
         case 5: RET(199506);
-        case 6: RET(8192);
+        case 6: RET(rt_gps);
         case 7: RET(100);
         case 8: RET(4);
         case 10: RET(100);
@@ -1998,6 +2000,17 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
 err:
     e = errno;
 errno_e:
+    /* host pages larger than the guest's: a buffer the guest may write, on a host page a
+       read-only neighbour keeps read-only (see rt_resolve_split); retry once */
+    if (e == EFAULT && rt_hps > 4096 && !split_retry) {
+        int k = 0;
+        for (int i = 0; i < 5; i++) {
+            uint32_t p = A(i), l = A(i + 1);
+            if (p < 0x10000 || !rt_is_mapped(p, 1)) continue;
+            k += rt_resolve_split(C, p, (l && l < (16u << 20)) ? l : 1, pc);
+        }
+        if (k) { split_retry = 1; errno = 0; goto restart; }
+    }
     if (e == EFAULT) rt_log("syscall %u (%s) -> EFAULT (args %#x %#x %#x) at pc %08x", n, scname(n), A(0), A(1), A(2), pc);
     C->w[0] = linux2sol_errno(e);
     icc_set(C, 1);   /* carry = error */

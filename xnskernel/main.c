@@ -679,7 +679,7 @@ static void ether_send_to(const char *path, const uint8_t *f, size_t n)
 }
 static void ether_tx(const uint8_t *dst, uint32_t sap, uint32_t data)
 {
-    if (ether_fd < 0 || !data) return;
+    if (ether_fd < 0 || !data || !memcmp(dst, le_mac, 6)) return;   /* to this host: looped back locally */
     uint8_t f[1600];
     uint32_t n = 14;
     memcpy(f, dst, 6); memcpy(f + 6, le_mac, 6); f[12] = sap >> 8; f[13] = sap;
@@ -858,11 +858,31 @@ static void le_install(void)
     memset(G2H(st), 0, 16);
     ST32(st + ST_RDINIT, rinit); ST32(st + ST_WRINIT, winit);
     kern_add_native_driver("le", st);
-    /* locally administered MAC address derived from the host id */
-    /* (and the user: every user's GlobalView is a host of its own on the segment) */
+    /* A locally administered MAC address: the workstation's XNS host number, which the
+       Clearinghouse records, so it must not change.  It is kept in the install
+       (/opt/XSoft/Comm/hostid.<uid>), made the first time from the host id and the user
+       (every user's GlobalView is a host of its own on the segment); GVX_XNS_HOSTID
+       overrides it. */
     uint32_t h = (uint32_t)gethostid() ^ ((uint32_t)getuid() * 2654435761u);
     const char *mx = getenv("GVX_XNS_HOSTID");
     if (mx && *mx) h = (uint32_t)strtoul(mx, NULL, 16);
+    else {
+        char gp[64], hp[1024], line[64];
+        snprintf(gp, sizeof gp, "/opt/XSoft/Comm/hostid.%u", (unsigned)getuid());
+        const char *path = rt_hpath(gp, hp, sizeof hp);
+        FILE *hf = path ? fopen(path, "r") : NULL;
+        uint32_t saved = 0;
+        if (hf) {
+            if (fgets(line, sizeof line, hf)) saved = (uint32_t)strtoul(line, NULL, 16);
+            fclose(hf);
+        }
+        if (saved) h = saved;
+        else if (path && (hf = fopen(path, "w"))) {
+            fprintf(hf, "%06x\n", h & 0xffffff);
+            fclose(hf);
+            rt_log("xnsk: XNS host number %06x saved in %s", h & 0xffffff, path);
+        }
+    }
     le_mac[0] = 0x02; le_mac[1] = 0x00; le_mac[2] = 0xaa;
     le_mac[3] = h >> 16; le_mac[4] = h >> 8; le_mac[5] = h;
 }

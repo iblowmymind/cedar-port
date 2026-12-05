@@ -36,7 +36,7 @@
 # Each stage is skipped when it has completed before; --force redoes them all.
 set -e
 REPO=$(cd "$(dirname "$0")" && pwd)
-PREFIX=; BIN=; CD21=; CD232=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=; NOLIC=; NOMOD=
+PREFIX=; BIN=; CD21=; CD232=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=; NOLIC=; NOMOD=; STOPAFTER=
 while [ $# -gt 0 ]; do
     case "$1" in
     --prefix) PREFIX=$2; shift ;;
@@ -52,6 +52,7 @@ while [ $# -gt 0 ]; do
     --jobs) JOBS=$2; shift ;;
     --yes|-y) YES=1 ;;
     --force) FORCE=1 ;;
+    --stop-after) STOPAFTER=$2; shift ;;   # (release builds: install = only the Xerox installer)
     -h|--help) sed -n '2,/^set -e/p' "$0" | sed 's/^# \{0,1\}//; /^set -e/d'; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -184,6 +185,7 @@ if ! stage_done install; then
     mark install
     rm -f "$PREFIX/.done-port" "$PREFIX/.done-modules" "$PREFIX/.done-activate"
 fi
+[ "$STOPAFTER" = install ] && { echo "stopped after the installer: $ROOT"; exit 0; }
 
 # ------------------------------------------------------------------ native code
 if ! stage_done port; then
@@ -205,39 +207,12 @@ say "Activating the install"
 GVX_INSTALL_MODE=relocatable GVX_STANDALONE=$STANDALONE sh "$REPO/tools/activate.sh" "$ROOT"
 mark activate
 
-# ------------------------------------------------------------------ the license
-# (the installer copied it; installed again here so that ./install.sh --license FILE on a
-# finished install just installs a license)
-if [ -s "$LICENSE" ]; then
-    mkdir -p "$ROOT/opt/XSoft/License"
-    cp "$LICENSE" "$ROOT/opt/XSoft/License/license.dat" && chmod 644 "$ROOT/opt/XSoft/License/license.dat"
-    echo "license installed: $ROOT/opt/XSoft/License/license.dat"
-else
-    echo "no license installed: GlobalView will not start until you run ./install.sh --license FILE"
-fi
-
-# ------------------------------------------------------------------ the startgvx command
-cat > "$BIN/startgvx" <<EOF
-#!/bin/sh
-# startgvx - start Xerox GlobalView for X (installed in $PREFIX by gvx-port install.sh)
-#   startgvx -cleanup     clear what a crashed GlobalView left behind
-# Environment: GVX_STANDALONE=yes|no, GVX_XNS_DOMAIN, GVX_XNS_ORG, GVX_DISPLAY_MODE
-# (proxy|xephyr|no), GVX_PRINT_ACTION (dialog|save|none), GVX_VPS.
-exec "$ROOT/opt/XSoft/GVX/native/gvx-launch" "\$@"
-EOF
-chmod 755 "$BIN/startgvx"
-say "Done"
+# ------------------------------------------------------------------ license, startgvx
+# (the installer copied the license; installed again here so that ./install.sh --license FILE
+# on a finished install just installs a license)
+HOW="./install.sh --license FILE"
+. "$REPO/tools/finish-install.sh"
+finish_license
+finish_startgvx
 echo "GlobalView is installed in $PREFIX (the build files in $BUILD can be removed)."
-case ":$PATH:" in
-*":$BIN:"*) echo "Start it with: startgvx" ;;
-*)  rc=$HOME/.profile; [ "$OS" = Darwin ] && rc=$HOME/.zprofile
-    line="export PATH=\"$BIN:\$PATH\""
-    a=yes; [ -t 0 ] && [ -z "$YES" ] && { printf 'Add %s to PATH in %s? [yes]: ' "$BIN" "$rc"; read a </dev/tty || a=; a=${a:-yes}; }
-    if [ "$(yesno "$a")" = yes ]; then
-        grep -qF "$line" "$rc" 2>/dev/null || echo "$line" >> "$rc"
-        echo "Added $BIN to PATH in $rc (open a new terminal), then start it with: startgvx"
-    else
-        echo "Start it with: $BIN/startgvx"
-    fi ;;
-esac
 echo "Log on as the administrator you set up during the first start (see docs/NOTES.md)."

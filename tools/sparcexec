@@ -14,8 +14,9 @@ if command -v sha1sum >/dev/null 2>&1; then k=$(sha1sum < "$f" | cut -c1-40); el
 exe=$cache/exec-$k
 log=$cache/exec-build.log   # shared by every user GlobalView runs programs as
 { [ -w "$log" ] || { [ ! -e "$log" ] && [ -w "$cache" ]; }; } || log=/dev/null
-# a translation linked with an older runtime is rebuilt (the runtime is where fixes land)
-stale() { [ ! -x "$exe" ] || [ -n "$(find "$REPO/runtime" -newer "$exe" -name '*.[ch]' 2>/dev/null | head -1)" ]; }
+# a translation linked with an older runtime is rebuilt (the runtime is where fixes land);
+# a prebuilt release (REPO/.prebuilt) keeps the translations it came with
+stale() { [ ! -x "$exe" ] || { [ ! -f "$REPO/.prebuilt" ] && [ -n "$(find "$REPO/runtime" -newer "$exe" -name '*.[ch]' 2>/dev/null | head -1)" ]; }; }
 # the cache directory is sticky: a stale translation owned by another user (GlobalView runs
 # programs as xwssysu, activation as root) cannot be replaced, so build a private one
 if stale && [ -e "$exe" ] && [ ! -O "$exe" ]; then exe=$exe.$(id -u); fi

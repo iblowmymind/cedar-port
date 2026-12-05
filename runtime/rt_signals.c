@@ -49,6 +49,7 @@ static volatile uint32_t pending[2];    /* guest signals pending (bit s-1) */
 static siginfo_t pinfo[NSOLSIG];
 static uint32_t altstack_sp, altstack_size, altstack_flags;   /* guest sigaltstack */
 static int on_altstack;
+static int split_depth;   /* > 0 while neighbours' faults are being delivered (rt_resolve_split) */
 
 #define SOL_SA_ONSTACK 1
 #define SOL_SA_RESETHAND 2
@@ -93,6 +94,9 @@ static void install_host(int s)
     else {
         sa.sa_sigaction = host_handler;
         sa.sa_flags = SA_SIGINFO | SA_ONSTACK | ((acts[s].flags & SOL_SA_RESTART) ? SA_RESTART : 0);
+        /* a fault inside a handler (or while the runtime writes a signal frame) must reach
+           us again: the guest's mask is the runtime's business */
+        if (l == SIGSEGV || l == SIGBUS) sa.sa_flags |= SA_NODEFER;
     }
     /* SEGV/BUS always go through us so faults are diagnosed */
     if ((l == SIGSEGV || l == SIGBUS || l == SIGILL || l == SIGFPE) && acts[s].handler <= 1) {
@@ -165,11 +169,30 @@ static void host_handler(int hs, siginfo_t *si, void *ucv)
                 rt_log("guest fault at wild address %08x near pc %08x (o0 %08x o7 %08x sp %08x)", ga, C->pc, C->w[0], C->w[7], C->w[6]);
                 sigring_dump("wild fault");
             }
-            if (acts[s].handler <= 1)
-                rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", s == 11 ? "SIGSEGV" : "SIGBUS", ga, C->pc);
             uint32_t fpc = C->pc;
             uint32_t *w0 = C->w;
-            uint32_t r = deliver(C, s, si, fpc, ga, 1);
+            uint32_t r = fpc;
+            /* host pages larger than the guest's: a write the guest allows, held up by a
+               read-only neighbour in the same host page (see rt_split_fault) */
+            uint32_t nb[8];
+            int nn = s == 11 ? rt_split_fault(ga, nb, 8) : 0;
+            if (nn) {
+                if (rt_trace & TR_SIGNALS) rt_log("split fault at %08x: %d read-only neighbour(s)", ga, nn > 0 ? nn : 0);
+                if (nn > 0) {
+                    rt_force_writable(ga);
+                    if (!split_depth) {
+                        split_depth++;
+                        for (int i = 0; i < nn && r == fpc; i++)
+                            if (acts[s].handler > 1) r = deliver(C, s, si, fpc, nb[i], 1);
+                        split_depth--;
+                        if (r == fpc) rt_split_done(ga);
+                    }
+                }
+            } else {
+                if (acts[s].handler <= 1)
+                    rt_fatal(C, "unhandled guest %s at address %08x (pc near %08x)", s == 11 ? "SIGSEGV" : "SIGBUS", ga, C->pc);
+                r = deliver(C, s, si, fpc, ga, 1);
+            }
             if (r == fpc) {   /* retry the host access */
                 /* The translated code resumes with its own window pointer (w0), but a
                    handler that resumed through setcontext() rebuilt the context in the
@@ -311,9 +334,47 @@ static void fill_siginfo(uint32_t a, int s, siginfo_t *si, uint32_t fault_addr)
     }
 }
 
+/* Host pages larger than the guest's: before the runtime itself writes guest memory
+ * (a signal frame, a syscall's buffer), a page the guest may write but which is held
+ * read-only by a neighbour gets the neighbours' write faults delivered first, as if the
+ * guest had written it (see rt_split_fault).  Returns the number of pages resolved. */
+int rt_resolve_split(CPU *C, uint32_t a, uint32_t len, uint32_t resume_pc)
+{
+    if (rt_hps <= 4096 || !len || acts[11].handler <= 1) return 0;
+    int done = 0;
+    uint64_t end = (uint64_t)a + len;
+    for (uint64_t q = a & ~0xfffu; q < end; q += 4096) {
+        uint32_t nb[8];
+        int n = rt_split_fault((uint32_t)q, nb, 8);
+        if (n <= 0) continue;
+        /* the page stays writable while the faults are delivered (their frames may be on
+           it); a resolution already under way finishes the job (rt_split_done) */
+        rt_force_writable((uint32_t)q);
+        done++;
+        if (split_depth) continue;
+        split_depth++;
+        siginfo_t si;
+        memset(&si, 0, sizeof si);
+        si.si_signo = SIGSEGV; si.si_code = SEGV_ACCERR;
+        for (int i = 0; i < n; i++) {
+            if (rt_trace & TR_SIGNALS) rt_log("split page %08x: write fault for read-only neighbour %08x", (uint32_t)q, nb[i]);
+            uint32_t r = deliver(C, 11, &si, resume_pc, nb[i], 1);
+            if (r != resume_pc) rt_log("split page %08x: the guest's fault handler for %08x went to %08x", (uint32_t)q, nb[i], r);
+        }
+        split_depth--;
+        rt_split_done((uint32_t)q);
+    }
+    return done;
+}
+
 static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync)
 {
     struct gaction *a = &acts[s];
+    if (rt_hps > 4096) {   /* the frame's pages must be writable before we build it */
+        uint32_t sp0 = C->w[6];
+        if ((a->flags & SOL_SA_ONSTACK) && altstack_sp && !on_altstack && !(altstack_flags & 2)) sp0 = altstack_sp + altstack_size;
+        rt_resolve_split(C, (sp0 - (96 + SI_SIZE + UC_SIZE + 64 + 64)) & ~15u, 96 + SI_SIZE + UC_SIZE + 64 + 64, resume_pc);
+    }
     if (rt_trace & TR_SIGNALS) rt_log("deliver signal %d handler %08x resume %08x o0 %08x sp %08x depth %d", s, a->handler, resume_pc, C->w[0], C->w[6], narmed);
     if (!sync) sigrec('D', s, resume_pc, C->w[0], C->w[7], C->w[6]);
     rt_flush_windows(C);

@@ -298,11 +298,12 @@ class Installer:
             g = self.read_cfg('gvxEntry'); s = self.read_cfg('sdsEntry')
             params = [('xwssysu', 'xwssysg', '775', 'dir', X, xsofttop),
                       ('xwssysu', 'xwssysg', '775', 'dir', X + '/online', g),
-                      ('xwssysu', 'xwssysg', '775', 'lnk', '/online', g),
-                      ('xwssysu', 'xwssysg', '775', 'dir', X + '/nal', s),
-                      ('xwssysu', 'xwssysg', '775', 'lnk', '/nal', s),
-                      ('xwssysu', 'xwssysg', '775', 'dir', '/nal', s),
-                      ('xwssysu', 'xwssysg', '775', 'dir', '/nal/data', '-')]
+                      ('xwssysu', 'xwssysg', '775', 'lnk', '/online', g)]
+            if 'sdsCell' in (self.read_cfg('config') or '').split():
+                params += [('xwssysu', 'xwssysg', '775', 'dir', X + '/nal', s),
+                           ('xwssysu', 'xwssysg', '775', 'lnk', '/nal', s),
+                           ('xwssysu', 'xwssysg', '775', 'dir', '/nal', s),
+                           ('xwssysu', 'xwssysg', '775', 'dir', '/nal/data', '-')]
         elif family == 'SDS':
             mch = '/xws/svc/MCH' if self.exists('/xws/svc/MCH') else '-'
             sds = self.read_cfg('sdsloc'); scsxroot = self.read_cfg('scsxroot') or '/scsx'
@@ -685,10 +686,16 @@ class Installer:
         elif fam == 'LicenseServer':
             self.add_install_dat('package LicenseServer')
         elif fam == 'OnlineHelp':
-            self.add_install_dat('package GVXOnlineHelp')
-            self.add_install_dat('package SDSNAL')
+            # IPinstall.csh: the packages of the cells chosen (SDSNAL: the Shared Document
+            # Services help, only with SDS)
+            cells = (self.read_cfg('config') or 'gvxCell').split()
+            olds = []
+            if 'gvxCell' in cells or 'sdsCell' not in cells:
+                self.add_install_dat('package GVXOnlineHelp'); olds.append('/online')
+            if 'sdsCell' in cells:
+                self.add_install_dat('package SDSNAL'); olds.append('/nal')
             # preinstall_gvxonlinehelp.csh / preinstall_sdsnal.csh: remove old help trees
-            for old in ('/online', '/nal'):
+            for old in olds:
                 if os.path.lexists(self.r(old)):
                     if os.path.islink(self.r(old)):
                         tgt = self.resolve(old)

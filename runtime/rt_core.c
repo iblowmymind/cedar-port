@@ -111,12 +111,32 @@ void rt_fatal(CPU *C, const char *fmt, ...)
 }
 
 /* ------------------------------------------------------------------ address space */
-static uint8_t gmap[1u << 20];   /* per 4 KB host page: 0 free, 1 mapped */
+/* The guest address space is tracked in 4 KB pieces.  Host pages may be larger (16 KB on
+ * Apple silicon) than Solaris' 8 KB pages, which the guest keeps (PCR lays out its own data
+ * by 8 KB pages and write-protects them for its garbage collector's dirty bits).  The
+ * runtime's own mappings are host-aligned; a guest mapping or protection change that covers
+ * part of a host page is emulated: the host page is readable if any of its pieces is, and
+ * writable only if every readable piece is.  A write that faults only because a neighbour
+ * is read-only is turned into write faults on those neighbours (rt_split_fault: the guest's
+ * write barrier unprotects them; a page marked dirty without a write is harmless), then
+ * retried.  GVX_TEST_PAGESIZE=16384 exercises this on any host. */
+static uint8_t gmap[1u << 20];    /* per 4 KB: 0 free, 1 mapped */
+static uint8_t gprot[1u << 20];   /* per 4 KB: the guest's protection (PROT_*) */
+uint32_t rt_hps = 4096, rt_gps = 8192;
+
+static void pagesize_init(void)
+{
+    long p = sysconf(_SC_PAGESIZE);
+    const char *t = getenv("GVX_TEST_PAGESIZE");
+    if (t && atol(t) > p) p = atol(t);
+    rt_hps = p < 4096 ? 4096 : (uint32_t)p;
+    rt_gps = 8192;
+}
 
 void rt_mark(uint32_t a, uint32_t len, int v)
 {
     uint64_t s = a >> 12, e = ((uint64_t)a + len + 4095) >> 12;
-    for (uint64_t p = s; p < e && p < (1u << 20); p++) gmap[p] = (uint8_t)v;
+    for (uint64_t p = s; p < e && p < (1u << 20); p++) { gmap[p] = (uint8_t)v; gprot[p] = v ? PROT_READ | PROT_WRITE : 0; }
 }
 
 int rt_is_mapped(uint32_t a, uint32_t len)
@@ -131,7 +151,8 @@ int rt_is_mapped(uint32_t a, uint32_t len)
 uint32_t rt_find_free(uint32_t len, uint32_t below, uint32_t align)
 {
     if (align < 8192) align = 8192;
-    uint64_t pages = ((uint64_t)len + 4095) >> 12;
+    if (align < rt_hps) align = rt_hps;
+    uint64_t pages = (((uint64_t)len + rt_hps - 1) & ~(uint64_t)(rt_hps - 1)) >> 12;
     uint64_t top = (below & ~(uint64_t)(align - 1));
     while (top >= pages * 4096 + 0x10000000ULL) {
         uint64_t start = (top - pages * 4096) & ~(uint64_t)(align - 1);
@@ -143,12 +164,177 @@ uint32_t rt_find_free(uint32_t len, uint32_t below, uint32_t align)
     return 0;
 }
 
+static void set_prot(uint32_t a, uint32_t len, int prot)
+{
+    uint64_t s = a >> 12, e = ((uint64_t)a + len + 4095) >> 12;
+    for (uint64_t p = s; p < e && p < (1u << 20); p++) gprot[p] = (uint8_t)prot;
+}
+
+/* a host page shared by several guest pieces (guest code never executes from guest
+ * memory, so the host never needs PROT_EXEC) */
+static int hp_prot(uint32_t hp)
+{
+    int r = 0, w = 1;
+    for (uint64_t q = hp; q < (uint64_t)hp + rt_hps; q += 4096)
+        if (gmap[q >> 12] && (gprot[q >> 12] & PROT_READ)) { r = 1; if (!(gprot[q >> 12] & PROT_WRITE)) w = 0; }
+    return r ? PROT_READ | (w ? PROT_WRITE : 0) : 0;
+}
+static void hp_apply(uint32_t hp) { mprotect(G2H(hp), rt_hps, hp_prot(hp)); }
+
+/* a fault at ga that the guest's own protection allows: the read-only neighbours (one
+ * address per guest page) that keep the host page from being writable; 0 = a real fault */
+int rt_split_fault(uint32_t ga, uint32_t *nb, int max)
+{
+    if (rt_hps <= 4096 || !gmap[ga >> 12] || (gprot[ga >> 12] & (PROT_READ | PROT_WRITE)) != (PROT_READ | PROT_WRITE))
+        return 0;
+    uint32_t hp = ga & ~(rt_hps - 1);
+    if (hp_prot(hp) & PROT_WRITE) { hp_apply(hp); return -1; }   /* stale host protection */
+    int n = 0;
+    for (uint64_t q = hp; q < (uint64_t)hp + rt_hps && n < max; q += 4096)
+        if (gmap[q >> 12] && (gprot[q >> 12] & (PROT_READ | PROT_WRITE)) == PROT_READ &&
+            (n == 0 || nb[n - 1] != (uint32_t)(q & ~0x1fffu)))
+            nb[n++] = (uint32_t)(q & ~0x1fffu);
+    return n;
+}
+/* while the runtime delivers the neighbours' faults, the host page stays writable */
+void rt_force_writable(uint32_t ga)
+{
+    mprotect(G2H(ga & ~(rt_hps - 1)), rt_hps, PROT_READ | PROT_WRITE);
+}
+
+/* after the neighbours' faults were delivered: writable now?  If the guest kept a
+ * neighbour read-only, give up that protection rather than fault forever */
+void rt_split_done(uint32_t ga)
+{
+    uint32_t hp = ga & ~(rt_hps - 1);
+    if (hp_prot(hp) & PROT_WRITE) { hp_apply(hp); return; }
+    rt_log("page %08x: a read-only guest page shares a %u-byte host page with a writable one; made writable", ga & ~0x1fffu, rt_hps);
+    for (uint64_t q = hp; q < (uint64_t)hp + rt_hps; q += 4096) if (gmap[q >> 12]) gprot[q >> 12] |= PROT_READ | PROT_WRITE;
+    hp_apply(hp);
+}
+
+/* A writable shared file mapping that covers part of a host page is a copy, written back
+ * to the file by msync, munmap and exit (PCR maps small files this way into memory that
+ * its processes already share, so the copy is shared by them too). */
+static struct { uint32_t a, len; int fd; off_t off; } emu_sh[64];
+static int emu_shared_add(uint32_t a, uint32_t len, int fd, off_t off)
+{
+    for (int i = 0; i < 64; i++)
+        if (!emu_sh[i].len) {
+            /* a descriptor the guest cannot see (above its soft limit: raised meanwhile) */
+            struct rlimit rl, rl0;
+            getrlimit(RLIMIT_NOFILE, &rl0);
+            rl = rl0; rl.rlim_cur = rl.rlim_max;
+            setrlimit(RLIMIT_NOFILE, &rl);
+            int d = fcntl(fd, F_DUPFD_CLOEXEC, RT_RESERVED_FD + 100);
+            setrlimit(RLIMIT_NOFILE, &rl0);
+            if (d < 0) { rt_log("shared file mapping at %08x: %s", a, strerror(errno)); return -1; }
+            struct stat st;
+            uint32_t n = len;
+            if (fstat(d, &st) == 0 && (off_t)st.st_size - off < (off_t)n) n = st.st_size > off ? (uint32_t)(st.st_size - off) : 0;
+            emu_sh[i].a = a; emu_sh[i].len = n; emu_sh[i].fd = d; emu_sh[i].off = off;
+            if (!n) { close(d); emu_sh[i].len = 0; }
+            rt_log("shared file mapping at %08x (%u bytes of the file) emulated by a copy (host page %u bytes)", a, n, rt_hps);
+            return 0;
+        }
+    return -1;
+}
+/* write back the copies overlapping [a, a+len); drop them too if unmap */
+void rt_sync_shared(uint32_t a, uint32_t len, int unmap)
+{
+    for (int i = 0; i < 64; i++) {
+        if (!emu_sh[i].len || (uint64_t)emu_sh[i].a >= (uint64_t)a + len || (uint64_t)emu_sh[i].a + emu_sh[i].len <= a) continue;
+        if (rt_is_mapped(emu_sh[i].a, emu_sh[i].len) &&
+            pwrite(emu_sh[i].fd, G2H(emu_sh[i].a), emu_sh[i].len, emu_sh[i].off) != (ssize_t)emu_sh[i].len)
+            rt_log("shared file mapping at %08x: write-back failed: %s", emu_sh[i].a, strerror(errno));
+        if (unmap) { close(emu_sh[i].fd); emu_sh[i].len = 0; }
+    }
+}
+
 void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t off)
 {
-    void *r = mmap(G2H(a), len, prot, flags | MAP_FIXED, fd, off);
-    if (r == MAP_FAILED) return r;
+    uint32_t m = rt_hps - 1;
+    int hprot = prot & (PROT_READ | PROT_WRITE);
+    if (!((a | len | (uint32_t)off) & m)) {
+        void *r = mmap(G2H(a), len, hprot, flags | MAP_FIXED, fd, off);
+        if (r == MAP_FAILED) return r;
+        rt_mark(a, len, 1);
+        set_prot(a, len, prot);
+        return r;
+    }
+    /* part of a host page: anonymous memory, file contents read in.  A read-only file
+       mapping (shared or not) becomes a copy, writable on the host: protecting it would
+       make its whole host page read-only for the neighbours (a write the program never
+       makes is not worth that).  A writable shared one cannot be emulated. */
+    if (fd >= 0 && (flags & MAP_SHARED) && (prot & PROT_WRITE) && emu_shared_add(a, len, fd, off) < 0) {
+        errno = EINVAL; return MAP_FAILED;
+    }
+    if (fd >= 0) prot |= PROT_READ | PROT_WRITE;
+    a &= ~0xfffu;
+    len = (len + 0xfff) & ~0xfffu;
+    uint64_t lo = a & ~m, hi = ((uint64_t)a + len + m) & ~(uint64_t)m;
+    for (uint64_t hp = lo; hp < hi; hp += rt_hps) {
+        int other = 0;
+        for (uint64_t q = hp; q < hp + rt_hps; q += 4096)
+            if ((q < a || q >= (uint64_t)a + len) && gmap[q >> 12]) other = 1;
+        if (!other) {
+            if (mmap(G2H(hp), rt_hps, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | (flags & MAP_NORESERVE), -1, 0) == MAP_FAILED)
+                return MAP_FAILED;
+        } else {
+            uint64_t s = hp > a ? hp : a, e = hp + rt_hps < (uint64_t)a + len ? hp + rt_hps : (uint64_t)a + len;
+            mprotect(G2H(hp), rt_hps, PROT_READ | PROT_WRITE);
+            memset(G2H((uint32_t)s), 0, e - s);
+        }
+    }
+    if (fd >= 0) {
+        uint32_t done = 0;
+        while (done < len) {
+            ssize_t n = pread(fd, G2H(a + done), len - done, off + done);
+            if (n <= 0) break;
+            done += (uint32_t)n;
+        }
+    }
     rt_mark(a, len, 1);
-    return r;
+    set_prot(a, len, prot);
+    for (uint64_t hp = lo; hp < hi; hp += rt_hps) hp_apply((uint32_t)hp);
+    return G2H(a);
+}
+
+/* mprotect in guest pieces */
+int rt_protect(uint32_t a, uint32_t len, int prot)
+{
+    uint32_t m = rt_hps - 1;
+    len = (len + (a & 0xfff) + 0xfff) & ~0xfffu;
+    a &= ~0xfffu;
+    set_prot(a, len, prot);
+    if (!((a | len) & m)) return mprotect(G2H(a), len, prot & (PROT_READ | PROT_WRITE));
+    uint64_t lo = a & ~m, hi = ((uint64_t)a + len + m) & ~(uint64_t)m;
+    uint64_t in_lo = ((uint64_t)a + m) & ~(uint64_t)m, in_hi = ((uint64_t)a + len) & ~(uint64_t)m;
+    if (in_lo < in_hi && mprotect(G2H((uint32_t)in_lo), in_hi - in_lo, prot & (PROT_READ | PROT_WRITE)) < 0) return -1;
+    for (uint64_t hp = lo; hp < hi; hp += rt_hps)
+        if (hp < in_lo || hp >= in_hi) hp_apply((uint32_t)hp);
+    return 0;
+}
+
+/* munmap in guest pieces: a host page goes when none of it is mapped */
+int rt_unmap(uint32_t a, uint32_t len)
+{
+    uint32_t m = rt_hps - 1;
+    rt_sync_shared(a, len, 1);
+    len = (len + 0xfff) & ~0xfffu;
+    rt_mark(a, len, 0);
+    uint64_t lo = a & ~m, hi = ((uint64_t)a + len + m) & ~(uint64_t)m;
+    for (uint64_t hp = lo; hp < hi; hp += rt_hps) {
+        int any = 0;
+        for (uint64_t q = hp; q < hp + rt_hps; q += 4096) if (gmap[q >> 12]) any = 1;
+        if (!any) {
+            if (mmap(G2H((uint32_t)hp), rt_hps, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
+                return -1;
+        } else {
+            hp_apply((uint32_t)hp);
+        }
+    }
+    return 0;
 }
 
 static void reserve_space(void)
@@ -191,14 +377,26 @@ static void load_image(void)
         uint32_t start = va & ~0x1fffu, end = (va + msz + 0x1fff) & ~0x1fffu;
         if (rt_is_mapped(start, 1)) start += 0x2000;   /* shared page with previous segment */
         if (rt_map_fixed(start, end - start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
-            rt_fatal(NULL, "cannot map segment %08x", va);
+            rt_fatal(NULL, "cannot map segment %08x (host page size %u)", va, rt_hps);
         memcpy(G2H(va), e + off, fsz);
-        if (!(flg & 2)) mprotect(G2H(start), end - start, PROT_READ);
+        if (!(flg & 2)) rt_protect(start, end - start, PROT_READ | PROT_EXEC);
         if (rt_trace & TR_MMAP) rt_log("segment %08x-%08x %c%c%c file %u", va, va + msz, flg & 4 ? 'r' : '-', flg & 2 ? 'w' : '-', flg & 1 ? 'x' : '-', fsz);
         if (va + msz > maxend) maxend = va + msz;
     }
     rt_brk_start = rt_brk_cur = (maxend + 7) & ~7u;
     rt_brk_mapped = (maxend + 0x1fff) & ~0x1fffu;
+    /* text that shares a host page with data is left writable (the program never writes
+       its text, and the data must stay writable without faults) */
+    if (rt_hps > 4096)
+        for (uint64_t hp = 0; hp < maxend; hp += rt_hps) {
+            int w = 0, ro = 0;
+            for (uint64_t q = hp; q < hp + rt_hps; q += 4096)
+                if (gmap[q >> 12]) { if (gprot[q >> 12] & PROT_WRITE) w = 1; else ro = 1; }
+            if (w && ro) {
+                for (uint64_t q = hp; q < hp + rt_hps; q += 4096) if (gmap[q >> 12]) gprot[q >> 12] |= PROT_READ | PROT_WRITE;
+                hp_apply((uint32_t)hp);
+            }
+        }
 }
 
 /* ------------------------------------------------------------------ dispatch */
@@ -618,7 +816,7 @@ static void *guest_main(void *unused)
     for (int i = g_argc - 1; i >= 0; i--) ga[i] = push_str(&sp, g_argv[i]);
     sp &= ~7u;
     /* auxv (type,value) pairs */
-    uint32_t aux[] = {6 /*AT_PAGESZ*/, 8192, 9 /*AT_ENTRY*/, rt_entry_pc, 2008 /*AT_SUN_PLATFORM*/, platform,
+    uint32_t aux[] = {6 /*AT_PAGESZ*/, rt_gps, 9 /*AT_ENTRY*/, rt_entry_pc, 2008 /*AT_SUN_PLATFORM*/, platform,
                       2014 /*AT_SUN_EXECNAME*/, execname, 0, 0};
     int nwords = 1 + g_argc + 1 + envc + 1 + (int)(sizeof aux / 4);
     sp -= nwords * 4;
@@ -668,6 +866,7 @@ int main(int argc, char **argv, char **envp)
     const char *pn = strrchr(argv[0], '/');
     rt_progname = pn ? pn + 1 : argv[0];
     parse_trace();
+    pagesize_init();
     reserve_space();
     load_image();
     g_argc = argc; g_argv = argv; g_envp = envp;
