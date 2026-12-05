@@ -2108,7 +2108,16 @@ restart:
             fl.l_start = (int32_t)LD32(a + 4);
             fl.l_len = (int32_t)LD32(a + 8);
             int lc = cmd == 6 ? F_SETLK : cmd == 7 ? F_SETLKW : F_GETLK;
-            if (fcntl(fd, lc, &fl) < 0) goto err;
+            int lr = fcntl(fd, lc, &fl);
+            if (rt_trace & TR_FILES) {
+                int le = errno;
+                rt_log("fcntl(%d, %s, type %d whence %d start %lld len %lld) = %d%s%s", fd,
+                       cmd == 6 ? "F_SETLK" : cmd == 7 ? "F_SETLKW" : "F_GETLK", t, (int)(short)LDU16(a + 2),
+                       (long long)(int32_t)LD32(a + 4), (long long)(int32_t)LD32(a + 8), lr,
+                       lr < 0 ? " errno " : "", lr < 0 ? strerror(le) : "");
+                errno = le;
+            }
+            if (lr < 0) goto err;
             if (lc == F_GETLK) {
                 ST16(a, fl.l_type == F_RDLCK ? 1 : fl.l_type == F_WRLCK ? 2 : 3);
                 ST16(a + 2, fl.l_whence); ST32(a + 4, fl.l_start); ST32(a + 8, fl.l_len);
@@ -2501,6 +2510,9 @@ errno_e:
     C->w[0] = linux2sol_errno(e);
     icc_set(C, 1);   /* carry = error */
     if (rt_trace & TR_SYSCALLS) rt_log("  -> error %d (sol %d)", e, C->w[0]);
+    else if ((rt_trace & TR_FILES) && e != EAGAIN && e != EINTR && e != ENOENT)
+        rt_log("syscall %u (%s) failed: %s (sol errno %d) (args %#x %#x %#x) at pc %08x",
+               n, scname(n), strerror(e), C->w[0], A(0), A(1), A(2), pc);
     return pc + 4;
 ok:
     C->w[0] = r0;
