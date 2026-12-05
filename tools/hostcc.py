@@ -40,6 +40,18 @@ def x11_libs():
     return ['-lX11']
 
 
+def xau_flags():
+    """Compile and link flags for libXau (x8proxy reads X authority files with it)."""
+    if shutil.which('pkg-config'):
+        r = subprocess.run(['pkg-config', '--cflags', '--libs', 'xau'], capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.split()
+    for d in ('/opt/X11', '/opt/homebrew/opt/libxau', '/opt/homebrew', '/usr/local/opt/libxau', '/usr/local'):
+        if os.path.exists(os.path.join(d, 'include/X11/Xauth.h')):
+            return ['-I', os.path.join(d, 'include'), '-L', os.path.join(d, 'lib'), '-lXau']
+    return ['-lXau']
+
+
 def exe_ldflags():
     """Link flags for a translated executable (modules resolve runtime symbols from it)."""
     libs = ['-lm'] + x11_libs()
@@ -64,3 +76,9 @@ def image_asm(elf_path):
                 f'.incbin "{p}"\n_rt_image_end:\n')
     return ('.section .rodata\n.balign 64\n.globl rt_image\n.globl rt_image_end\nrt_image:\n'
             f'.incbin "{p}"\nrt_image_end:\n.section .note.GNU-stack,"",@progbits\n')
+
+
+if __name__ == '__main__':   # hostcc.py x11|xau: flags for shell scripts
+    import sys
+    what = sys.argv[1] if len(sys.argv) > 1 else 'x11'
+    print(' '.join(x11_cflags() + x11_libs() if what == 'x11' else xau_flags()))

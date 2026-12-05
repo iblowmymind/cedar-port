@@ -245,8 +245,8 @@ GVXW="$ROOT/opt/XSoft/GVX/bin/gvx"
 # the user's desktop.  GVX_DISPLAY_MODE=xephyr uses a nested Xephyr screen instead, =no
 # leaves $DISPLAY alone.
 if [ -f "$REPO/x8proxy/x8proxy.c" ] && { [ ! -x "$NATIVE/x8proxy" ] || [ "$REPO/x8proxy/x8proxy.c" -nt "$NATIVE/x8proxy" ]; }; then
-    XF=$(python3 -c "import sys; sys.path.insert(0, '$REPO/tools'); import hostcc; print(' '.join(hostcc.x11_cflags()), ' '.join(hostcc.x11_libs()).replace('-lX11', ''))")
-    ${CC:-cc} -O2 -o "$NATIVE/x8proxy" "$REPO/x8proxy/x8proxy.c" $XF -lXau || echo "warning: x8proxy did not build (needs a C compiler and libXau)"
+    XF="$(python3 "$REPO/tools/hostcc.py" x11) $(python3 "$REPO/tools/hostcc.py" xau)"
+    ${CC:-cc} -O2 -o "$NATIVE/x8proxy" "$REPO/x8proxy/x8proxy.c" $XF || echo "warning: x8proxy did not build (needs a C compiler and libXau)"
 fi
 inst "$REPO/tools/gvx-display.sh" "$NATIVE/gvx-display.sh" 644
 inst "$REPO/tools/gvx-services.sh" "$NATIVE/gvx-services.sh"

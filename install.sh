@@ -120,10 +120,12 @@ if [ -n "$miss" ]; then
     die "install the missing programs and run install.sh again"
 fi
 # the X11 development files (Xlib for the runtime, libXau for x8proxy)
-XF=$(python3 -c "import sys; sys.path.insert(0, '$REPO/tools'); import hostcc; print(' '.join(hostcc.x11_cflags() + hostcc.x11_libs()))")
+XF="$(python3 "$REPO/tools/hostcc.py" x11) $(python3 "$REPO/tools/hostcc.py" xau)"
 printf '#include <X11/Xlib.h>\n#include <X11/Xauth.h>\nint main(void){return XOpenDisplay(0)==0 && XauFileName()==0;}\n' > "$BUILD/x11test.c"
-$CC -o "$BUILD/x11test" "$BUILD/x11test.c" $XF -lXau >/dev/null 2>&1 ||
+if ! $CC -o "$BUILD/x11test" "$BUILD/x11test.c" $XF > "$BUILD/x11test.log" 2>&1; then
+    cat "$BUILD/x11test.log" >&2
     die "cannot build against X11 (Xlib, libXau development files; on macOS install XQuartz)"
+fi
 export CC
 
 # ------------------------------------------------------------------ the CDs
