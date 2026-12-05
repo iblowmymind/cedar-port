@@ -46,9 +46,11 @@ jobs:
             sudo apt-get update -q
             sudo apt-get install -yq clang csh libarchive-tools x11-utils x11-xserver-utils libx11-dev libxau-dev zip
           else
-            brew install libx11 libxau pkg-config
+            # XQuartz's X11 libraries (in /opt/X11, where users have them), not Homebrew's
+            brew install pkg-config
             brew install --cask xquartz
             echo /opt/X11/bin >> "$GITHUB_PATH"
+            echo PKG_CONFIG_PATH=/opt/X11/lib/pkgconfig >> "$GITHUB_ENV"
           fi
 
       - name: Cache the GlobalView CDs
@@ -115,6 +117,12 @@ jobs:
           "$d"/GlobalView-*/setup.sh --yes --no-license --sds yes --prefix "$d/inst2" --bin "$d/bin2"
           test -e "$d/inst2/root/opt/XSoft/SDS"
           file "$d/inst2/root/opt/XSoft/GVX/system/bin/GVXPackage"
+          # the programs need nothing a user's machine may lack
+          if [ "$RUNNER_OS" = macOS ]; then
+            ! otool -L "$d/inst2/root/opt/XSoft/GVX/system/bin/GVXPackage" "$d/inst2/root/opt/XSoft/GVX/native/x8proxy" | grep -E "homebrew|/usr/local/(opt|Cellar)"
+          else
+            ! ldd "$d/inst2/root/opt/XSoft/GVX/system/bin/GVXPackage" | grep -E "not found|quadmath"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

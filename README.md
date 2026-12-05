@@ -9,7 +9,25 @@ emulator: a small runtime (`runtime/`) provides the Solaris system calls, signal
 and XNS networking (`xnskernel/`), and the original Xerox installer is re-enacted from the
 CD-ROMs.
 
-## Installing
+## Installing a prebuilt release
+
+The [Releases](https://github.com/iblowmymind/gvx-port/releases) page has GlobalView
+already translated for Linux x86-64 and macOS arm64 (Apple silicon).  No compiler is needed:
+
+```sh
+unzip GlobalView-<version>-<platform>.zip
+cd GlobalView-<version>-<platform>
+./setup.sh
+```
+
+`setup.sh` asks where to install (default `~/GlobalView`), whether to install **Shared
+Document Services**, whether this is a **standalone** workstation, and for your GlobalView
+**license file** (`license.dat`; none is included).  It then puts `startgvx` on your PATH.
+`./setup.sh --license FILE` on a finished install only installs a license.  The first start
+creates GlobalView's file system and installs the applications into it (a few minutes),
+as a new GlobalView installation does.
+
+## Installing from source
 
 You need the GlobalView CD-ROMs (the installer downloads the 2.1, 2.3.2 and 2.3.3 images
 from bitsavers if you do not have them) and a GlobalView **license file** (`license.dat`).

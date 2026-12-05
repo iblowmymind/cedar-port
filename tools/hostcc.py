@@ -57,7 +57,18 @@ def exe_ldflags():
     libs = ['-lm'] + x11_libs()
     if MACOS:
         return ['-Wl,-export_dynamic'] + libs
-    q = ['-lquadmath'] if ARCH in ('x86_64', 'AMD64') else []
+    q = []
+    if ARCH in ('x86_64', 'AMD64'):
+        # linked in, when the static library is there: a prebuilt release must not need
+        # libquadmath on the user's machine
+        q = ['-lquadmath']
+        for cc in (os.environ.get('CC'), 'cc', 'gcc', 'clang'):
+            if cc and shutil.which(cc):
+                r = subprocess.run([cc, '-print-file-name=libquadmath.a'], capture_output=True, text=True)
+                p = r.stdout.strip()
+                if r.returncode == 0 and os.path.isabs(p) and os.path.exists(p):
+                    q = [p]
+                    break
     return ['-rdynamic'] + libs + q + ['-ldl']
 
 
