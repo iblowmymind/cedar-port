@@ -1,0 +1,79 @@
+# Full GlobalView build on macOS with install.sh (no license: GlobalView itself is not
+# started), then smoke tests of the installed native programs: the license tools, the XNS
+# services (xnskernel, xnsstart, tihelper) and startgvx -cleanup.  The logs are uploaded.
+name: macos-full
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: 'JSON list of runners'
+        default: '["macos-15"]'
+  push:
+    branches: [feature/wonderful-lovelace-1sexh1]
+    paths: ['.github/workflows/macos-full.yml']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event.inputs.runners || '["macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: XQuartz and the X11 development files
+        run: |
+          brew install libx11 libxau pkg-config
+          brew install --cask xquartz
+          echo /opt/X11/bin >> "$GITHUB_PATH"
+          sysctl -n hw.ncpu machdep.cpu.brand_string || true
+
+      - name: Cache the GlobalView CDs
+        uses: actions/cache@v4
+        with:
+          path: media
+          key: gvx-media-v1
+
+      - name: Fetch the GlobalView CDs from bitsavers
+        run: |
+          mkdir -p media
+          for f in 600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz GVX_2.3.2_19980721.iso.gz GVX_2.3.3_19990422.iso.gz; do
+            [ -s media/$f ] && continue
+            for m in https://bitsavers.trailing-edge.com https://bitsavers.org http://www.bitsavers.org; do
+              curl -fL --retry 3 -o media/$f "$m/bits/Xerox/XSoft/GVX/$f" && break
+            done
+          done
+          ls -la media
+
+      - name: install.sh
+        run: |
+          ./install.sh --yes --no-license --no-modules --prefix "$HOME/GlobalView" --bin "$HOME/bin" \
+            --cd21 media/600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz \
+            --cd232 media/GVX_2.3.2_19980721.iso.gz --cd233 media/GVX_2.3.3_19990422.iso.gz
+          du -sh "$HOME/GlobalView/root"
+
+      - name: Smoke tests
+        run: |
+          R=$HOME/GlobalView/root/opt/XSoft
+          set -x
+          file "$R/GVX/system/bin/GVXPackage" "$R/GVX/bin/gvx.initiator" "$R/GVX/native/xnskernel" "$R/GVX/native/x8proxy"
+          . "$R/GVX/native/gvx-env.sh"
+          "$R/License/lmhostid" || true
+          sh "$R/GVX/native/gvx-services.sh"
+          pgrep -fl "xnskernel|tihelper|xnsstart" || true
+          Xvfb :5 -screen 0 1280x1024x24 -nolisten tcp & sleep 3
+          DISPLAY=:5 "$HOME/bin/startgvx" -cleanup < /dev/null || true
+          DISPLAY=:5 "$HOME/bin/startgvx" < /dev/null; echo "startgvx without a license: exit status $?"
+          pgrep -fl tihelper
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.os }}
+          path: |
+            ~/GlobalView/root/opt/XSoft/logs
+            ~/GlobalView/build/mockinstall.out
+            ~/GlobalView/root/opt/XSoft/GVX/native/exec-build.log
