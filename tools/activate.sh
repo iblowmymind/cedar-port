@@ -71,16 +71,10 @@ else
     [ -e "$ROOT/opt/XSoft/GVX/msfilters" ] && ln -sfn opt/XSoft/GVX/msfilters "$ROOT/wfw"
     [ -e "$ROOT/opt/XSoft/online" ] && ln -sfn opt/XSoft/online "$ROOT/online"
     [ -e "$ROOT/opt/XSoft/nal" ] && ln -sfn opt/XSoft/nal "$ROOT/nal"
-    # GlobalView runs as the installing user: give it an entry in the install's passwd and
-    # group files (the overlay shows them to GlobalView instead of the host's); switching to
-    # xwssysu then succeeds without effect (rt_priv_ok in the runtime)
-    mkdir -p "$ROOT/etc"
-    touch "$ROOT/etc/passwd" "$ROOT/etc/group"
-    u=$(id -un); uid=$(id -u); gid=$(id -g); g=$(id -gn 2>/dev/null || echo users)
-    grep -q "^$u:" "$ROOT/etc/passwd" || echo "$u:x:$uid:$gid:GlobalView user:${HOME:-/tmp}:/bin/csh" >> "$ROOT/etc/passwd"
-    grep -q "^$g:" "$ROOT/etc/group" || echo "$g::$gid:$u" >> "$ROOT/etc/group"
-    grep -q "^xwssysu:" "$ROOT/etc/passwd" || echo "xwssysu:x:26784:26784:GVX_User:/tmp:/bin/csh" >> "$ROOT/etc/passwd"
-    grep -q "^xwssysg:" "$ROOT/etc/group" || echo "xwssysg::26784:" >> "$ROOT/etc/group"
+    # (GlobalView's /etc/passwd and /etc/group are synthesized by the runtime: the Solaris
+    # and GlobalView accounts, xwssysu/xwssysg included, plus the invoking user and group;
+    # files left here by older activations are not used)
+    rm -f "$ROOT/etc/passwd" "$ROOT/etc/group"
 fi
 
 # ------------------------------------------------------------------ Solaris commands

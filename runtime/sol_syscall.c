@@ -38,6 +38,7 @@
 #endif
 #include <ifaddrs.h>
 #include <grp.h>
+#include <pwd.h>
 
 uint32_t sol_sigaction(CPU *C, int s, uint32_t act, uint32_t oact);
 uint32_t sol_sigaltstack(CPU *C, uint32_t ss, uint32_t oss);
@@ -431,9 +432,105 @@ static const char *overlay(const char *p, char *buf, size_t n)
     return p;
 }
 
+/* ------------------------------------------------------------------ accounts */
+/* GlobalView's account database (/etc/passwd, /etc/group) is synthesized, the same in
+   every GVX process: a fixed Solaris 2.6 / GlobalView set (root, the system accounts,
+   xwssysu/xwssysg: the XWS special user and group gvx.initiator requires) plus the
+   invoking host user and primary group.  The host's own databases are not consulted
+   (macOS keeps its accounts in Open Directory; a Linux host has no xwssysu).  The host
+   user's entries replace fixed ones with the same name or number (macOS: staff = 20). */
+static const char *const fixed_passwd[] = {
+    "root:x:0:1:Super-User:/:/sbin/sh",
+    "daemon:x:1:1::/:",
+    "bin:x:2:2::/usr/bin:",
+    "sys:x:3:3::/:",
+    "adm:x:4:4:Admin:/var/adm:",
+    "lp:x:71:8:Line Printer Admin:/usr/spool/lp:",
+    "uucp:x:5:5:uucp Admin:/usr/lib/uucp:",
+    "nuucp:x:9:9:uucp Admin:/var/spool/uucppublic:/usr/lib/uucp/uucico",
+    "listen:x:37:4:Network Admin:/usr/net/nls:",
+    "nobody:x:60001:60001:Nobody:/:",
+    "noaccess:x:60002:60002:No Access User:/:",
+    "nobody4:x:65534:65534:SunOS 4.x Nobody:/:",
+    "xwssysu:x:26784:26784:GVX_User:/tmp:/bin/csh",
+};
+static const char *const fixed_group[] = {
+    "root::0:root", "other::1:", "bin::2:root,bin,daemon", "sys::3:root,bin,sys,adm",
+    "adm::4:root,adm,daemon", "uucp::5:root,uucp", "mail::6:root", "tty::7:root,tty,adm",
+    "lp::8:root,lp,adm", "nuucp::9:root,nuucp", "staff::10:", "daemon::12:root,daemon",
+    "sysadmin::14:", "nobody::60001:", "noaccess::60002:", "nogroup::65534:", "xwssysg::26784:",
+};
+static char acct_passwd[4096], acct_group[4096];
+static int field_eq(const char *line, int idx, const char *v)
+{
+    for (int i = 0; i < idx && line; i++) { line = strchr(line, ':'); if (line) line++; }
+    if (!line) return 0;
+    size_t l = strcspn(line, ":");
+    return strlen(v) == l && !strncmp(line, v, l);
+}
+static void acct_build(void)
+{
+    if (acct_passwd[0]) return;
+    uid_t uid = getuid(); gid_t gid = getgid();
+    char uname[64], gname[64], us[16], gs[16], home[512];
+    struct passwd *pw = getpwuid(uid);
+    struct group *gr = getgrgid(gid);
+    snprintf(uname, sizeof uname, "%s", pw && pw->pw_name && *pw->pw_name ? pw->pw_name : "user");
+    snprintf(gname, sizeof gname, "%s", gr && gr->gr_name && *gr->gr_name ? gr->gr_name : "users");
+    if (uid != 0 && !strcmp(uname, "root")) snprintf(uname, sizeof uname, "user%u", (unsigned)uid);
+    const char *h = getenv("HOME");
+    snprintf(home, sizeof home, "%s", h && *h ? h : pw && pw->pw_dir ? pw->pw_dir : "/tmp");
+    snprintf(us, sizeof us, "%u", (unsigned)uid); snprintf(gs, sizeof gs, "%u", (unsigned)gid);
+    size_t o = 0;
+    for (unsigned i = 0; i < sizeof fixed_passwd / sizeof *fixed_passwd; i++) {
+        const char *l = fixed_passwd[i];
+        if (field_eq(l, 0, uname) || field_eq(l, 2, us)) continue;
+        o += snprintf(acct_passwd + o, sizeof acct_passwd - o, "%s\n", l);
+    }
+    snprintf(acct_passwd + o, sizeof acct_passwd - o, "%s:x:%s:%s:GlobalView user:%s:/bin/csh\n", uname, us, gs, home);
+    o = 0;
+    for (unsigned i = 0; i < sizeof fixed_group / sizeof *fixed_group; i++) {
+        const char *l = fixed_group[i];
+        if (field_eq(l, 0, gname) || field_eq(l, 2, gs)) continue;
+        o += snprintf(acct_group + o, sizeof acct_group - o, "%s\n", l);
+    }
+    snprintf(acct_group + o, sizeof acct_group - o, "%s::%s:%s\n", gname, gs, uname);
+}
+const char *rt_accounts(int group) { acct_build(); return group ? acct_group : acct_passwd; }
+/* the database as a file (for programs that read /etc/passwd themselves): kept per host
+   user in the temporary directory, rewritten when its content differs */
+static const char *acct_file(int group)
+{
+    static char path[2][512];
+    if (path[group][0]) return path[group];
+    const char *data = rt_accounts(group);
+    const char *td = getenv("TMPDIR");
+    char dir[400];
+    snprintf(dir, sizeof dir, "%s/.gvx-accounts-%u", td && *td ? td : "/tmp", (unsigned)getuid());
+    mkdir(dir, 0755);
+    snprintf(path[group], sizeof path[group], "%s/%s", dir, group ? "group" : "passwd");
+    char old[4096];
+    int fd = open(path[group], O_RDONLY);
+    ssize_t r = fd >= 0 ? read(fd, old, sizeof old - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (r < 0 || (size_t)r != strlen(data) || memcmp(old, data, (size_t)r)) {
+        char tmp[600];
+        snprintf(tmp, sizeof tmp, "%s.%d", path[group], (int)getpid());
+        fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            if (write(fd, data, strlen(data)) < 0) { /* reported by the reader */ }
+            close(fd);
+            rename(tmp, path[group]);
+        }
+    }
+    return path[group];
+}
+
 /* a Solaris path (host string) -> the host path to use */
 const char *rt_hpath(const char *p, char *buf, size_t n)
 {
+    if (!strcmp(p, "/etc/passwd")) return acct_file(0);
+    if (!strcmp(p, "/etc/group")) return acct_file(1);
     /* Solaris file locations that differ on the host */
     static const struct { const char *sol, *lin; } remap[] = {
         {"/usr/share/lib/zoneinfo/", "/usr/share/zoneinfo/"},

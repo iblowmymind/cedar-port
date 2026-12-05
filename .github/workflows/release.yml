@@ -91,7 +91,7 @@ jobs:
           (cd "$P" && tar cf - --exclude=root/cdrom --exclude=root/.sparc-originals \
               --exclude=root/opt/XSoft/GVX/system/ns --exclude='root/opt/XSoft/logs/*' root) | (cd "$D" && tar xpf -)
           [ ! -e "$D/root/opt/XSoft/GVX/system/ns" ] || { echo "an NS volume is in the build"; exit 1; }
-          sed -i.bak "/^$(id -un):/d" "$D/root/etc/passwd" "$D/root/etc/group" && rm -f "$D"/root/etc/*.bak
+          rm -f "$D/root/etc/passwd" "$D/root/etc/group"   # (synthesized by the runtime)
           rm -f "$D/root/opt/XSoft/License/license.dat" "$D"/root/opt/XSoft/Comm/hostid.*
           # the tools setup.sh and the installed GlobalView use (no x8proxy source: it is prebuilt)
           cp -R tools translator runtime xnskernel docs README.md "$D/gvx-port/"

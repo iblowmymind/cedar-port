@@ -711,18 +711,58 @@ static uint32_t put_passwd(struct passwd *p)
     ST32(pw_buf + 28, gstrdup(p->pw_dir)); ST32(pw_buf + 32, gstrdup(p->pw_shell));
     return pw_buf;
 }
-static uint32_t t_getpwnam(CPU *C) { RETURN(put_passwd(getpwnam(gstr(A(0))))); }
-static uint32_t t_getpwuid(CPU *C) { RETURN(put_passwd(getpwuid(A(0)))); }
+/* the synthesized account database (rt_accounts, sol_syscall.c): one line split at ':'
+   into at most 7 fields; key matches field kf (name 0, number 2) */
+static int acct_find(int group, int kf, const char *key, char f[7][256])
+{
+    const char *d = rt_accounts(group);
+    while (*d) {
+        const char *e = strchr(d, '\n');
+        size_t l = e ? (size_t)(e - d) : strlen(d);
+        char line[1024];
+        snprintf(line, sizeof line, "%.*s", (int)l, d);
+        int nf = 0;
+        char *q = line;
+        for (; nf < 7; nf++) {
+            char *c = strchr(q, ':');
+            if (c) *c = 0;
+            snprintf(f[nf], 256, "%s", q);
+            if (!c) { nf++; break; }
+            q = c + 1;
+        }
+        for (int i = nf; i < 7; i++) f[i][0] = 0;
+        if (!strcmp(f[kf], key)) return 1;
+        if (!e) break;
+        d = e + 1;
+    }
+    return 0;
+}
+static uint32_t put_pwfields(char f[7][256])
+{
+    struct passwd p = {0};
+    p.pw_name = f[0]; p.pw_passwd = f[1]; p.pw_uid = (uid_t)strtoul(f[2], NULL, 10);
+    p.pw_gid = (gid_t)strtoul(f[3], NULL, 10); p.pw_gecos = f[4]; p.pw_dir = f[5]; p.pw_shell = f[6];
+    return put_passwd(&p);
+}
+static uint32_t t_getpwnam(CPU *C) { char f[7][256]; RETURN(acct_find(0, 0, gstr(A(0)), f) ? put_pwfields(f) : 0); }
+static uint32_t t_getpwuid(CPU *C)
+{
+    char f[7][256], k[16];
+    snprintf(k, sizeof k, "%u", A(0));
+    RETURN(acct_find(0, 2, k, f) ? put_pwfields(f) : 0);
+}
 static uint32_t t_getgrgid(CPU *C)
 {
-    struct group *g = getgrgid(A(0));
-    if (!g) RETURN(0);
+    char f[7][256], k[16];
+    snprintf(k, sizeof k, "%u", A(0));
+    if (!acct_find(1, 2, k, f)) RETURN(0);
     if (!gr_buf) gr_buf = rt_gmalloc(16);
-    int n = 0; while (g->gr_mem[n]) n++;
+    char *mems[64]; int n = 0;
+    for (char *t = strtok(f[3], ","); t && n < 63; t = strtok(NULL, ",")) mems[n++] = t;
     uint32_t mem = rt_gmalloc(4 * (n + 1));
-    for (int i = 0; i < n; i++) ST32(mem + 4 * i, gstrdup(g->gr_mem[i]));
+    for (int i = 0; i < n; i++) ST32(mem + 4 * i, gstrdup(mems[i]));
     ST32(mem + 4 * n, 0);
-    ST32(gr_buf, gstrdup(g->gr_name)); ST32(gr_buf + 4, gstrdup("")); ST32(gr_buf + 8, g->gr_gid); ST32(gr_buf + 12, mem);
+    ST32(gr_buf, gstrdup(f[0])); ST32(gr_buf + 4, gstrdup("")); ST32(gr_buf + 8, (uint32_t)strtoul(f[2], NULL, 10)); ST32(gr_buf + 12, mem);
     RETURN(gr_buf);
 }
 static uint32_t t_gethostname(CPU *C)
