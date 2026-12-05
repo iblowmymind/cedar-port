@@ -196,6 +196,7 @@ if [ -z "$NOMOD" ] && ! stage_done modules; then
     say "Translating the application modules (the longest step)"
     dirs="$ROOT/opt/XSoft/GVX/system/ns"; [ -d "$ROOT/opt/XSoft/GVX/newAppls" ] && dirs="$dirs $ROOT/opt/XSoft/GVX/newAppls"
     python3 "$REPO/tools/modport.py" scan --cache "$ROOT/opt/XSoft/GVX/native" $dirs | tail -3
+    python3 "$REPO/tools/prebuild_ns.py" "$ROOT" --jobs "$JOBS" | grep -v '^   ' || true
     mark modules
 fi
 
