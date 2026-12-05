@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <dirent.h>
 #include <signal.h>
 #include <termios.h>
@@ -930,6 +931,47 @@ static void put_statvfs(uint32_t a, struct statvfs *v)
     strcpy((char *)G2H(a + 36), "ufs");
     ST32(a + 52, (uint32_t)v->f_flag);
     ST32(a + 56, (uint32_t)v->f_namemax);
+}
+
+/* poll(2) for the host.  macOS's poll() does not support devices ("BUGS" in its manual):
+   for a terminal or /dev/null -- GlobalView's standard input -- it reports POLLNVAL instead
+   of readiness, so a set with a character device in it is polled with select() there. */
+static int host_poll(struct pollfd *pf, int nf, int timeout)
+{
+#if HOST_MACOS
+    int chr = 0, maxfd = -1;
+    for (int i = 0; i < nf; i++) {
+        struct stat st;
+        if (pf[i].fd < 0) continue;
+        if (pf[i].fd >= FD_SETSIZE) return poll(pf, nf, timeout);
+        if (fstat(pf[i].fd, &st) == 0 && S_ISCHR(st.st_mode)) chr = 1;
+        if (pf[i].fd > maxfd) maxfd = pf[i].fd;
+    }
+    if (chr) {
+        fd_set r, w, x;
+        FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&x);
+        for (int i = 0; i < nf; i++) {
+            if (pf[i].fd < 0) continue;
+            if (pf[i].events & (POLLIN | POLLRDNORM | POLLRDBAND)) FD_SET(pf[i].fd, &r);
+            if (pf[i].events & (POLLOUT | POLLWRNORM | POLLWRBAND)) FD_SET(pf[i].fd, &w);
+            if (pf[i].events & POLLPRI) FD_SET(pf[i].fd, &x);
+        }
+        struct timeval tv = {timeout / 1000, (timeout % 1000) * 1000};
+        int n = select(maxfd + 1, &r, &w, &x, timeout < 0 ? NULL : &tv);
+        if (n < 0) return errno == EBADF ? poll(pf, nf, timeout) : -1;
+        n = 0;
+        for (int i = 0; i < nf; i++) {
+            pf[i].revents = 0;
+            if (pf[i].fd < 0) continue;
+            if (FD_ISSET(pf[i].fd, &r)) pf[i].revents |= pf[i].events & (POLLIN | POLLRDNORM | POLLRDBAND);
+            if (FD_ISSET(pf[i].fd, &w)) pf[i].revents |= pf[i].events & (POLLOUT | POLLWRNORM | POLLWRBAND);
+            if (FD_ISSET(pf[i].fd, &x)) pf[i].revents |= POLLPRI;
+            if (pf[i].revents) n++;
+        }
+        return n;
+    }
+#endif
+    return poll(pf, nf, timeout);
 }
 
 static int sol_poll_to_linux(int e)
@@ -2197,7 +2239,7 @@ restart:
         /* XNS streams may hold messages already read from the host connection */
         int buffered = 0;
         for (int i = 0; i < nf; i++) if (rt_xns_pending(pf[i].fd)) buffered = 1;
-        int r = poll(pf, nf, buffered ? 0 : SA(2));
+        int r = host_poll(pf, nf, buffered ? 0 : SA(2));
         if (r < 0) goto err;
         if (buffered) {
             r = 0;
