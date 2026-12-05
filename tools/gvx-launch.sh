@@ -56,7 +56,14 @@ case " $* " in *" -cleanup "*) ;; *)
         DISPLAY=$DISPLAY GVX_VPS=${GVX_VPS:-1} GVX_LOG=${GVX_LOG:-$OPT/logs/gvxport.log} \
         /bin/csh -f $OPT/bin/startgvx "$@" ;;
 esac
-run_startgvx "$@"
+# gvx.initiator -cleanup asks for confirmation and, reading end-of-file (no terminal: run
+# from a script, nohup, </dev/null), asks again forever at full CPU with endless output:
+# without a terminal, answer yes
+if [ -t 0 ]; then
+    run_startgvx "$@"
+else
+    yes y 2>/dev/null | run_startgvx "$@"
+fi
 # startgvx -cleanup: Xerox's XWSCleanup kills the processes of the xwssysu account, which
 # GlobalView's processes are not (they are the user's); stop this install's that are left
 # (not the XNS services, which stay up between sessions)
