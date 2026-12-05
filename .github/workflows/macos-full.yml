@@ -61,13 +61,14 @@ jobs:
           set -x
           file "$R/GVX/system/bin/GVXPackage" "$R/GVX/bin/gvx.initiator" "$R/GVX/native/xnskernel" "$R/GVX/native/x8proxy"
           . "$R/GVX/native/gvx-env.sh"
-          "$R/License/lmhostid" || true
-          sh "$R/GVX/native/gvx-services.sh"
+          LM_LICENSE_FILE=/opt/XSoft/License/license.dat "$R/License/lmhostid" || true
+          sh "$R/GVX/native/gvx-services.sh" || true
+          sleep 5
           pgrep -fl "xnskernel|tihelper|xnsstart" || true
+          tail -n 30 "$R/logs/xnskernel.log" "$R/logs/xnsup.log" || true
           Xvfb :5 -screen 0 1280x1024x24 -nolisten tcp & sleep 3
-          DISPLAY=:5 "$HOME/bin/startgvx" -cleanup < /dev/null || true
           DISPLAY=:5 "$HOME/bin/startgvx" < /dev/null; echo "startgvx without a license: exit status $?"
-          pgrep -fl tihelper
+          pgrep -fl "xnskernel" && pgrep -fl tihelper
 
       - name: Logs
         if: always()
