@@ -14,7 +14,7 @@
 #   --license FILE        your GlobalView license file (license.dat)
 #   --no-license          install without one (add it later: ./setup.sh --license FILE)
 #   --sds yes|no          Shared Document Services (Clearinghouse, mail, print and file
-#                         services for the XNS network)                         [default yes]
+#                         services for the XNS network)                          [default no]
 #   --standalone yes|no   standalone workstation: no XNS network                [default no]
 #   --yes                 do not ask; use the defaults for anything not given
 # Running it again on a finished install with --license FILE only installs the license.
@@ -69,7 +69,7 @@ if [ -f "$PREFIX/.setup-done" ] && [ -n "$LICENSE" ]; then
 fi
 
 ask BIN "Put the startgvx command in" "$HOME/.local/bin"
-ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" yes
+ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" no
 ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
 SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
 [ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat)" ""

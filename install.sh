@@ -29,7 +29,7 @@
 #   --no-modules          do not translate the application modules ahead of time (each is
 #                         translated the first time GlobalView loads it)
 #   --sds yes|no          install Shared Document Services (Clearinghouse, mail, print and
-#                         file services for the XNS network)   [default yes]
+#                         file services for the XNS network)   [default no]
 #   --standalone yes|no   standalone workstation: no XNS network                [default no]
 #   --jobs N              parallel compile jobs
 #   --yes                 do not ask; use the defaults for anything not given
@@ -78,7 +78,7 @@ echo "GlobalView for X - native build for $OS $ARCH"
 # ------------------------------------------------------------------ choices
 ask PREFIX "Install GlobalView in" "$HOME/GlobalView"
 ask BIN "Put the startgvx command in" "$HOME/.local/bin"
-ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" yes
+ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" no
 ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
 SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
 [ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat)" ""
