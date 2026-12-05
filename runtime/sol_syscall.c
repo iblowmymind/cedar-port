@@ -1148,15 +1148,22 @@ int rt_unrelocate_env(const char *in, char *out, size_t n)
     return strcmp(in, out) != 0;
 }
 
-#if RT_FILE_SHM
-/* SysV shared memory on macOS (RT_FILE_SHM).  PCR shares its heap between its VP processes through SysV
-   segments of up to 32 MB; macOS's SysV limits are a few MB in all, and its shmat() cannot
-   map into the guest window.  Segments are files instead ($TMPDIR/.gvx-shm.<uid>/<id>),
-   mapped MAP_SHARED at the guest address: IPC_RMID unlinks the file and attached mappings
-   (including those fork() copies) live on, as SysV segments do. */
+/* SysV shared memory as files: on macOS always (RT_FILE_SHM), elsewhere with
+   GVX_FILE_SHM=1 (to test it).  PCR shares its heap and its data segment between its VP
+   processes through SysV segments of up to 32 MB; macOS's SysV limits are a few MB in all,
+   and its shmat() cannot map into the guest window.
+   PCR attaches its segments back to back on 8 KB boundaries (the data segment at the end
+   of its text, say 0xb2a000), so with 16 KB host pages one host page can hold the ends of
+   two segments, or of a segment and private memory.  So the segments of a session live
+   in one file, the arena, at the offsets of their guest addresses
+   ($TMPDIR/.gvx-shm.<uid>/arena.<pid>, named by GVX_SHM_ARENA for the session's later
+   programs): every process maps a host page of it from the same place, whatever segments
+   share it.  A segment's metadata (size, address) is its own small file there; IPC_RMID
+   removes it, and attached mappings (including those fork() copies) live on. */
 #include <sys/ipc.h>
 static char shm_dir[512];
-static struct { uint32_t addr, len; } shm_att[64];
+static struct { uint32_t addr, len; } shm_att[256];
+static int arena_fd = -1;
 static const char *shm_path(int id, char *b, size_t n)
 {
     if (!shm_dir[0]) {
@@ -1167,13 +1174,84 @@ static const char *shm_path(int id, char *b, size_t n)
     snprintf(b, n, "%s/%d", shm_dir, id);
     return b;
 }
+static int use_file_shm(void)
+{
+#if RT_FILE_SHM
+    return 1;
+#else
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("GVX_FILE_SHM"); on = e && *e == '1'; }
+    return on;
+#endif
+}
+static int shm_arena(void)
+{
+    if (arena_fd >= 0) return arena_fd;
+    char p[700], b[600];
+    shm_path(0, b, sizeof b);
+    const char *e = getenv("GVX_SHM_ARENA");
+    if (e && *e) snprintf(p, sizeof p, "%s", e);
+    else {
+        /* a new session: remove the arenas of sessions that are gone */
+        DIR *d = opendir(shm_dir);
+        struct dirent *de;
+        while (d && (de = readdir(d))) {
+            int pid;
+            if (sscanf(de->d_name, "arena.%d", &pid) == 1 && pid > 0 && kill(pid, 0) < 0 && errno == ESRCH) {
+                snprintf(p, sizeof p, "%s/%s", shm_dir, de->d_name);
+                unlink(p);
+            }
+        }
+        if (d) closedir(d);
+        snprintf(p, sizeof p, "%s/arena.%d", shm_dir, (int)getpid());
+        setenv("GVX_SHM_ARENA", p, 1);
+    }
+    int fd = open(p, O_RDWR | O_CREAT, 0600);
+    if (fd < 0) { rt_log("shared memory arena %s: %s", p, strerror(errno)); return -1; }
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size < (off_t)0x100000000LL && ftruncate(fd, (off_t)0x100000000LL) < 0) {
+        rt_log("shared memory arena %s: %s", p, strerror(errno)); close(fd); return -1;
+    }
+    /* out of the guest's descriptor range */
+    struct rlimit rl, rl0;
+    getrlimit(RLIMIT_NOFILE, &rl0);
+    rl = rl0; rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+    int d2 = fcntl(fd, F_DUPFD, RT_RESERVED_FD + 99);
+    setrlimit(RLIMIT_NOFILE, &rl0);
+    if (d2 >= 0) { close(fd); fd = d2; }
+    if (rt_trace & TR_MMAP) rt_log("shared memory arena %s", p);
+    return arena_fd = fd;
+}
+struct shm_meta { uint32_t magic, size, home, pad; };
+#define SHM_MAGIC 0x47534d31u
+static int meta_rw(int id, struct shm_meta *m, int wr)
+{
+    char p[600];
+    int fd = open(shm_path(id, p, sizeof p), wr ? O_RDWR : O_RDONLY);
+    if (fd < 0) { errno = EINVAL; return -1; }
+    ssize_t r = wr ? pwrite(fd, m, sizeof *m, 0) : pread(fd, m, sizeof *m, 0);
+    close(fd);
+    if (r != (ssize_t)sizeof *m || m->magic != SHM_MAGIC) { errno = EINVAL; return -1; }
+    return 0;
+}
+/* copy n bytes of the arena from offset s to offset d */
+static void arena_copy(int fd, uint64_t d, uint64_t s, uint32_t n)
+{
+    static char buf[65536];
+    for (uint32_t k = 0; k < n; k += sizeof buf) {
+        uint32_t c = n - k < sizeof buf ? n - k : sizeof buf;
+        if (s) { if (pread(fd, buf, c, s + k) != (ssize_t)c) memset(buf, 0, c); }
+        else if (k == 0) memset(buf, 0, sizeof buf);
+        if (pwrite(fd, buf, c, d + k) != (ssize_t)c) rt_log("shared memory arena: write at %#llx: %s", (unsigned long long)(d + k), strerror(errno));
+    }
+}
 static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     char p[600];
     switch (op) {
     case 3: {   /* shmget(key, size, flg) */
         int key = (int)a1, flg = (int)a3, id, fd;
-        size_t size = a2;
         shm_path(0, p, sizeof p);
         if (key != 0) {                       /* a named segment: id from the key */
             id = 0x40000000 | (key & 0x3fffffff);
@@ -1189,33 +1267,64 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
             }
             if (fd < 0) return -1;
         }
-        struct stat st;
-        if (fstat(fd, &st) == 0 && (size_t)st.st_size < size && ftruncate(fd, (off_t)size) < 0) { close(fd); return -1; }
+        struct shm_meta m;
+        if (pread(fd, &m, sizeof m, 0) != (ssize_t)sizeof m || m.magic != SHM_MAGIC) {
+            m.magic = SHM_MAGIC; m.size = a2; m.home = 0; m.pad = 0;
+            if (pwrite(fd, &m, sizeof m, 0) != (ssize_t)sizeof m) { close(fd); return -1; }
+        } else if (a2 > m.size) { close(fd); errno = EINVAL; return -1; }
         close(fd);
-        if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#zx) = %d (file)", key, size, id);
+        if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#x) = %d (arena)", key, a2, id);
         return id;
     }
     case 0: {   /* shmat(id, addr, flg) */
-        int fd = open(shm_path((int)a1, p, sizeof p), (a3 & 010000) ? O_RDONLY : O_RDWR);
-        if (fd < 0) { errno = EINVAL; return -1; }
-        struct stat st;
-        fstat(fd, &st);
-        uint32_t len = ((uint32_t)st.st_size + rt_hps - 1) & ~(rt_hps - 1), addr = a2;
-        if (!addr) addr = rt_find_free(len, 0xef000000u, 1 << 16);
+        struct shm_meta m;
+        if (meta_rw((int)a1, &m, 0) < 0) return -1;
+        int fd = shm_arena();
+        if (fd < 0) { errno = ENOMEM; return -1; }
+        uint32_t hm = rt_hps - 1;
+        uint32_t len = (m.size + rt_gps - 1) & ~(rt_gps - 1), addr = a2;
         if (a3 & 020000 /*SHM_RND*/) addr &= ~(uint32_t)0xffff;
-        void *h = mmap(G2H(addr), len, PROT_READ | ((a3 & 010000) ? 0 : PROT_WRITE), MAP_SHARED | MAP_FIXED, fd, 0);
-        close(fd);
-        if (h == MAP_FAILED) return -1;
+        if (!addr) addr = m.home ? m.home : rt_find_free(len, 0xef000000u, 1 << 16);
+        if (!addr || (addr & 0xfff)) { errno = EINVAL; return -1; }
+        uint64_t lo = addr & ~hm, hi = ((uint64_t)addr + len + hm) & ~(uint64_t)hm;
+        int edges = (addr & hm) || ((addr + len) & hm);
+        uint64_t base = m.home;               /* arena offset of the segment's first byte */
+        if (!m.home) {                        /* first attach: a zero-filled segment here */
+            arena_copy(fd, addr, 0, len);
+            base = m.home = addr;
+            meta_rw((int)a1, &m, 1);
+        } else if (m.home != addr && (((m.home - addr) & hm) || edges)) {
+            /* attached elsewhere (PCR fills its data segment through a temporary
+               attachment, then attaches it over the data): its contents move here */
+            arena_copy(fd, addr, m.home, len);
+            if (rt_trace & TR_MMAP) rt_log("shmat(%u): contents moved from %08x to %08x", a1, m.home, addr);
+            base = m.home = addr;
+            meta_rw((int)a1, &m, 1);
+        }
+        /* what else lives in the edge host pages goes into the arena too (it is shared
+           from now on: so it is in a SysV system with 16 KB pages) */
+        for (uint64_t q = lo; q < hi; q += 4096)
+            if ((q < addr || q >= (uint64_t)addr + len) && rt_is_mapped((uint32_t)q, 4096)) {
+                char tmp[4096];
+                int pr = 0;
+                rt_force_writable((uint32_t)q);   /* (readable, whatever the guest's protection) */
+                memcpy(tmp, G2H((uint32_t)q), 4096);
+                if (pwrite(fd, tmp, 4096, base + (q - addr)) != 4096) pr = -1;
+                if (pr) rt_log("shmat: edge page %08x: %s", (uint32_t)q, strerror(errno));
+            }
+        void *h = mmap(G2H((uint32_t)lo), hi - lo, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
+                       (off_t)(base - (addr - lo)));
+        if (h == MAP_FAILED) { rt_log("shmat(%u) at %08x: %s", a1, addr, strerror(errno)); return -1; }
         rt_mark(addr, len, 1);
-        for (int k = 0; k < 64; k++) if (!shm_att[k].len) { shm_att[k].addr = addr; shm_att[k].len = len; break; }
-        if (rt_trace & TR_MMAP) rt_log("shmat(%u) at %08x len %#x (file)", a1, addr, len);
+        rt_protect(addr, len, (a3 & 010000) ? PROT_READ : PROT_READ | PROT_WRITE);
+        for (int k = 0; k < 256; k++) if (!shm_att[k].len) { shm_att[k].addr = addr; shm_att[k].len = len; break; }
+        if (rt_trace & TR_MMAP) rt_log("shmat(%u) at %08x len %#x (arena %#llx)", a1, addr, len, (unsigned long long)base);
         return addr;
     }
     case 2: {   /* shmdt(addr) */
-        for (int k = 0; k < 64; k++)
+        for (int k = 0; k < 256; k++)
             if (shm_att[k].len && shm_att[k].addr == a1) {
-                mmap(G2H(a1), shm_att[k].len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-                rt_mark(a1, shm_att[k].len, 0);
+                rt_unmap(a1, shm_att[k].len);
                 shm_att[k].len = 0;
                 return 0;
             }
@@ -1223,6 +1332,8 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
     }
     case 1: {   /* shmctl(id, cmd, buf) */
         int cmd = (int)a2;
+        struct shm_meta m;
+        if (meta_rw((int)a1, &m, 0) < 0) return -1;
         shm_path((int)a1, p, sizeof p);
         struct stat st;
         if (stat(p, &st) < 0) { errno = EINVAL; return -1; }
@@ -1230,7 +1341,7 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
         if (cmd == 12) {                                       /* IPC_STAT */
             memset(G2H(a3), 0, 112);
             ST32(a3 + 0, st.st_uid); ST32(a3 + 4, st.st_gid); ST32(a3 + 8, st.st_uid);
-            ST32(a3 + 12, st.st_gid); ST32(a3 + 16, st.st_mode & 0777); ST32(a3 + 44, (uint32_t)st.st_size);
+            ST32(a3 + 12, st.st_gid); ST32(a3 + 16, st.st_mode & 0777); ST32(a3 + 44, m.size);
             ST32(a3 + 60, (uint32_t)getpid()); ST32(a3 + 64, 1);
             return 0;
         }
@@ -1239,7 +1350,6 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
     }
     errno = EINVAL; return -1;
 }
-#endif
 
 /* In a shell command, prefix each command word that names a SPARC executable with
    sparcexec ("sparcexec FILE ARGV0 ARGS...").  Returns 1 if out differs from in. */
@@ -1302,8 +1412,9 @@ int rt_host_exec(const char *p, char **argv, char **envp)
        environment itself (the File Service's 58adm starts VCSR with one of its own) */
     {
         static const char *const keep[] = {"GVX_ROOT", "GVX_FAKEROOT", "GVX_LOG", "GVX_TRACE", "GVX_READ_ORIGINALS",
-                                           "GVX_XNSK_SOCKET", "GVX_INSTALL_ROOT", "GVX_TEST_PAGESIZE"};
-        static char kv[8][2048];
+                                           "GVX_XNSK_SOCKET", "GVX_INSTALL_ROOT", "GVX_TEST_PAGESIZE",
+                                           "GVX_SHM_ARENA", "GVX_FILE_SHM"};
+        static char kv[10][2048];
         int n = 0;
         while (envp[n]) n++;
         for (unsigned k = 0; k < sizeof keep / sizeof *keep && n < 500; k++) {
@@ -1560,12 +1671,11 @@ restart:
     }
     case 44: RET(0);    /* profil */
     case 52: {  /* shmsys */
-#if RT_FILE_SHM
-        {   long mr = mac_shmsys(A(0), A(1), A(2), A(3));
+        if (use_file_shm()) {
+            long mr = mac_shmsys(A(0), A(1), A(2), A(3));
             if (mr < 0) goto err;
             RET((uint32_t)mr);
         }
-#endif
         switch (A(0)) {
         case 0: {   /* shmat(id, addr, flg) */
             uint32_t addr = A(2);

@@ -48,7 +48,15 @@ static uint32_t src_mem(CPU *C, uintptr_t ap, int k) { return LD32((uint32_t)ap 
 
 /* ------------------------------------------------------------------ errno */
 static uint32_t errno_addr;
-static void set_gerrno(int solerr) { if (errno_addr) ST32(errno_addr, solerr); }
+uint32_t rt_gmalloc(uint32_t n);
+/* the guest's errno: its libc's (copy-relocated) variable, or, in a program that only
+   reaches it through ___errno() (xnstime), a word of its own */
+static uint32_t gerrno(void)
+{
+    if (!errno_addr) { errno_addr = rt_gmalloc(4); if (errno_addr) ST32(errno_addr, 0); }
+    return errno_addr;
+}
+static void set_gerrno(int solerr) { if (gerrno()) ST32(errno_addr, solerr); }
 static uint32_t fail_errno(CPU *C, int e) { set_gerrno(linux2sol_errno(e)); RETURN(-1); }
 
 /* Call a Solaris system call through the syscall layer with the current %o args. */
@@ -1377,7 +1385,7 @@ static uint32_t t_ulimit(CPU *C)
     }
     return fail_errno(C, EINVAL);
 }
-static uint32_t t____errno(CPU *C) { RETURN(errno_addr); }
+static uint32_t t____errno(CPU *C) { RETURN(gerrno()); }
 static uint32_t t_setlocale(CPU *C) { static uint32_t c; if (!c) c = gstrdup("C"); RETURN(c); }
 static uint32_t t_vprintf(CPU *C)
 {
