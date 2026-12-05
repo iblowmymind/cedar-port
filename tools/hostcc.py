@@ -20,6 +20,14 @@ def _pkg(args):
     return r.stdout.split() if r.returncode == 0 else None
 
 
+def launcher():
+    """A compiler cache for the compile steps ($GVX_CC_LAUNCHER, e.g. ccache), if installed.
+    It keys on the preprocessed source, the flags and the compiler, so a change in any of
+    them (target architecture included) compiles afresh."""
+    l = os.environ.get('GVX_CC_LAUNCHER', '').split()
+    return l if l and shutil.which(l[0]) else []
+
+
 def x11_cflags():
     f = _pkg(['--cflags'])
     if f is not None:

@@ -45,7 +45,7 @@ def main():
 
     def comp(src):
         o = os.path.join(work, os.path.basename(src) + '.o')
-        run([a.cc] + flags + ['-c', src, '-o', o])
+        run(hostcc.launcher() + [a.cc] + flags + ['-c', src, '-o', o])
         return o
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as ex:
         objs = list(ex.map(comp, srcs))

@@ -75,7 +75,14 @@ def key_of(img):
 
 def build(img, out, name='module'):
     """Translate one relocatable image and link OUT (atomically)."""
-    work = tempfile.mkdtemp(prefix='modport-')
+    # a work directory named after the image: the same compile commands every time (a
+    # compiler cache keys on them); one already in use (the same module translated
+    # concurrently, or left by a crash) gives way to a private one
+    work = os.path.join(tempfile.gettempdir(), f'modport-{key_of(img)}')
+    try:
+        os.mkdir(work)
+    except OSError:
+        work = tempfile.mkdtemp(prefix='modport-')
     try:
         elf = os.path.join(work, os.path.basename(name).replace('/', '_') or 'module.o')
         open(elf, 'wb').write(img)
@@ -88,7 +95,7 @@ def build(img, out, name='module'):
         objs = []
         for c in srcs:
             o = os.path.join(work, c[:-2] + '.o')
-            r = subprocess.run([CC, '-O2', '-g0', '-fPIC', '-fvisibility=hidden', '-fno-strict-aliasing', '-fwrapv',
+            r = subprocess.run(hostcc.launcher() + [CC, '-O2', '-g0', '-fPIC', '-fvisibility=hidden', '-fno-strict-aliasing', '-fwrapv',
                                 '-w', '-fno-stack-protector', '-fomit-frame-pointer', '-I', RT, '-I', gen,
                                 '-c', os.path.join(gen, c), '-o', o], capture_output=True, text=True)
             if r.returncode:

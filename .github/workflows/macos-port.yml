@@ -4,13 +4,17 @@
 name: macos-port
 on:
   workflow_dispatch:
+    inputs:
+      runners:
+        description: 'JSON list of runners'
+        default: '["macos-15", "macos-15-intel"]'
 
 jobs:
   macos:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: ${{ fromJSON(github.event.inputs.runners || '["macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -21,13 +25,29 @@ jobs:
           brew install libx11 libxau pkg-config
           uname -a; clang --version | head -1
 
+      - name: Compiler cache (ccache; reused only for identical sources, flags and compiler)
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -yq ccache; else brew install ccache; fi
+          { echo "CCACHE_DIR=$HOME/.ccache"; echo GVX_CC_LAUNCHER=ccache; echo CCACHE_NOHASHDIR=1
+            echo CCACHE_COMPILERCHECK=content; echo CCACHE_MAXSIZE=4G
+            echo CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime; } >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Compiler cache statistics (start)
+        run: ccache -z && ccache -s | tail -3
+
       - name: Compile the runtime, xnskernel and x8proxy
         run: |
           XF=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import hostcc; print(" ".join(hostcc.x11_cflags()))')
           mkdir -p obj
           fail=0
-          for f in runtime/*.c; do clang -c -O2 -Wall -Wno-unused -Iruntime $XF "$f" -o obj/$(basename "$f").o || fail=1; done
-          for f in xnskernel/*.c; do clang -c -O2 -w -Iruntime -Ixnskernel $XF "$f" -o obj/xk-$(basename "$f").o || fail=1; done
+          for f in runtime/*.c; do ccache clang -c -O2 -Wall -Wno-unused -Iruntime $XF "$f" -o obj/$(basename "$f").o || fail=1; done
+          for f in xnskernel/*.c; do ccache clang -c -O2 -w -Iruntime -Ixnskernel $XF "$f" -o obj/xk-$(basename "$f").o || fail=1; done
           clang -O2 -o x8proxy/x8proxy x8proxy/x8proxy.c $(pkg-config --cflags --libs xau x11) || fail=1
           ls -la obj x8proxy/x8proxy
           exit $fail
@@ -67,3 +87,7 @@ jobs:
           TZ=America/New_York out/unixtimezone; echo; t=$?
           out/gethostbyname localhost; s=$?; echo "gethostbyname exit status $s"
           [ $s = 0 ] && [ "$(TZ=America/New_York out/unixtimezone)" = EasternStd ]
+
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache -s

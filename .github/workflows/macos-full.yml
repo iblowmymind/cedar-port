@@ -28,6 +28,22 @@ jobs:
           echo /opt/X11/bin >> "$GITHUB_PATH"
           sysctl -n hw.ncpu machdep.cpu.brand_string || true
 
+      - name: Compiler cache (ccache; reused only for identical sources, flags and compiler)
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -yq ccache; else brew install ccache; fi
+          { echo "CCACHE_DIR=$HOME/.ccache"; echo GVX_CC_LAUNCHER=ccache; echo CCACHE_NOHASHDIR=1
+            echo CCACHE_COMPILERCHECK=content; echo CCACHE_MAXSIZE=4G
+            echo CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime; } >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Compiler cache statistics (start)
+        run: ccache -z && ccache -s | tail -3
+
       - name: Cache the GlobalView CDs
         uses: actions/cache@v4
         with:
@@ -52,6 +68,9 @@ jobs:
             --cd232 media/GVX_2.3.2_19980721.iso.gz --cd233 media/GVX_2.3.3_19990422.iso.gz
           du -sh "$HOME/GlobalView/root"
 
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache -s
       - name: Smoke tests
         run: |
           R=$HOME/GlobalView/root/opt/XSoft

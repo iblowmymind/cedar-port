@@ -51,6 +51,22 @@ jobs:
             echo PKG_CONFIG_PATH=/opt/X11/lib/pkgconfig >> "$GITHUB_ENV"
           fi
 
+      - name: Compiler cache (ccache; reused only for identical sources, flags and compiler)
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -yq ccache; else brew install ccache; fi
+          { echo "CCACHE_DIR=$HOME/.ccache"; echo GVX_CC_LAUNCHER=ccache; echo CCACHE_NOHASHDIR=1
+            echo CCACHE_COMPILERCHECK=content; echo CCACHE_MAXSIZE=4G
+            echo CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime; } >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Compiler cache statistics (start)
+        run: ccache -z && ccache -s | tail -3
+
       - name: Cache the GlobalView CDs
         uses: actions/cache@v4
         with:
@@ -105,6 +121,9 @@ jobs:
           ls -la dist
           echo "ZIP=dist/$B.zip" >> "$GITHUB_ENV"
 
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache -s
       - name: Test setup.sh
         run: |
           d=$(mktemp -d)

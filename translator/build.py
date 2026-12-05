@@ -57,7 +57,7 @@ def main():
         if os.path.exists(o) and all(os.path.getmtime(o) > os.path.getmtime(d) for d in deps):
             return o
         opt = cflags if not src.startswith(RT) else [x if x != a.opt else '-O2' for x in cflags] + ['-Wall', '-Wno-unused']
-        run([a.cc] + opt + ['-c', src, '-o', o])
+        run(hostcc.launcher() + [a.cc] + opt + ['-c', src, '-o', o])
         return o
     t0 = time.time()
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
