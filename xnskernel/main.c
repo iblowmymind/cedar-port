@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <dirent.h>
 #if HOST_MACOS
 #include <sys/ucred.h>
 #endif
@@ -639,6 +640,85 @@ static uint32_t le_open(CPU *C)
     RETURN(0);
 }
 static uint32_t le_close(CPU *C) { struct leep *e = le_ep(A(0)); if (e) e->used = 0; RETURN(0); }
+/* The segment: le's frames reach the other XNS hosts (GlobalView instances) on this
+   machine.  Each xnskernel binds a datagram socket named after its MAC address in a shared
+   directory ($GVX_XNS_ETHER_DIR, default /tmp/.gvx-ether); a frame {dst[6] src[6] sap[2]
+   payload} goes to the destination's socket, a broadcast or multicast to every socket there.
+   GVX_XNS_ETHER=off keeps the segment to this host alone. */
+static int ether_fd = -1;
+static char ether_dir[256], ether_me[300];
+static void ether_open(void)
+{
+    const char *m = getenv("GVX_XNS_ETHER");
+    if (m && !strcmp(m, "off")) return;
+    const char *d = getenv("GVX_XNS_ETHER_DIR");
+    snprintf(ether_dir, sizeof ether_dir, "%s", d && *d ? d : "/tmp/.gvx-ether");
+    mkdir(ether_dir, 01777);
+    chmod(ether_dir, 01777);
+    snprintf(ether_me, sizeof ether_me, "%s/%02x%02x%02x%02x%02x%02x", ether_dir,
+             le_mac[0], le_mac[1], le_mac[2], le_mac[3], le_mac[4], le_mac[5]);
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", ether_me);
+    unlink(ether_me);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof sa) < 0) { close(fd); return; }
+    chmod(ether_me, 0666);
+    int sz = 1 << 20;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    ether_fd = fd;
+    rt_log("xnsk: le segment %s", ether_me);
+}
+static void ether_send_to(const char *path, const uint8_t *f, size_t n)
+{
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
+    if (sendto(ether_fd, f, n, 0, (struct sockaddr *)&sa, sizeof sa) < 0 && (errno == ECONNREFUSED || errno == ENOENT))
+        unlink(path);                         /* a host that is gone */
+}
+static void ether_tx(const uint8_t *dst, uint32_t sap, uint32_t data)
+{
+    if (ether_fd < 0 || !data) return;
+    uint8_t f[1600];
+    uint32_t n = 14;
+    memcpy(f, dst, 6); memcpy(f + 6, le_mac, 6); f[12] = sap >> 8; f[13] = sap;
+    for (uint32_t b = data; b && n < sizeof f; b = LD32(b + B_CONT)) {
+        uint32_t len = LD32(b + B_WPTR) - LD32(b + B_RPTR);
+        if (len > sizeof f - n) len = sizeof f - n;
+        memcpy(f + n, G2H(LD32(b + B_RPTR)), len);
+        n += len;
+    }
+    if (dst[0] & 1) {
+        DIR *d = opendir(ether_dir);
+        struct dirent *de;
+        char path[600];
+        while (d && (de = readdir(d))) {
+            if (strlen(de->d_name) != 12) continue;
+            snprintf(path, sizeof path, "%s/%s", ether_dir, de->d_name);
+            if (strcmp(path, ether_me)) ether_send_to(path, f, n);
+        }
+        if (d) closedir(d);
+    } else {
+        char path[600];
+        snprintf(path, sizeof path, "%s/%02x%02x%02x%02x%02x%02x", ether_dir, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5]);
+        ether_send_to(path, f, n);
+    }
+}
+static void ether_rx(void)
+{
+    uint8_t f[1600];
+    ssize_t n;
+    while ((n = recv(ether_fd, f, sizeof f, 0)) >= 14) {
+        if (!(f[0] & 1) && memcmp(f, le_mac, 6)) continue;
+        uint32_t sap = f[12] << 8 | f[13];
+        for (int i = 1; i < 32; i++) {
+            struct leep *o = &leeps[i];
+            if (o->used && o->bound && o->sap == sap) le_deliver(o, f + 6, f, f + 14, (uint32_t)n - 14);
+        }
+    }
+}
+
 static uint32_t le_rput(CPU *C) { k_putnext(A(0), A(1)); RETURN(0); }
 static uint32_t le_wput(CPU *C)
 {
@@ -723,6 +803,7 @@ static uint32_t le_wput(CPU *C)
                 rt_log("xnsk: PEX broadcast to socket %u, client type %u", frame[16] << 8 | frame[17], frame[34] << 8 | frame[35]);
             le_time_server(e, frame, n);
         }
+        if (e) ether_tx(dst, e->sap, data);   /* the other hosts on the segment */
         for (int i = 1; i < 32; i++) {
             struct leep *o = &leeps[i];
             /* Broadcast and multicast frames are looped back to every stream bound to the
@@ -778,7 +859,10 @@ static void le_install(void)
     ST32(st + ST_RDINIT, rinit); ST32(st + ST_WRINIT, winit);
     kern_add_native_driver("le", st);
     /* locally administered MAC address derived from the host id */
-    uint32_t h = (uint32_t)gethostid();
+    /* (and the user: every user's GlobalView is a host of its own on the segment) */
+    uint32_t h = (uint32_t)gethostid() ^ ((uint32_t)getuid() * 2654435761u);
+    const char *mx = getenv("GVX_XNS_HOSTID");
+    if (mx && *mx) h = (uint32_t)strtoul(mx, NULL, 16);
     le_mac[0] = 0x02; le_mac[1] = 0x00; le_mac[2] = 0xaa;
     le_mac[3] = h >> 16; le_mac[4] = h >> 8; le_mac[5] = h;
 }
@@ -808,6 +892,7 @@ void rt_native_main(CPU *C, int argc, char **argv)
         kern_install_module(m);
     }
     le_install();
+    ether_open();
     extern void timod_install(void);
     timod_install();
     /* /dev names: every driver by name, plus the devlink.tab aliases XIST adds */
@@ -838,6 +923,8 @@ void rt_native_main(CPU *C, int argc, char **argv)
         struct pollfd pf[513];
         int map[513], np = 0;
         pf[np].fd = ls; pf[np].events = POLLIN; map[np++] = 0;
+        int ether_k = -1;
+        if (ether_fd >= 0) { ether_k = np; pf[np].fd = ether_fd; pf[np].events = POLLIN; map[np++] = 0; }
         for (int i = 1; i < 512; i++)
             if (streams[i].used && streams[i].sock >= 0) { pf[np].fd = streams[i].sock; pf[np].events = POLLIN; map[np++] = i; }
         int to = kern_run_timers();
@@ -875,7 +962,9 @@ void rt_native_main(CPU *C, int argc, char **argv)
                 } else close(c);
             }
         }
+        if (ether_k >= 0 && (pf[ether_k].revents & POLLIN)) { ether_rx(); kern_run_queues(); }
         for (int k = 1; k < np; k++) {
+            if (k == ether_k) continue;
             struct kstream *s = &streams[map[k]];
             if (!(pf[k].revents & (POLLIN | POLLHUP | POLLERR)) || !s->used) continue;
             ssize_t n = recv(s->sock, pkt, sizeof pkt, 0);
