@@ -925,6 +925,18 @@ def main():
             ins.begin_session(cd233, 'SDS', ['config:gvdsCell fsCell', 'sdsloc:/opt/XSoft/SDS',
                                              'scsxroot:/opt/XSoft/SDS/scsx', 'fsvol:/opt/XSoft/SDS/XNSfileServers'])
             ins.ipinstall('install', menu_selection(os.path.join(cd233, 'controlfiles/SDS.menu'), ins.log))
+        # The GVX upgrade installs the Solaris 2.6 build of the XNS STREAMS drivers
+        # (etcxnsS26); the SDS install then puts the generic 2.3.3 build (etcxns) over them,
+        # which is what the XNS host (xnskernel) runs: the 2.6 courmux needs kernel services
+        # it does not emulate (GlobalView's BWS listener fails at boot).  Without SDS, put
+        # the generic drivers and tihelper in place the same way.
+        gen = os.path.join(cd233, 'etcxns')
+        for f in ('courmux', 'nulls', 'pexti', 'pextim_xpe', 'spcp_tcp', 'xecho_xr', 'xpe_xr', 'xr', 'xs_xr', 'tihelper'):
+            src = os.path.join(gen, f)
+            dst = ins.H('/opt/XSoft/Comm/bin/' + f) if f == 'tihelper' else ins.H('/kernel/drv/' + f)
+            if os.path.isfile(src) and os.path.exists(dst):
+                shutil.copy2(src, dst)
+        ins.log('== XNS STREAMS drivers and tihelper: the generic 2.3.3 build (etcxns)')
     ins.log('mock installation finished')
 
 

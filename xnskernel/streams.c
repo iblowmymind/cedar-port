@@ -669,6 +669,7 @@ K(timeout) { uint32_t fn = A(0), arg = A(1), ticks = A(2); RETURN(add_timer(tick
 K(untimeout) { RETURN(cancel_timer(A(0)) ? 0 : -1); }
 K(bufcall) { uint32_t fn = A(2), arg = A(3); RETURN(add_timer(1, fn, arg, 0)); }
 K(drv_usectohz) { RETURN((A(0) + 9999) / 10000); }
+K(drv_hztousec) { RETURN(A(0) * 10000u); }   /* hz = 100 (the Solaris 2.6 drivers use it) */
 K(kmem_alloc) { RETURN(kmalloc(A(0))); }
 K(kmem_free) { kfree(A(0)); RETURN(0); }
 K(mutex_enter) { RETURN(0); }
@@ -788,7 +789,7 @@ static const struct kentry kentries[] = {
     E(allocb), E(freeb), E(freemsg), E(dupb), E(dupmsg), E(copyb), E(copymsg), E(linkb), E(rmvb), E(msgdsize),
     E(pullupmsg), E(adjmsg), E(putq), E(putbq), E(getq), E(flushq), E(qenable), E(enableok), E(noenable),
     E(canput), E(qsize), E(putnext), E(qreply), E(putctl1), E(OTHERQ), E(RD), E(WR), E(backq), E(allocq),
-    E(qprocson), E(qprocsoff), E(timeout), E(untimeout), E(bufcall), E(drv_usectohz), E(kmem_alloc),
+    E(qprocson), E(qprocsoff), E(timeout), E(untimeout), E(bufcall), E(drv_usectohz), E(drv_hztousec), E(kmem_alloc),
     E(kmem_free), E(mutex_enter), E(mutex_exit), E(splstr), E(splx), E(threadp), E(getminor), E(geteminor),
     E(getemajor), E(makedevice), E(nodev), E(nulldev), E(nochpoll), E(ddi_prop_op), E(ddi_remove_minor_node),
     E(ddi_create_minor_node), E(ddi_get_name), E(mod_install), E(mod_remove), E(mod_info), E(mi_timer_alloc),
