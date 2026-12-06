@@ -140,8 +140,10 @@ if [ $MODE = upgrade ]; then
     # File Service: they stay up between sessions and may be serving others) may be
     # running: their files are about to be moved.  Nothing is stopped here.
     if pgrep -f "$ROOT/(opt|scsx|usr)/" >/dev/null 2>&1; then
-        pgrep -fl "$ROOT/(opt|scsx|usr)/" | cut -c1-120 | head -5
-        die "GlobalView or its services are running from $ROOT: log off and quit GlobalView, stop the services (startgvx -cleanup stops the session and the File Service), then run install.sh again"
+        pgrep -fl "$ROOT/(opt|scsx|usr)/" | cut -c1-120 | head -8
+        echo "To stop them: log off and quit GlobalView; startgvx -cleanup stops what is left of the session and the"
+        echo "File Service; the XNS services (xnskernel, xnsstart, tihelper) stay up until: kill" $(pgrep -f "$ROOT/opt/XSoft/(GVX/native/xnskernel|Comm/bin/)")
+        die "GlobalView or its services are running from $ROOT; nothing was changed"
     fi
 else
     ask BIN "Put the startgvx command in" "$HOME/.local/bin"
