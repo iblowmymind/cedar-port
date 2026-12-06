@@ -25,7 +25,7 @@ SPARC helper binaries the installer executes (XIST/test.o for the license
 timestamp) are run as statically translated native binaries supplied with
 --sparc-tools (see translator/).
 """
-import argparse, os, sys, shutil, stat, subprocess, time, re, glob
+import argparse, os, sys, shutil, stat, subprocess, time, re, glob, zlib
 
 UIDS = {'root': 0, 'bin': 2, 'sys': 3, 'xwssysu': 26784}
 GIDS = {'root': 0, 'other': 1, 'bin': 2, 'sys': 3, 'staff': 10, 'xwssysg': 26784}
@@ -400,10 +400,8 @@ class Installer:
             dest = '/XSoft/GVX/system/bwsdata'
             self.cp_rp_contents(os.path.join(self.installdir, 'bwsdata'), dest)
             self.tree_chown_chmod(dest, 'xwssysu', 'xwssysg', '0775')
-            # the 2.2+ script also removes StandardSNI.Icons
-            if 'StandardSNI' in open(os.path.join(self.xist, script.replace('../XIST/', ''))
-                                     if os.path.exists(os.path.join(self.xist, script.replace('../XIST/', ''))) else
-                                     os.devnull).read() and self.exists(dest + '/StandardSNI.Icons'):
+            # an upgrade (GVX 2.2 and later: the 2.3.3 media) also removes StandardSNI.Icons
+            if self.media_ctrl('Release Type') == 'Partial' and self.exists(dest + '/StandardSNI.Icons'):
                 os.unlink(self.H(dest + '/StandardSNI.Icons'))
             font = (self.read_cfg('fontsize') or '12')[:2]
             if font == '14':
@@ -460,7 +458,7 @@ class Installer:
             # add_drv of the XNS STREAMS drivers: record what the real system would get
             with open(self.r('/etc/name_to_major'), 'a') as f:
                 for i in ['courmux', 'nulls', 'pexti', 'pextim_xpe', 'spcp_tcp', 'xecho_xr', 'xpe_xr', 'xr', 'xs_xr']:
-                    f.write(f'{i} {200 + hash(i) % 50}\n')
+                    f.write(f'{i} {200 + zlib.crc32(i.encode()) % 50}\n')   # (a stable number)
             with open(self.r('/etc/devlink.tab'), 'a') as f:
                 for m, n in [('xecho_xr', 'xecho'), ('xpe_xr', 'xpe'), ('xs_xr', 'xs'), ('pextim_xpe', 'pextim')]:
                     f.write(f'type=ddi_pseudo;name=clone;minor={m}\t{n}\n')
@@ -831,7 +829,6 @@ def main():
     ap.add_argument('--root', required=True)
     ap.add_argument('--cd21', required=True, help='GVX 2.1 installdir.Solaris')
     ap.add_argument('--cd233', required=True, help='GVX 2.3.3 English/installdir.Solaris')
-    ap.add_argument('--cd232', help='GVX 2.3.2 English/installdir.Solaris (fills truncated 2.3.3 files)')
     ap.add_argument('--license', required=True)
     ap.add_argument('--sparc-tools', required=True, help='dir with translated XIST helper binaries')
     ap.add_argument('--uname-r', default='5.6', help='emulated Solaris release (5.6 = Solaris 2.6 path)')
@@ -899,23 +896,9 @@ def main():
 
     if a.stage in ('all', '233'):
         ins.log('######## GVX 2.3.3 upgrade (media 2.3, CD 19990422) ########')
+        # (the 2.3.3 image on bitsavers is truncated: 94 of its XIST installer files are
+        # missing, none of which this re-enactment needs; see docs/NOTES.md)
         cd233 = a.cd233
-        if a.cd232:
-            # the 2.3.3 image is truncated; overlay the byte-identical 2.3.2 XIST pieces
-            overlay = os.path.join(a.root, '..', 'gvx233-installdir')
-            overlay = os.path.abspath(overlay)
-            if not os.path.exists(overlay):
-                shutil.copytree(a.cd233, overlay, symlinks=True)
-                for dp, dns, fns in os.walk(a.cd232):
-                    for fn in fns:
-                        s = os.path.join(dp, fn)
-                        rel = os.path.relpath(s, a.cd232)
-                        d = os.path.join(overlay, rel)
-                        if not os.path.exists(d):
-                            os.makedirs(os.path.dirname(d), exist_ok=True)
-                            shutil.copy2(s, d)
-                            ins.log(f'  restored truncated 2.3.3 file from 2.3.2: {rel}')
-            cd233 = overlay
         cfg = gvx_cfg[:]
         ins.begin_session(cd233, 'GVX', cfg)
         open(os.path.join(ins.tmp, 'installtype'), 'w').write('setenv INSTALLTYPE upgrade\n')

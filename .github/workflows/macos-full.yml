@@ -53,7 +53,7 @@ jobs:
       - name: Fetch the GlobalView CDs from bitsavers
         run: |
           mkdir -p media
-          for f in 600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz GVX_2.3.2_19980721.iso.gz GVX_2.3.3_19990422.iso.gz; do
+          for f in 600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz GVX_2.3.3_19990422.iso.gz; do
             [ -s media/$f ] && continue
             for m in https://bitsavers.trailing-edge.com https://bitsavers.org http://www.bitsavers.org; do
               curl -fL --retry 3 -o media/$f "$m/bits/Xerox/XSoft/GVX/$f" && break
@@ -65,7 +65,7 @@ jobs:
         run: |
           ./install.sh --yes --no-license --no-modules --prefix "$HOME/GlobalView" --bin "$HOME/bin" \
             --cd21 media/600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz \
-            --cd232 media/GVX_2.3.2_19980721.iso.gz --cd233 media/GVX_2.3.3_19990422.iso.gz
+            --cd233 media/GVX_2.3.3_19990422.iso.gz
           du -sh "$HOME/GlobalView/root"
 
       - name: Compiler cache statistics

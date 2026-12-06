@@ -9,7 +9,7 @@
 # put on your PATH: startgvx.
 #
 # What it does:
-#   1. fetches the GlobalView 2.1, 2.3.2 and 2.3.3 CD images from bitsavers (or uses the
+#   1. fetches the GlobalView 2.1 and 2.3.3 CD images from bitsavers (or uses the
 #      ISO files / mounted or extracted CDs you name) and extracts them
 #   2. re-enacts the Xerox installer (XIST) for GlobalView 2.1 and the 2.3.3 upgrade with
 #      every application, optionally with Shared Document Services (tools/mockinstall.py)
@@ -21,7 +21,6 @@
 #   --prefix DIR          install location (default ~/GlobalView)
 #   --bin DIR             where the startgvx command goes (default ~/.local/bin)
 #   --cd21 ISO|DIR        GlobalView 2.1 CD (default: download from bitsavers)
-#   --cd232 ISO|DIR       GlobalView 2.3.2 CD (fills files missing from the 2.3.3 image)
 #   --cd233 ISO|DIR       GlobalView 2.3.3 CD
 #   --license FILE        your GlobalView license file (license.dat)
 #   --no-license          build without one (install it later: ./install.sh --license FILE,
@@ -36,13 +35,13 @@
 # Each stage is skipped when it has completed before; --force redoes them all.
 set -e
 REPO=$(cd "$(dirname "$0")" && pwd)
-PREFIX=; BIN=; CD21=; CD232=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=; NOLIC=; NOMOD=; STOPAFTER=
+PREFIX=; BIN=; CD21=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=; NOLIC=; NOMOD=; STOPAFTER=
 while [ $# -gt 0 ]; do
     case "$1" in
     --prefix) PREFIX=$2; shift ;;
     --bin) BIN=$2; shift ;;
     --cd21) CD21=$2; shift ;;
-    --cd232) CD232=$2; shift ;;
+    --cd232) shift ;;   # no longer needed (accepted, ignored)
     --cd233) CD233=$2; shift ;;
     --license) LICENSE=$2; shift ;;
     --no-license) NOLIC=1 ;;
@@ -172,7 +171,6 @@ media() {   # var name bitsavers-file dir -> sets var to the extracted CD direct
 }
 say "GlobalView CDs"
 media CD21 "GlobalView 2.1" 600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz cd21
-media CD232 "GlobalView 2.3.2" GVX_2.3.2_19980721.iso.gz cd232
 media CD233 "GlobalView 2.3.3" GVX_2.3.3_19990422.iso.gz cd233
 [ -d "$CD21/installdir.Solaris" ] || die "$CD21 is not the GlobalView 2.1 CD (no installdir.Solaris)"
 [ -d "$CD233/English/installdir.Solaris" ] || die "$CD233 is not the GlobalView 2.3.3 CD"
@@ -187,9 +185,8 @@ if ! stage_done install; then
     opts=
     [ $SDS = no ] && opts="$opts --no-sds"
     [ $STANDALONE = yes ] && opts="$opts --standalone"
-    c232=; [ -d "$CD232/English/installdir.Solaris" ] && c232="--cd232 $CD232/English/installdir.Solaris"
     python3 "$REPO/tools/mockinstall.py" --root "$ROOT" --cd21 "$CD21/installdir.Solaris" \
-        --cd233 "$CD233/English/installdir.Solaris" $c232 --license "$LICENSE" \
+        --cd233 "$CD233/English/installdir.Solaris" --license "$LICENSE" \
         --sparc-tools "$BUILD/tools" $opts > "$BUILD/mockinstall.out"
     chmod -R u+w "$ROOT"
     ln -sfn "$CD21" "$ROOT/cdrom"    # the 2.1 CD, for the Window to UNIX File System

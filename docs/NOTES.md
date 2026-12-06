@@ -4,9 +4,12 @@
 * GVX 2.1 (600E68551, media 2.1j, 1995-07) – complete ISO.
 * GVX 2.3.3 (1999-04-22) – ISO dump on bitsavers is **truncated** (387 MB of 452 MB).
   The lost tail holds `*/installdir.*/XIST/{Doc,dsscripts,gvscripts,install_scripts,messages,system}`
-  for all languages plus the whole `Francais/installdir.SunOS`.  All 94 missing
-  English/Solaris files are present on GVX 2.3.2 (1998-07-21); the 123 intact 2.3.3 XIST
-  files are byte-identical to 2.3.2, so 2.3.2 is used to fill the gap.
+  for all languages plus the whole `Francais/installdir.SunOS`: 94 English/Solaris XIST
+  files (installer scripts, messages, help), no payload.  `tools/mockinstall.py` re-enacts
+  those scripts itself, so they are not needed; the one decision it used to read from one
+  (`install_scripts/install_bwsdata.csh` removing `bwsdata/StandardSNI.Icons` on a 2.2+
+  upgrade) is built in.  (They are on GVX 2.3.2, 1998-07-21, whose 123 XIST files present
+  on both CDs are byte-identical to 2.3.3's; that CD is no longer used.)
 * PCR 3.4 / 4.4 sources (bitsavers PARC/PCR) used as reference for the runtime.
 
 ## Installer (XIST) flow – re-enacted by `tools/mockinstall.py`
