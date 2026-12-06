@@ -12,6 +12,7 @@
 #   GVX_LOG     runtime log file (default <install>/opt/XSoft/logs/gvxport.log)
 #   GVX_STANDALONE=yes, GVX_XNS_DOMAIN, GVX_XNS_ORG, GVX_XNS_ROUTER: see gvx-services.sh
 #   startgvx -fileservice: administration of the XNS File Service (if installed)
+#   startgvx -services: the terminal Services Executive (if Shared Document Services are installed)
 OPT=@OPT@
 NATIVE=$OPT/GVX/native
 . "$NATIVE/gvx-env.sh"
@@ -30,6 +31,14 @@ if [ "$1" = -fileservice ]; then
         BS5800_DEF_DOM="${GVX_XNS_DOMAIN:-Home}" BS5800_DEF_ORG="${GVX_XNS_ORG:-Xerox}" \
         PATH="$BS/vcs:$BS/bin:$GVX_INSTALL_ROOT/usr/local/sunos/bin:/usr/bin:/bin:." \
         GVX_VCRED=580:580:580:580 GVX_LOG="$OPT/logs/fileservice.log" "$BS/bin/58adm"
+fi
+# startgvx -services [server/service]: the terminal Services Executive (SEtty) of Shared
+# Document Services: the commands of the Service Executive icon (Clearinghouse, Mail and
+# Print Service) from a terminal; GlobalView has to be running
+if [ "$1" = -services ]; then
+    [ -x "$OPT/SDS/bin/setty" ] || { echo "startgvx: Shared Document Services are not installed" >&2; exit 1; }
+    shift
+    cd / && GVX_LOG="${GVX_LOG:-$OPT/logs/setty.log}" exec "$OPT/SDS/bin/setty" "$@"
 fi
 if [ -z "$DISPLAY" ] && [ "$(uname -s)" = Darwin ]; then
     open -a XQuartz 2>/dev/null
