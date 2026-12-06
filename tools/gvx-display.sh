@@ -96,7 +96,8 @@ esac
 if [ "${GVX_PRINTER:-yes}" != no ] && [ -f $gvx_native/gvx-printd.py ] && command -v python3 >/dev/null 2>&1; then
     gvx_pid=/tmp/.gvx-printd.`id -u`.pid
     if ! { [ -f $gvx_pid ] && kill -0 `cat $gvx_pid` 2>/dev/null; }; then
-        (DISPLAY=$gvx_updpy nohup python3 $gvx_native/gvx-printd.py </dev/null >>/tmp/.gvx-printd.`id -u`.log 2>&1 & echo $! > $gvx_pid)
+        # (not nohup: on macOS it refuses to run outside a login session)
+        (trap '' HUP; DISPLAY=$gvx_updpy python3 $gvx_native/gvx-printd.py </dev/null >>/tmp/.gvx-printd.`id -u`.log 2>&1 & echo $! > $gvx_pid)
         echo "GVX: virtual printer started (log /tmp/.gvx-printd.`id -u`.log)"
     fi
 fi
