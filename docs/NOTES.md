@@ -337,8 +337,9 @@ installs it.  A release is `build.sh --no-install` zipped without `.work`.
   `.gvx-fixval` (the permission list is applied again to the new programs), and the native
   code cache unless both releases have the same translator and runtime (`RELEASE_ABI`).
   The Installation Guide (613P03531, appendix A and C) names desktops and system/printing
-  as the user data of a workstation; the Loader is kept as well, and the next start
-  installs the release's `newAppls` over the applications of the same name.
+  as the user data of a workstation; the Loader is kept as well, and the
+  `newAppls` the old install had already loaded are not offered again.  In `bs5800`,
+  `adm/perm` and the shell files (`.login`, `.Profile` ...) are the release's.
 - Not verified against a File Service volume made by the service (it does not register
   yet); tested with files placed in `SDS/XNSfileServers`.
 

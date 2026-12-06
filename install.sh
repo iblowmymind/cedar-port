@@ -139,7 +139,7 @@ if [ $MODE = upgrade ]; then
     # GlobalView must not be running: its files are about to be moved
     if pgrep -f "$ROOT/(opt|scsx|usr)/" >/dev/null 2>&1; then
         pgrep -fl "$ROOT/(opt|scsx|usr)/" | cut -c1-120 | head -5
-        die "GlobalView or its services are running from $ROOT: log off and quit GlobalView (startgvx -cleanup stops what is left), then run install.sh again"
+        die "GlobalView or its services are running from $ROOT: log off and quit GlobalView, run startgvx -cleanup, stop what is still listed above (kill PID), then run install.sh again"
     fi
 else
     ask BIN "Put the startgvx command in" "$HOME/.local/bin"
@@ -194,7 +194,7 @@ if [ $MODE = upgrade ]; then
     [ -n "$abi" ] && [ "$abi" = "$(info "$HERE/release.info" RELEASE_ABI)" ] && KEEPNATIVE=--keep-native
     python3 "$HERE/gvx-port/tools/upgrade.py" "$ROOT" "$NEWROOT" $KEEPNATIVE ||
         { rm -rf "$NEWROOT"; die "the upgrade failed; the install in $PREFIX is unchanged"; }
-    # the earlier programs (no user data is left in them): kept until the next upgrade
+    # the earlier programs (no user data is left in them)
     BACKUP=$PREFIX/root.old-$OLD
     [ -e "$BACKUP" ] && BACKUP=$BACKUP-$(date +%Y%m%d%H%M%S)
     mv "$ROOT" "$BACKUP"
@@ -217,8 +217,7 @@ finish_startgvx
 cp "$HERE/release.info" "$PREFIX/release.info"
 printf 'SDS=%s\nSTANDALONE=%s\nBIN=%s\n' "$SDS" "$STANDALONE" "$BIN" > "$PREFIX/install.conf"
 if [ $MODE = upgrade ]; then
-    echo "GlobalView in $PREFIX is now version $NEW_VERSION build ${NEW_BUILD:-0}.  The next start installs this"
-    echo "release's applications into the Loader, replacing those of the same name."
+    echo "GlobalView in $PREFIX is now version $NEW_VERSION build ${NEW_BUILD:-0}."
 else
     echo "GlobalView $NEW_VERSION build ${NEW_BUILD:-0} is installed in $PREFIX."
     echo "See README.md for the first start."
