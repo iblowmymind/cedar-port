@@ -211,24 +211,13 @@ static uint32_t t_select(CPU *C)
     }
     struct timeval tv, *tp = NULL;
     if (A(4)) { tv.tv_sec = LD32(A(4)); tv.tv_usec = LD32(A(4) + 4); tp = &tv; }
-    /* a blocking select also wakes for a signal (see rt_sig_wake_fd in rt_signals.c) */
-    int wk = -1, hn = n;
-    if (!tp || tv.tv_sec || tv.tv_usec) {
-        if (rt_sig_unmasked_pending()) return fail_errno(C, EINTR);
-        wk = rt_sig_wake_fd();
-        if (wk >= 0 && wk < FD_SETSIZE) {
-            if (!g[0]) FD_ZERO(&s[0]);
-            FD_SET(wk, &s[0]);
-            if (wk >= hn) hn = wk + 1;
-        } else wk = -1;
-    }
-    int r = select(hn, (g[0] || wk >= 0) ? &s[0] : NULL, g[1] ? &s[1] : NULL, g[2] ? &s[2] : NULL, tp);
+    /* a blocking select also ends for a signal (see rt_sig_select in rt_signals.c) */
+    int r;
+    if (!tp || tv.tv_sec || tv.tv_usec)
+        r = rt_sig_select(n, g[0] ? &s[0] : NULL, g[1] ? &s[1] : NULL, g[2] ? &s[2] : NULL, tp);
+    else
+        r = select(n, g[0] ? &s[0] : NULL, g[1] ? &s[1] : NULL, g[2] ? &s[2] : NULL, tp);
     if (r < 0) return fail_errno(C, errno);
-    if (wk >= 0 && FD_ISSET(wk, &s[0])) {
-        FD_CLR(wk, &s[0]);
-        rt_sig_wake_hit();
-        if (--r == 0) return fail_errno(C, EINTR);
-    }
     for (int k = 0; k < 3; k++) {
         if (!g[k]) continue;
         for (int wd = 0; wd < (n + 31) / 32; wd++) {

@@ -16,6 +16,8 @@
  */
 #include "rt.h"
 #include <signal.h>
+#include <poll.h>
+#include <sys/select.h>
 #include <fcntl.h>
 #include <time.h>
 #include <sys/resource.h>
@@ -118,6 +120,25 @@ static void wake_init(void)
         fcntl(h[i], F_SETFL, fcntl(h[i], F_GETFL) | O_NONBLOCK);
         wakefd[i] = h[i];
     }
+    rt_sig_wake_prime();
+}
+/* macOS: poll() registers a kevent for each descriptor, and the kernel refuses to grow the
+   process's per-descriptor knote table for a descriptor at or above the soft
+   RLIMIT_NOFILE (kq_add_knote: EINVAL, which poll reports as POLLNVAL).  The wake pipe is
+   above the guest's soft limit on purpose, so poll it once under the hard limit: the table
+   then covers it, and it is never shrunk.  A forked child starts with an empty table
+   (wake_init runs again there).  Returns 0 if poll accepts the pipe. */
+int rt_sig_wake_prime(void)
+{
+    if (wakefd[0] < 0) return -1;
+    struct rlimit rl, rl0;
+    if (getrlimit(RLIMIT_NOFILE, &rl0) < 0) return -1;
+    rl = rl0; rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+    struct pollfd pf = {wakefd[0], POLLIN, 0};
+    int r = poll(&pf, 1, 0);
+    setrlimit(RLIMIT_NOFILE, &rl0);
+    return r >= 0 && !(pf.revents & POLLNVAL) ? 0 : -1;
 }
 static volatile int wake_lastsig;   /* the last signal that wrote the pipe (diagnostics) */
 /* stop using the pipe in this process (it misbehaves here: see the log) */
@@ -160,6 +181,47 @@ static void wait_unmasked(void)
     sigprocmask(SIG_SETMASK, &prev, NULL);
 }
 void rt_sig_pause(void) { wait_unmasked(); }
+/* select() that a signal the guest does not block also ends, with EINTR, even one that
+   came just before: the check and the wait are atomic (host signals blocked in between,
+   pselect lets them in again).  No descriptor is needed, unlike for poll. */
+int rt_sig_select(int n, fd_set *r, fd_set *w, fd_set *x, struct timeval *tv)
+{
+    sigset_t all, prev;
+    struct timespec ts, *tp = NULL;
+    if (tv) { ts.tv_sec = tv->tv_sec; ts.tv_nsec = tv->tv_usec * 1000; tp = &ts; }
+    sigfillset(&all);
+    sigdelset(&all, SIGSEGV); sigdelset(&all, SIGBUS); sigdelset(&all, SIGILL); sigdelset(&all, SIGFPE);
+    sigprocmask(SIG_BLOCK, &all, &prev);
+    int res, e;
+    fd_set r0, w0, x0;
+    if (r) r0 = *r;
+    if (w) w0 = *w;
+    if (x) x0 = *x;
+    struct timespec end = {0, 0}, now;
+    if (tp) {
+        clock_gettime(CLOCK_MONOTONIC, &end);
+        end.tv_sec += ts.tv_sec; end.tv_nsec += ts.tv_nsec;
+        if (end.tv_nsec >= 1000000000L) { end.tv_sec++; end.tv_nsec -= 1000000000L; }
+    }
+    for (;;) {
+        if (rt_sig_unmasked_pending()) { res = -1; e = EINTR; break; }
+        res = pselect(n, r, w, x, tp, &prev); e = errno;
+        if (res >= 0 || e != EINTR) break;
+        /* a signal the guest blocks: it stays pending, the wait goes on */
+        if (r) *r = r0;
+        if (w) *w = w0;
+        if (x) *x = x0;
+        if (tp) {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            ts.tv_sec = end.tv_sec - now.tv_sec; ts.tv_nsec = end.tv_nsec - now.tv_nsec;
+            if (ts.tv_nsec < 0) { ts.tv_sec--; ts.tv_nsec += 1000000000L; }
+            if (ts.tv_sec < 0) { ts.tv_sec = 0; ts.tv_nsec = 0; }
+        }
+    }
+    sigprocmask(SIG_SETMASK, &prev, NULL);
+    errno = e;
+    return res;
+}
 
 /* ------------------------------------------------------------------ host side */
 static void host_handler(int hs, siginfo_t *si, void *uc);

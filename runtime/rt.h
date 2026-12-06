@@ -4,6 +4,8 @@
 #include "cpu.h"
 #include <stdio.h>
 #include <sys/types.h>
+#include <sys/select.h>
+#include <sys/time.h>
 
 enum { TR_CALLS = 1, TR_SYSCALLS = 2, TR_SIGNALS = 4, TR_MMAP = 8, TR_THUNKS = 16, TR_FILES = 32, TR_WINDOWS = 64 };
 extern unsigned rt_trace;
@@ -78,6 +80,8 @@ void rt_sig_mask_set(const uint32_t m[4]);
 void rt_sig_after_fork(void);
 int rt_sig_wake_fd(void);
 void rt_sig_wake_disable(const char *why);
+int rt_sig_wake_prime(void);
+int rt_sig_select(int n, fd_set *r, fd_set *w, fd_set *x, struct timeval *tv);
 void rt_sig_wake_hit(void);
 int rt_sig_unmasked_pending(void);
 void rt_sig_pause(void);
