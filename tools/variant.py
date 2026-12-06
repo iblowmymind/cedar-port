@@ -4,7 +4,7 @@ variant.py - install variants for prebuilt releases.
 
 A release is built once, with every choice that costs translation time turned on (Shared
 Document Services installed).  The other choice is shipped as a delta: the files in which the
-Xerox installer's result differs.  setup.sh applies it to the unpacked install.
+Xerox installer's result differs.  install.sh applies it to the unpacked install.
 
   variant.py make BASE VARIANT OUT.tar   BASE and VARIANT: two install roots made by the
                                           installer (before translation); OUT holds the files

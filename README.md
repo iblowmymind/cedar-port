@@ -23,33 +23,40 @@ already translated for Linux x86-64 and macOS arm64 (Apple silicon).  No compile
 ```sh
 unzip GlobalView-<version>-<platform>.zip
 cd GlobalView-<version>-<platform>
-./setup.sh
-```
-
-`setup.sh` asks where to install (default `~/GlobalView`), whether to install the Shared
-Document Services, whether this is a standalone or networked installation, and for a license file.  It then puts `startgvx` on your PATH.
-
-### Installing from source
-
-You need the GlobalView CD-ROMs (the installer downloads the 2.1 and 2.3.3 images
-from Bitsavers if you do not have them) and a license file.
-
-```sh
-git clone https://github.com/iblowmymind/gvx-port && cd gvx-port
 ./install.sh
 ```
 
 `install.sh` asks where to install (default `~/GlobalView`), whether to install the Shared
-Document Services, whether this is a standalone or networked installation.  It then:
+Document Services, whether this is a standalone or networked installation, and for a license file.  It then puts `startgvx` on your PATH.
+
+### Building from source
+
+You need the GlobalView CD-ROMs (the build downloads the 2.1 and 2.3.3 images
+from Bitsavers if you do not have them) and a license file.
+
+```sh
+git clone https://github.com/iblowmymind/gvx-port && cd gvx-port
+./build.sh
+```
+
+`build.sh` makes the same thing a prebuilt release holds, in `build/`:
 
 1. fetches and extracts the CDs,
 2. Installs 2.1 + the 2.3.3 upgrade,
 3. translates GVX into native code (This takes a while: about an hour on a 4-core machine),
-4. puts `startgvx` on your path.
+4. runs `build/install.sh`, which asks the questions above (`--no-install` stops before this).
+
+Running it again rebuilds only what changed in the sources and gives the build the next
+build number.  The version is in the `VERSION` file.
 
 ## Updating
 
-To update, `git pull` and run `./install.sh` again. Your data is preserved.
+Run the `install.sh` of a newer release (or `git pull` and `./build.sh`) and give it the
+directory GlobalView is installed in.  It compares the versions and upgrades the install:
+the programs, their native code, the helpers and launchers are replaced; your data is kept
+(the GlobalView file system with the desktops and the printing volume, the File Service
+volumes, the Clearinghouse, mail and print service data, the license, settings and logs).
+Quit GlobalView first.  The earlier programs stay in `root.old-<version>` and can be removed.
 
 ## Usage
 

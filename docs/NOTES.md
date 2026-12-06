@@ -270,7 +270,7 @@ there) or saved to ~/Desktop (`GVX_PRINT_ACTION=save|dialog|none`, `GVX_PRINT_DI
 
 ## Relocatable installs and the macOS port (Dec 4-5)
 
-`install.sh` builds an install owned by an ordinary user, in any directory, with nothing
+`build.sh` and `install.sh` make an install owned by an ordinary user, in any directory, with nothing
 created outside it - the only way on macOS (read-only system volume, no /opt or / links)
 and the default on Linux.  `tools/activate.sh` still has the old `system` mode (Linux,
 root: /opt/XSoft bind mount, /xws ... links, xwssysu account, binfmt_misc).
@@ -311,6 +311,36 @@ root: /opt/XSoft bind mount, /xws ... links, xwssysu account, binfmt_misc).
   credentials) any readable directory works (/var/tmp, /home/..., the CD); the earlier
   "path name entered is not accessible" outside /tmp was seen only in the root-run system
   mode, where GlobalView's real user was root and it ran as xwssysu.
+
+## Building, installing, upgrading (Dec 6)
+
+One way to an install: `build.sh` builds a distribution in `build/` (working files in
+`build/.work`: the CDs, the two XIST results `xist-sds` / `xist-nosds`, the tree being
+translated with its `.sparc-originals`), and `install.sh` (copied into the distribution)
+installs it.  A release is `build.sh --no-install` zipped without `.work`.
+- **Version**: `VERSION` (or `--version`) plus a build number that goes up whenever the
+  sources a distribution is made from changed (`RELEASE_STAMP`).  `release.info` is copied
+  into the install; `install.conf` records SDS / standalone / the startgvx directory.
+- **Rebuilds**: the stages keep stamps of the sources they depend on (`.done-port`:
+  translator, runtime, xnskernel; `.done-modules`: translator, modport) and redo only on a
+  change; the compiler cache makes the unchanged units cheap.
+- **Upgrade** (`tools/upgrade.py`): the new root is unpacked next to the old one
+  (`root.new`), what is not the release's is moved into it by rename (modes and times
+  unchanged), then the roots are swapped and the new one is activated.  Kept whole:
+  `GVX/system/ns` (system volume, Loader; with SDS the Clearinghouse, Mail and Print
+  Service data live in it), `GVX/system/printing` (printingVol), `GVX/desktops`,
+  `SDS/XNSfileServers` (File Service volumes, `ns_volume_location`), `License/license.dat`.
+  Kept per file in `SDS/scsx/bs5800` and `SDS/system`: the data files (`.StableData`,
+  `FS/NAME.FS`, `adm/tabs`, `Genesis`, `config` ...), not the programs and scripts.  Kept
+  anywhere: files only the old install has (`Comm/hostid.<uid>`, logs, `GVX/misc/UserX`,
+  added fonts ...).  Not kept: `usr`, `tmp`, `newAppls`, `GVX/lp` (activation makes them),
+  `.gvx-fixval` (the permission list is applied again to the new programs), and the native
+  code cache unless both releases have the same translator and runtime (`RELEASE_ABI`).
+  The Installation Guide (613P03531, appendix A and C) names desktops and system/printing
+  as the user data of a workstation; the Loader is kept as well, and the next start
+  installs the release's `newAppls` over the applications of the same name.
+- Not verified against a File Service volume made by the service (it does not register
+  yet); tested with files placed in `SDS/XNSfileServers`.
 
 ## Online help (Dec 5)
 The GVX Online Help button (a CUSP button: `EXECUTE UNIX '/online/online'`) runs the

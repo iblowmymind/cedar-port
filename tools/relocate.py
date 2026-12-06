@@ -18,7 +18,8 @@ ROOTS = ['/opt/XSoft', '/XSoft', '/xws', '/online', '/nal', '/wfw', '/usr/openwi
 # a root at a token boundary, followed by '/', a delimiter or the end
 PAT = re.compile(r'(?:(?<=^)|(?<=[\s;|&(`\'"=:]))(' + '|'.join(re.escape(r) for r in sorted(ROOTS, key=len, reverse=True))
                  + r')(?=[/\s;|&)`\'":]|$)', re.M)
-SKIP_DIRS = {'ns', 'logs', 'native', 'printingVol', 'build'}
+SKIP_DIRS = {'ns', 'logs', 'native', 'printingVol', 'build',
+             'desktops', 'XNSfileServers'}   # (user data: never rewritten)
 
 
 def scripts(root):

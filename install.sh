@@ -1,57 +1,55 @@
 #!/bin/sh
-# install.sh - build Xerox GlobalView for X (2.1 + 2.3.3) natively for this computer from the
-# original CD-ROMs and install it for the current user.
+# install.sh - install Xerox GlobalView for X (gvx-port) for the current user from a
+# distribution: a prebuilt release, or the build/ directory that build.sh makes.  The
+# distribution holds GlobalView 2.1 + 2.3.3 already installed and translated into native
+# code for this kind of computer; install.sh puts it in place, or upgrades the install
+# that is already there:
 #
-#   git clone ... gvx-port && cd gvx-port && ./install.sh
+#   unzip GlobalView-<version>-<platform>.zip && cd GlobalView-<version>-<platform> && ./install.sh
+#   (from source: ./build.sh, which ends by running build/install.sh)
 #
-# Linux (x86-64, arm64) and macOS (Apple silicon, Intel; with XQuartz).  No root needed:
-# the install is self-contained in PREFIX (default ~/GlobalView) and only one command is
-# put on your PATH: startgvx.
+# No compiler and no root needed; nothing outside the install directory is changed apart
+# from the startgvx command (and, if you agree, a PATH line in your shell profile).
 #
-# What it does:
-#   1. fetches the GlobalView 2.1 and 2.3.3 CD images from bitsavers (or uses the
-#      ISO files / mounted or extracted CDs you name) and extracts them
-#   2. re-enacts the Xerox installer (XIST) for GlobalView 2.1 and the 2.3.3 upgrade with
-#      every application, optionally with Shared Document Services (tools/mockinstall.py)
-#   3. translates every SPARC/Solaris program and loadable application module of the install
-#      into native code (translator/, tools/port.py, tools/modport.py)
-#   4. activates the install (tools/activate.sh: relocatable mode) and installs startgvx
+# A new install asks whether to install Shared Document Services, whether this is a
+# standalone workstation, and for your license file.
+#
+# When GlobalView is already installed in the directory, the versions are compared:
+#   - this distribution is newer: an upgrade.  The programs, their native code, the
+#     helpers, launchers and the native code cache of the applications become this
+#     release's.  Everything else is kept: the GlobalView file system (system volume,
+#     Loader, desktops, the printing volume), the File Service volumes, the Clearinghouse,
+#     mail and print service data, the license, the XNS host number, settings, logs and
+#     any file that is not part of a release (tools/upgrade.py has the list).  The choices
+#     of the first install (SDS, standalone, where startgvx is) are kept unless given
+#     again.  The earlier programs are left in root.old-<version>, which can be removed.
+#   - the same version: nothing to do (with --license FILE: the license is installed)
+#   - older: refused
+#   --force installs this distribution over the existing install whatever the versions.
 #
 # Options (anything not given is asked for; --yes takes the defaults):
 #   --prefix DIR          install location (default ~/GlobalView)
 #   --bin DIR             where the startgvx command goes (default ~/.local/bin)
-#   --cd21 ISO|DIR        GlobalView 2.1 CD (default: download from bitsavers)
-#   --cd233 ISO|DIR       GlobalView 2.3.3 CD
 #   --license FILE        your GlobalView license file (license.dat)
-#   --no-license          build without one (install it later: ./install.sh --license FILE,
-#                         which only installs the license when the rest is done)
-#   --no-modules          do not translate the application modules ahead of time (each is
-#                         translated the first time GlobalView loads it)
-#   --sds yes|no          install Shared Document Services (Clearinghouse, mail, print and
-#                         file services for the XNS network)   [default no]
+#   --no-license          install without one (add it later: ./install.sh --license FILE)
+#   --sds yes|no          Shared Document Services (Clearinghouse, mail, print and file
+#                         services for the XNS network)                          [default no]
 #   --standalone yes|no   standalone workstation: no XNS network                [default no]
-#   --jobs N              parallel compile jobs
+#   --force               install over the existing install whatever its version
 #   --yes                 do not ask; use the defaults for anything not given
-# Each stage is skipped when it has completed before; --force redoes them all.
 set -e
-REPO=$(cd "$(dirname "$0")" && pwd)
-PREFIX=; BIN=; CD21=; CD233=; LICENSE=; SDS=; STANDALONE=; YES=; FORCE=; JOBS=; NOLIC=; NOMOD=; STOPAFTER=
+HERE=$(cd "$(dirname "$0")" && pwd)
+PREFIX=; BIN=; LICENSE=; SDS=; STANDALONE=; YES=; NOLIC=; FORCE=
 while [ $# -gt 0 ]; do
     case "$1" in
     --prefix) PREFIX=$2; shift ;;
     --bin) BIN=$2; shift ;;
-    --cd21) CD21=$2; shift ;;
-    --cd232) shift ;;   # no longer needed (accepted, ignored)
-    --cd233) CD233=$2; shift ;;
     --license) LICENSE=$2; shift ;;
     --no-license) NOLIC=1 ;;
-    --no-modules) NOMOD=1 ;;
     --sds) SDS=$2; shift ;;
     --standalone) STANDALONE=$2; shift ;;
-    --jobs) JOBS=$2; shift ;;
-    --yes|-y) YES=1 ;;
     --force) FORCE=1 ;;
-    --stop-after) STOPAFTER=$2; shift ;;   # (release builds: install = only the Xerox installer)
+    --yes|-y) YES=1 ;;
     -h|--help) sed -n '2,/^set -e/p' "$0" | sed 's/^# \{0,1\}//; /^set -e/d'; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -60,7 +58,6 @@ done
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
-# ask VAR "question" default
 ask() {
     eval "cur=\${$1}"
     [ -n "$cur" ] && return
@@ -70,158 +67,159 @@ ask() {
     eval "$1=\${ans:-\$3}"
 }
 yesno() { case "$1" in [Yy]*|1|true|on) echo yes ;; *) echo no ;; esac; }
+# info FILE KEY: a value of a release.info / install.conf file
+info() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | head -1; }
+# newer A B: version A (dotted numbers) is newer than B
+newer() {
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1)" = "$1" ]
+}
 
 OS=$(uname -s); ARCH=$(uname -m)
-echo "GlobalView for X - native build for $OS $ARCH"
+if [ ! -f "$HERE/release.info" ]; then
+    # the source tree: the distribution is build/, made by build.sh
+    [ -f "$HERE/build/release.info" ] && [ -x "$HERE/build/install.sh" ] ||
+        die "there is no distribution here: run ./build.sh (it builds one in build/ and installs it)"
+    exec "$HERE/build/install.sh" ${PREFIX:+--prefix "$PREFIX"} ${BIN:+--bin "$BIN"} ${LICENSE:+--license "$LICENSE"} \
+        ${NOLIC:+--no-license} ${SDS:+--sds "$SDS"} ${STANDALONE:+--standalone "$STANDALONE"} ${FORCE:+--force} ${YES:+--yes}
+fi
+NEW_VERSION=$(info "$HERE/release.info" RELEASE_VERSION); NEW_BUILD=$(info "$HERE/release.info" RELEASE_BUILD)
+RELEASE_OS=$(info "$HERE/release.info" RELEASE_OS); RELEASE_ARCH=$(info "$HERE/release.info" RELEASE_ARCH)
+NEW=$NEW_VERSION.${NEW_BUILD:-0}
+echo "GlobalView for X $NEW_VERSION (build ${NEW_BUILD:-0}) for $RELEASE_OS $RELEASE_ARCH"
+case "$ARCH" in aarch64) A=arm64 ;; amd64) A=x86_64 ;; *) A=$ARCH ;; esac
+[ "$OS" = "$RELEASE_OS" ] && [ "$A" = "$RELEASE_ARCH" ] ||
+    die "this distribution is for $RELEASE_OS $RELEASE_ARCH, not $OS $ARCH (build from source with build.sh)"
 
-# ------------------------------------------------------------------ choices
 ask PREFIX "Install GlobalView in" "$HOME/GlobalView"
-ask BIN "Put the startgvx command in" "$HOME/.local/bin"
-ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" no
-ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
-SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
-[ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat)" ""
-[ -n "$NOLIC" ] || [ -n "$LICENSE" ] || die "a GlobalView license file is required (--license FILE; --no-license to build without one)"
-mkdir -p "$PREFIX" "$BIN"
-PREFIX=$(cd "$PREFIX" && pwd)
-ROOT=$PREFIX/root; MEDIA=$PREFIX/media; BUILD=$PREFIX/build
-mkdir -p "$MEDIA" "$BUILD"
-if [ -z "$LICENSE" ]; then   # an empty placeholder: GlobalView will not start until one is installed
-    LICENSE=$BUILD/no-license.dat; : > "$LICENSE"
-else
+mkdir -p "$PREFIX"; PREFIX=$(cd "$PREFIX" && pwd)
+[ "$HERE" != "$PREFIX" ] || die "the install location is the distribution itself; choose another directory"
+ROOT=$PREFIX/root; REPO=$PREFIX/gvx-port
+HOW="./install.sh --license FILE"
+. "$HERE/gvx-port/tools/finish-install.sh"
+if [ -n "$LICENSE" ]; then
     [ -f "$LICENSE" ] || die "no license file $LICENSE"
     LICENSE=$(cd "$(dirname "$LICENSE")" && pwd)/$(basename "$LICENSE")
 fi
-[ -n "$JOBS" ] || JOBS=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 2)
-stage_done() { [ -z "$FORCE" ] && [ -f "$PREFIX/.done-$1" ]; }
-mark() { touch "$PREFIX/.done-$1"; }
-# the native-code stage is redone when the translator, runtime or XNS host changed since
-# (a git pull followed by ./install.sh rebuilds what changed; unchanged files are reused)
-port_stamp() {
-    cat "$REPO"/translator/*.py "$REPO"/runtime/*.[chS] "$REPO"/xnskernel/*.[ch] \
-        "$REPO"/tools/port.py "$REPO"/tools/build_xnskernel.py "$REPO"/tools/hostcc.py 2>/dev/null | cksum | cut -d' ' -f1
-}
-port_done() { stage_done port && [ "$(cat "$PREFIX/.done-port")" = "$(port_stamp)" ]; }
-# a compiler cache, if one is installed (GVX_CC_LAUNCHER= turns it off)
-if [ -z "${GVX_CC_LAUNCHER+set}" ] && command -v ccache >/dev/null 2>&1; then
-    export GVX_CC_LAUNCHER=ccache
+
+# ------------------------------------------------------------------ what is there
+# an existing install: one made by this script (release.info), by its predecessors
+# (setup.sh: .setup-done; the earlier install.sh: .done-install) or any activated root
+MODE=fresh
+if [ -d "$ROOT/opt/XSoft" ] && { [ -f "$PREFIX/release.info" ] || [ -f "$PREFIX/.setup-done" ] ||
+     [ -f "$PREFIX/.done-install" ] || [ -f "$ROOT/.relocated-root" ]; }; then
+    OLD_VERSION=$(info "$PREFIX/release.info" RELEASE_VERSION); OLD_BUILD=$(info "$PREFIX/release.info" RELEASE_BUILD)
+    case "$OLD_VERSION" in ""|*[!0-9.]*) OLD_VERSION=0 ;; esac   # (before versions, or a dated release name)
+    OLD=$OLD_VERSION.${OLD_BUILD:-0}
+    OLDNAME="version $OLD_VERSION build ${OLD_BUILD:-0}"; [ "$OLD" = 0.0 ] && OLDNAME="an earlier, unnumbered version"
+    echo "GlobalView is installed in $PREFIX: $OLDNAME"
+    if [ -n "$FORCE" ] || newer "$NEW" "$OLD"; then MODE=upgrade
+    elif [ "$NEW" = "$OLD" ]; then
+        if [ -n "$LICENSE" ]; then finish_license; exit 0; fi
+        echo "It is this version: nothing to do.  (--license FILE installs a license; --force installs again.)"
+        exit 0
+    else
+        die "the installed version is newer than this one ($NEW_VERSION build ${NEW_BUILD:-0}); nothing was changed (--force to install it anyway)"
+    fi
+elif [ -e "$ROOT" ]; then
+    die "$ROOT exists but is not a GlobalView install of gvx-port; choose another directory or move it away"
 fi
+
+if [ $MODE = upgrade ]; then
+    # the choices of the first install, unless given again
+    C=$PREFIX/install.conf
+    [ -n "$BIN" ] || BIN=$(info "$C" BIN)
+    [ -n "$SDS" ] || SDS=$(info "$C" SDS)
+    [ -n "$STANDALONE" ] || STANDALONE=$(info "$C" STANDALONE)
+    # (installs made before install.conf: SDS is there or not; standalone is in gvx-env.sh)
+    [ -n "$SDS" ] || { [ -d "$ROOT/opt/XSoft/SDS" ] && SDS=yes || SDS=no; }
+    [ -n "$STANDALONE" ] || STANDALONE=$(sed -n 's/^: ${GVX_STANDALONE:=\([a-z]*\)}.*/\1/p' "$ROOT/opt/XSoft/GVX/native/gvx-env.sh" 2>/dev/null | head -1)
+    [ -n "$BIN" ] || { p=$(command -v startgvx 2>/dev/null || true); [ -n "$p" ] && grep -qF "$ROOT/" "$p" 2>/dev/null && BIN=$(dirname "$p"); }
+    ask BIN "Put the startgvx command in" "$HOME/.local/bin"
+    SDS=$(yesno "$SDS"); STANDALONE=$(yesno "${STANDALONE:-no}")
+    # GlobalView must not be running: its files are about to be moved
+    if pgrep -f "$ROOT/(opt|scsx|usr)/" >/dev/null 2>&1; then
+        pgrep -fl "$ROOT/(opt|scsx|usr)/" | cut -c1-120 | head -5
+        die "GlobalView or its services are running from $ROOT: log off and quit GlobalView (startgvx -cleanup stops what is left), then run install.sh again"
+    fi
+else
+    ask BIN "Put the startgvx command in" "$HOME/.local/bin"
+    ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" no
+    ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
+    SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
+    [ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat)" ""
+    [ -n "$NOLIC" ] || [ -n "$LICENSE" ] || die "a GlobalView license file is required (--license FILE; --no-license to install without one)"
+    if [ -n "$LICENSE" ]; then
+        [ -f "$LICENSE" ] || die "no license file $LICENSE"
+        LICENSE=$(cd "$(dirname "$LICENSE")" && pwd)/$(basename "$LICENSE")
+    fi
+fi
+mkdir -p "$BIN"; BIN=$(cd "$BIN" && pwd)
 
 # ------------------------------------------------------------------ prerequisites
 say "Checking prerequisites"
 miss=
-for c in python3 curl gunzip csh xdpyinfo xprop xmodmap xset xrdb xhost; do
+for c in python3 csh xdpyinfo xprop xmodmap xset xrdb xhost; do
     command -v $c >/dev/null 2>&1 || miss="$miss $c"
 done
-CC=${CC:-$(command -v clang || command -v cc || true)}
-[ -n "$CC" ] || miss="$miss clang"
-EXTRACT=
-if command -v bsdtar >/dev/null 2>&1; then EXTRACT=bsdtar
-elif command -v 7z >/dev/null 2>&1; then EXTRACT=7z
-else miss="$miss bsdtar"; fi
 if [ -n "$miss" ]; then
     echo "missing:$miss"
     if [ "$OS" = Darwin ]; then
-        echo "Install the Xcode command line tools (xcode-select --install), XQuartz (https://www.xquartz.org)"
-        echo "and Python 3; bsdtar, curl and csh come with macOS."
+        echo "Install XQuartz (https://www.xquartz.org) and Python 3 (xcode-select --install)."
     else
-        echo "Debian/Ubuntu: sudo apt install clang python3 curl csh libarchive-tools x11-utils x11-xserver-utils xfonts-75dpi xfonts-100dpi libx11-dev libxau-dev"
-        echo "Fedora:        sudo dnf install clang python3 curl tcsh bsdtar xorg-x11-utils xorg-x11-server-utils libX11-devel libXau-devel"
+        echo "Debian/Ubuntu: sudo apt install python3 csh x11-utils x11-xserver-utils xfonts-75dpi xfonts-100dpi"
+        echo "Fedora:        sudo dnf install python3 tcsh xorg-x11-utils xorg-x11-server-utils xorg-x11-fonts-75dpi xorg-x11-fonts-100dpi"
     fi
     die "install the missing programs and run install.sh again"
 fi
-# the X11 development files (Xlib for the runtime, libXau for x8proxy)
-XF="$(python3 "$REPO/tools/hostcc.py" x11) $(python3 "$REPO/tools/hostcc.py" xau)"
-printf '#include <X11/Xlib.h>\n#include <X11/Xauth.h>\nint main(void){return XOpenDisplay(0)==0 && XauFileName()==0;}\n' > "$BUILD/x11test.c"
-if ! $CC -o "$BUILD/x11test" "$BUILD/x11test.c" $XF > "$BUILD/x11test.log" 2>&1; then
-    cat "$BUILD/x11test.log" >&2
-    die "cannot build against X11 (Xlib, libXau development files; on macOS install XQuartz)"
-fi
-export CC
 
-# ------------------------------------------------------------------ the CDs
-BITSAVERS="https://bitsavers.trailing-edge.com https://bitsavers.org http://www.bitsavers.org"
-fetch() {   # name file -> $MEDIA/file
-    [ -s "$MEDIA/$2" ] && return
-    for m in $BITSAVERS; do
-        echo "fetching $1 CD from $m"
-        curl -fL --retry 3 -o "$MEDIA/$2.part" "$m/bits/Xerox/XSoft/GVX/$2" && mv "$MEDIA/$2.part" "$MEDIA/$2" && return
-    done
-    die "could not download $2 from bitsavers; download it yourself and pass the ISO with --cd..."
-}
-media() {   # var name bitsavers-file dir -> sets var to the extracted CD directory
-    eval "src=\${$1}"
-    dir=$MEDIA/$4
-    if [ -n "$src" ] && [ -d "$src" ]; then eval "$1=\$(cd \"\$src\" && pwd)"; return; fi
-    if [ -f "$dir/.extracted" ] && [ -z "$FORCE" ]; then eval "$1=\$dir"; return; fi
-    if [ -z "$src" ]; then fetch "$2" "$3"; src=$MEDIA/$3; fi
-    iso=$src
-    case "$src" in *.gz)
-        iso=$MEDIA/$4.iso
-        [ -s "$iso" ] || { echo "decompressing $(basename "$src")"; gunzip -c "$src" > "$iso.part" && mv "$iso.part" "$iso"; } ;;
-    esac
-    echo "extracting $(basename "$iso")"
-    rm -rf "$dir"; mkdir -p "$dir"
-    # (the 2.3.3 image on bitsavers is truncated: extract what is there)
-    if [ $EXTRACT = bsdtar ]; then bsdtar -xf "$iso" -C "$dir" 2>/dev/null || true
-    else 7z x -y -o"$dir" "$iso" >/dev/null 2>&1 || true; fi
-    chmod -R u+w "$dir"
-    touch "$dir/.extracted"
-    eval "$1=\$dir"
-}
-say "GlobalView CDs"
-media CD21 "GlobalView 2.1" 600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz cd21
-media CD233 "GlobalView 2.3.3" GVX_2.3.3_19990422.iso.gz cd233
-[ -d "$CD21/installdir.Solaris" ] || die "$CD21 is not the GlobalView 2.1 CD (no installdir.Solaris)"
-[ -d "$CD233/English/installdir.Solaris" ] || die "$CD233 is not the GlobalView 2.3.3 CD"
-
-# ------------------------------------------------------------------ install (XIST)
-if ! stage_done install; then
-    say "Installing GlobalView 2.1 and the 2.3.3 upgrade (XIST)"
-    mkdir -p "$BUILD/tools"
-    python3 "$REPO/translator/build.py" "$CD21/installdir.Solaris/XIST/test.o" "$BUILD/tools/test.o" \
-        --work "$BUILD/tools/test.o.build" --jobs "$JOBS"
-    rm -rf "$ROOT"
-    opts=
-    [ $SDS = no ] && opts="$opts --no-sds"
-    [ $STANDALONE = yes ] && opts="$opts --standalone"
-    python3 "$REPO/tools/mockinstall.py" --root "$ROOT" --cd21 "$CD21/installdir.Solaris" \
-        --cd233 "$CD233/English/installdir.Solaris" --license "$LICENSE" \
-        --sparc-tools "$BUILD/tools" $opts > "$BUILD/mockinstall.out"
-    chmod -R u+w "$ROOT"
-    ln -sfn "$CD21" "$ROOT/cdrom"    # the 2.1 CD, for the Window to UNIX File System
-    mark install
-    rm -f "$PREFIX/.done-port" "$PREFIX/.done-modules" "$PREFIX/.done-activate"
+# ------------------------------------------------------------------ files
+# The new root is put together next to the installed one (root.new) and takes its place
+# only when it is complete; until then the install is untouched.
+if [ $MODE = upgrade ]; then say "Upgrading GlobalView in $PREFIX ($OLDNAME -> version $NEW_VERSION build ${NEW_BUILD:-0})"
+else say "Installing in $PREFIX"; fi
+NEWROOT=$PREFIX/root.new
+rm -rf "$NEWROOT"; mkdir "$NEWROOT"
+# tar keeps the links and modes (cp -a is not the same everywhere)
+(cd "$HERE/root" && tar cf - .) | (cd "$NEWROOT" && tar xpf -)
+chmod -R u+w "$NEWROOT"
+if [ $SDS = no ]; then
+    echo "without Shared Document Services"
+    python3 "$HERE/gvx-port/tools/variant.py" apply "$NEWROOT" "$HERE/variants/nosds.tar"
 fi
-[ "$STOPAFTER" = install ] && { echo "stopped after the installer: $ROOT"; exit 0; }
-
-# ------------------------------------------------------------------ native code
-if ! port_done; then
-    if stage_done port; then say "The translator or runtime changed: rebuilding the native code (changed files only)"
-    else say "Translating the SPARC programs into native code (this takes a while)"; fi
-    python3 "$REPO/tools/port.py" --root "$ROOT" --build "$BUILD/port" | grep -v '^   installed' || true
-    python3 "$REPO/tools/build_xnskernel.py" --root "$ROOT"
-    port_stamp > "$PREFIX/.done-port"
+if [ $MODE = upgrade ]; then
+    # the native code cache holds what GlobalView translated itself: usable by this release
+    # when its translator and runtime are the ones the cache was made with
+    KEEPNATIVE=
+    abi=$(info "$PREFIX/release.info" RELEASE_ABI)
+    [ -n "$abi" ] && [ "$abi" = "$(info "$HERE/release.info" RELEASE_ABI)" ] && KEEPNATIVE=--keep-native
+    python3 "$HERE/gvx-port/tools/upgrade.py" "$ROOT" "$NEWROOT" $KEEPNATIVE ||
+        { rm -rf "$NEWROOT"; die "the upgrade failed; the install in $PREFIX is unchanged"; }
+    # the earlier programs (no user data is left in them): kept until the next upgrade
+    BACKUP=$PREFIX/root.old-$OLD
+    [ -e "$BACKUP" ] && BACKUP=$BACKUP-$(date +%Y%m%d%H%M%S)
+    mv "$ROOT" "$BACKUP"
+    mv "$NEWROOT" "$ROOT"
+    echo "the earlier version's programs are in $BACKUP (it can be removed)"
+    rm -f "$PREFIX/.setup-done" "$PREFIX"/.done-*   # (markers of the earlier installers)
+else
+    mv "$NEWROOT" "$ROOT"
 fi
-if [ -z "$NOMOD" ] && ! stage_done modules; then
-    say "Translating the application modules (the longest step)"
-    dirs="$ROOT/opt/XSoft/GVX/system/ns"; [ -d "$ROOT/opt/XSoft/GVX/newAppls" ] && dirs="$dirs $ROOT/opt/XSoft/GVX/newAppls"
-    python3 "$REPO/tools/modport.py" scan --cache "$ROOT/opt/XSoft/GVX/native" $dirs | tail -3
-    python3 "$REPO/tools/prebuild_ns.py" "$ROOT" --jobs "$JOBS" | grep -v '^   ' || true
-    mark modules
-fi
+rm -rf "$REPO"
+(cd "$HERE" && tar cf - gvx-port) | (cd "$PREFIX" && tar xpf -)
 
 # ------------------------------------------------------------------ activation
 say "Activating the install"
 GVX_INSTALL_MODE=relocatable GVX_STANDALONE=$STANDALONE sh "$REPO/tools/activate.sh" "$ROOT"
-mark activate
 
-# ------------------------------------------------------------------ license, startgvx
-# (the installer copied the license; installed again here so that ./install.sh --license FILE
-# on a finished install just installs a license)
-HOW="./install.sh --license FILE"
-. "$REPO/tools/finish-install.sh"
 finish_license
 finish_startgvx
-echo "GlobalView is installed in $PREFIX (the build files in $BUILD can be removed)."
-echo "Log on as the administrator you set up during the first start (see docs/NOTES.md)."
+# what is installed: the version, and the choices (for the next upgrade)
+cp "$HERE/release.info" "$PREFIX/release.info"
+printf 'SDS=%s\nSTANDALONE=%s\nBIN=%s\n' "$SDS" "$STANDALONE" "$BIN" > "$PREFIX/install.conf"
+if [ $MODE = upgrade ]; then
+    echo "GlobalView in $PREFIX is now version $NEW_VERSION build ${NEW_BUILD:-0}.  The next start installs this"
+    echo "release's applications into the Loader, replacing those of the same name."
+else
+    echo "GlobalView $NEW_VERSION build ${NEW_BUILD:-0} is installed in $PREFIX."
+    echo "See README.md for the first start."
+fi

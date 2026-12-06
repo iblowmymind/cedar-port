@@ -1,4 +1,4 @@
-# Full GlobalView build on macOS with install.sh (no license: GlobalView itself is not
+# Full GlobalView build on macOS with build.sh (no license: GlobalView itself is not
 # started), then smoke tests of the installed native programs: the license tools, the XNS
 # services (xnskernel, xnsstart, tihelper) and startgvx -cleanup.  The logs are uploaded
 # (as artifacts, also when a step fails).  XNS runs over stream sockets there.
@@ -61,9 +61,9 @@ jobs:
           done
           ls -la media
 
-      - name: install.sh
+      - name: build.sh
         run: |
-          ./install.sh --yes --no-license --no-modules --prefix "$HOME/GlobalView" --bin "$HOME/bin" \
+          ./build.sh --yes --no-license --no-modules --prefix "$HOME/GlobalView" --bin "$HOME/bin" \
             --cd21 media/600E68551_GVX_Ver_2.1_SDS_Ver_14.0.iso.gz \
             --cd233 media/GVX_2.3.3_19990422.iso.gz
           du -sh "$HOME/GlobalView/root"
@@ -93,5 +93,5 @@ jobs:
           name: logs-${{ matrix.os }}
           path: |
             ~/GlobalView/root/opt/XSoft/logs
-            ~/GlobalView/build/mockinstall.out
+            build/.work/build/mockinstall-sds.out
             ~/GlobalView/root/opt/XSoft/GVX/native/exec-build.log

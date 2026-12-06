@@ -1,5 +1,5 @@
-# finish-install.sh - the last steps of install.sh (from source) and setup.sh (prebuilt
-# release), sourced by both: install the license, put startgvx on PATH.
+# finish-install.sh - the last steps of install.sh, sourced by it: install the license,
+# put startgvx on PATH.
 #   needs: ROOT PREFIX BIN LICENSE (may be empty) YES OS, functions say and yesno;
 #   HOW: the command that installs a license later ("./install.sh --license FILE")
 
