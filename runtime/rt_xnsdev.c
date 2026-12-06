@@ -70,7 +70,9 @@ static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uin
 }
 
 /* receive one packet from the host (blocking unless nonblock) */
-static struct xpkt *recv_pkt(int fd, int nonblock)
+/* intr: a signal the guest does not block ends the wait with EINTR (a getmsg, as on
+   Solaris; the reply to a request of ours is waited for regardless) */
+static struct xpkt *recv_pkt(int fd, int nonblock, int intr)
 {
     static uint8_t buf[sizeof(struct xmsg) + 2 * XNS_MAXPKT];
     ssize_t n;
@@ -80,8 +82,12 @@ static struct xpkt *recv_pkt(int fd, int nonblock)
         if (errno != EAGAIN && errno != EWOULDBLOCK) break;
         if (nonblock) break;
         /* a blocking STREAMS wait, whatever O_NONBLOCK says about the socket */
-        struct pollfd pf = {fd, POLLIN, 0};
-        poll(&pf, 1, -1);
+        struct pollfd pf[2] = {{fd, POLLIN, 0}, {-1, POLLIN, 0}};
+        if (intr) {
+            pf[1].fd = rt_sig_wake_fd();
+            if (rt_sig_unmasked_pending()) { errno = EINTR; return NULL; }
+        }
+        poll(pf, 2, -1);
     }
     if (n < 0) return NULL;
     if (n == 0) { errno = ENXIO; return NULL; }     /* host gone: like a hung-up stream */
@@ -110,7 +116,7 @@ static struct xpkt *next_msg(int fd, int nonblock)
         return p;
     }
     for (;;) {
-        struct xpkt *p = recv_pkt(fd, nonblock);
+        struct xpkt *p = recv_pkt(fd, nonblock, 1);
         if (!p) return NULL;
         if (p->h.op == X_MSG || p->h.op == X_ERROR) return p;
         free(p->ctl); free(p->data); free(p);   /* stray reply */
@@ -126,7 +132,7 @@ static void unget(int fd, struct xpkt *p)
 static struct xpkt *wait_reply(int fd, uint32_t op)
 {
     for (;;) {
-        struct xpkt *p = recv_pkt(fd, 0);
+        struct xpkt *p = recv_pkt(fd, 0, 0);
         if (!p) return NULL;
         if (p->h.op == op) return p;
         if (p->h.op == X_MSG || p->h.op == X_ERROR) push_back(fd, p);

@@ -1334,7 +1334,21 @@ static uint32_t t_closedir(CPU *C)
 }
 
 /* ------------------------------------------------------------------ more libc (XNS / SDS tools) */
-SYSW(getmsg, 85) SYSW(putmsg, 86) SYSW(pause, 29) SYSW(chown, 16)
+/* getmsg: a handler installed with SA_RESTART that interrupts the wait restarts it (setty
+   reads the Services Executive's output in its SIGUSR1 handler while it waits for the reply) */
+static uint32_t t_getmsg(CPU *C)
+{
+    uint32_t pc = C->w[7] + 8, a[4];
+    memcpy(a, C->w, sizeof a);
+    for (;;) {
+        rt_sig_restart = 0;
+        if (sysc(C, 85, NULL) >= 0) break;
+        if (C->w[0] != 4 || !rt_sig_restart) { C->w[0] = (uint32_t)-1; break; }
+        memcpy(C->w, a, sizeof a);
+    }
+    return pc;
+}
+SYSW(putmsg, 86) SYSW(pause, 29) SYSW(chown, 16)
 
 /* setjmp/longjmp: jmp_buf {flag, sp, pc(o7 of the setjmp call), ...}.  longjmp makes the
    setjmp caller's frame current again exactly as setcontext does: outs from the buffer,

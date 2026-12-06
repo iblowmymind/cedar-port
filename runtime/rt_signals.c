@@ -666,6 +666,8 @@ static void watch_check(CPU *C, uint32_t pc)
     }
 }
 
+/* the handler last run was installed with SA_RESTART */
+int rt_sig_restart;
 uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
 {
     C->sigpending = 0;
@@ -691,6 +693,7 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
         if (!(*pw & bit) || blocked(s)) continue;
         __atomic_and_fetch(pw, ~bit, __ATOMIC_SEQ_CST);
         if (acts[s].handler <= 1) continue;
+        rt_sig_restart = (acts[s].flags & SOL_SA_RESTART) != 0;
         uint32_t r = deliver(C, s, &pinfo[s], resume_pc, 0, 0);
         if (r != resume_pc) return r;
     }

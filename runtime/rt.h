@@ -84,6 +84,7 @@ int rt_sig_wake_prime(void);
 int rt_sig_select(int n, fd_set *r, fd_set *w, fd_set *x, struct timeval *tv);
 void rt_sig_wake_hit(void);
 int rt_sig_unmasked_pending(void);
+extern int rt_sig_restart;
 void rt_sig_pause(void);
 
 /* imports (dynamic binaries) */
