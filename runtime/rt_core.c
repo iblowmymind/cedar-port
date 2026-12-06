@@ -772,12 +772,12 @@ static void parse_trace(void)
     snprintf(tb, sizeof tb, ",%s,", t);
     if (strstr(tb, ",calls,")) rt_trace |= TR_CALLS;
     if (strstr(tb, ",syscalls,")) rt_trace |= TR_SYSCALLS;
-    if (strstr(t, "signals")) rt_trace |= TR_SIGNALS;
-    if (strstr(t, "mmap")) rt_trace |= TR_MMAP;
-    if (strstr(t, "thunks")) rt_trace |= TR_THUNKS;
-    if (strstr(t, "files")) rt_trace |= TR_FILES;
-    if (strstr(t, "windows")) rt_trace |= TR_WINDOWS;
-    if (strstr(t, "all")) rt_trace = ~0u;
+    if (strstr(tb, ",signals,")) rt_trace |= TR_SIGNALS;
+    if (strstr(tb, ",mmap,")) rt_trace |= TR_MMAP;
+    if (strstr(tb, ",thunks,")) rt_trace |= TR_THUNKS;
+    if (strstr(tb, ",files,")) rt_trace |= TR_FILES;
+    if (strstr(tb, ",windows,")) rt_trace |= TR_WINDOWS;
+    if (strstr(tb, ",all,")) rt_trace = ~0u;
 }
 
 static int g_argc;
