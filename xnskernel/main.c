@@ -125,6 +125,9 @@ static uint32_t gather(uint32_t mp, int want_data, uint8_t *buf, uint32_t cap, u
     return n;
 }
 
+static void trace_msg(const char *dir, struct kstream *s, uint32_t op, uint32_t a, uint32_t b,
+                      const uint8_t *ctl, uint32_t cl, const uint8_t *data, uint32_t dl);
+
 /* ---- stream head read side: messages arriving from below */
 static uint32_t head_rput(CPU *C)
 {
@@ -137,6 +140,7 @@ static uint32_t head_rput(CPU *C)
     case M_DATA: case M_PROTO: case M_PCPROTO: {
         uint32_t cl = type == M_DATA ? 0 : gather(mp, 0, ctl, sizeof ctl, NULL);
         uint32_t dl = gather(type == M_DATA ? mp : LD32(mp + B_CONT), 1, data, sizeof data, NULL);
+        if (rt_trace & TR_FILES) trace_msg("to client", s, X_MSG, type, 0, ctl, cl, data, dl);
         send_pkt(s, X_MSG, type == M_DATA ? 0 : type == M_PROTO ? 1 : 2, LDU8(mp + B_BAND), ctl, cl, data, dl);
         k_freemsg(mp);
         break;
@@ -345,6 +349,16 @@ static int open_stream(struct kstream *s, const char *devname, uint32_t oflag, u
 }
 
 /* ---- requests from clients */
+static void trace_msg(const char *dir, struct kstream *s, uint32_t op, uint32_t a, uint32_t b,
+                      const uint8_t *ctl, uint32_t cl, const uint8_t *data, uint32_t dl)
+{
+    char hc[2 * 48 + 1] = "", hd[2 * 96 + 1] = "";
+    for (uint32_t i = 0; i < cl && i < 48; i++) snprintf(hc + 2 * i, 3, "%02x", ctl[i]);
+    for (uint32_t i = 0; i < dl && i < 96; i++) snprintf(hd + 2 * i, 3, "%02x", data[i]);
+    rt_log("xnsk: stream %d (%s) %s: op %u a %u b %u ctl %u [%s] data %u [%s]", s->id,
+           s->drv ? s->drv->name : "?", dir, op, a, b, cl, hc, dl, hd);
+}
+
 static uint32_t mk_data(const uint8_t *p, uint32_t n, uint32_t type)
 {
     uint32_t mp = k_allocb(n, type);
@@ -480,6 +494,7 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
     struct xmsg *h = (struct xmsg *)pkt;
     if (sizeof *h + (size_t)h->ctl_len + h->data_len > (size_t)n) return;
     const uint8_t *ctl = pkt + sizeof *h, *data = ctl + h->ctl_len;
+    if (rt_trace & TR_FILES) trace_msg("from client", s, h->op, h->a, h->op == X_PUTMSG ? h->c : h->b, ctl, h->ctl_len, data, h->data_len);
     switch (h->op) {
     case X_OPEN: {
         char dn[64];
@@ -492,7 +507,7 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
     case X_PUTMSG: {
         uint32_t mp = 0;
         if (h->ctl_len || h->a) mp = mk_data(ctl, h->ctl_len, h->a ? M_PCPROTO : M_PROTO);
-        if (h->data_len || !mp) {
+        if (h->data_len || !mp || h->c) {
             uint32_t d = mk_data(data, h->data_len, M_DATA);
             if (mp) ST32(mp + B_CONT, d); else mp = d;
         }

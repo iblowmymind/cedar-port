@@ -204,7 +204,8 @@ int rt_xns_putmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flags, uint32_
     int32_t cl = ctlp ? (int32_t)LD32(ctlp + 4) : -1, dl = datap ? (int32_t)LD32(datap + 4) : -1;
     if (cl < 0 && dl < 0) return 0;
     if ((flags & 1) && cl < 0) return -EINVAL;
-    return send_req(fd, X_PUTMSG, (flags & 1) && cl >= 0, band, 0, 0,
+    /* c: a data part of length 0 was given: unlike none (-1) it sends an empty M_DATA block */
+    return send_req(fd, X_PUTMSG, (flags & 1) && cl >= 0, band, dl == 0, 0,
                     cl > 0 ? G2H(LD32(ctlp + 8)) : NULL, cl > 0 ? cl : 0,
                     dl > 0 ? G2H(LD32(datap + 8)) : NULL, dl > 0 ? dl : 0);
 }
@@ -375,7 +376,7 @@ void rt_xns_hunget(int fd, const void *ctl, int cl, const void *data, int dl, in
 
 int rt_xns_hputmsg(int fd, const void *ctl, int cl, const void *data, int dl, int hipri)
 {
-    return send_req(fd, X_PUTMSG, hipri && cl >= 0, 0, 0, 0, cl > 0 ? ctl : NULL, cl > 0 ? cl : 0,
+    return send_req(fd, X_PUTMSG, hipri && cl >= 0, 0, dl == 0, 0, cl > 0 ? ctl : NULL, cl > 0 ? cl : 0,
                     dl > 0 ? data : NULL, dl > 0 ? dl : 0);
 }
 

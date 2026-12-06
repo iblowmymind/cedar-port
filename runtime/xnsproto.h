@@ -18,7 +18,8 @@ const char *rt_xnsk_socket(void);
 enum {
     X_OPEN = 1,      /* c->k  a=oflag b=uid c=gid; data = device name       */
     X_OPENED,        /* k->c  a=errno b=stream id                            */
-    X_PUTMSG,        /* c->k  a=1 if high priority, b=band; ctl + data       */
+    X_PUTMSG,        /* c->k  a=1 if high priority, b=band, c=1 if an empty data part was
+                        given (it sends an empty M_DATA block); ctl + data     */
     X_WRITE,         /* c->k  data                                           */
     X_IOCTL,         /* c->k  a=cmd b=arg c=ic_cmd d=timeout; data = payload */
     X_IOCREPLY,      /* k->c  a=rval b=errno; data = returned payload        */
