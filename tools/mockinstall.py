@@ -630,8 +630,9 @@ class Installer:
             if not os.path.exists(src):
                 raise SystemExit(f'installdriver: source missing {src}')
             self.mkdir_p(where)
-            self.cp_p(src, where)
-            fp = where + '/' + applname
+            dst = self.cp_p(src, where)
+            # (a name that lost its place to one differing only in case is in .gvx-case)
+            fp = where + ('/.gvx-case/' if os.path.basename(os.path.dirname(dst)) == '.gvx-case' else '/') + applname
             self.chown(fp, owner, group)
             self.chmod(fp, access)
             n += 1
