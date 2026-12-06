@@ -34,6 +34,12 @@ What is kept (paths under root/opt/XSoft; see docs/NOTES.md "Upgrades"):
     --keep-native, i.e. when the translator and runtime of both releases are the same;
     otherwise GlobalView translates again what the release did not bring.
 
+A translated program that a service copied to another place in its area when it was set up
+(the File Service's Install Service takes p10.v5 and fsadm5 out of FS into bin and
+adm/cmds/FS) exists only in the old install, so it is carried by 3 - with the old release's
+translator and runtime in it.  It is given the code of the release's program of the same
+name in that area (FS/p10.v5), and keeps its place and mode.
+
 The applications in GVX/newAppls that the old install has already taken into its Loader
 (GlobalView removes them from newAppls then) are removed from the new root as well: the
 Loader is kept, so they are not installed a second time.
@@ -71,6 +77,52 @@ def is_program(p):
     except OSError:
         return False
     return m in (b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar')
+
+
+NATIVE_MAGIC = (b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
+
+
+def is_native(p):
+    if os.path.islink(p) or not os.path.isfile(p):
+        return False
+    try:
+        with open(p, 'rb') as f:
+            return f.read(4) in NATIVE_MAGIC
+    except OSError:
+        return False
+
+
+def release_programs(new):
+    """{area: {name: [path, ...]}}: the translated programs of the release in each area"""
+    out = {}
+    for area in AREAS:
+        names = out.setdefault(area, {})
+        for dp, dns, fns in os.walk(os.path.join(new, area)):
+            for f in fns:
+                p = os.path.join(dp, f)
+                if is_native(p):
+                    names.setdefault(f, []).append(p)
+    return out
+
+
+def refresh(new, rel, programs, log):
+    """carried programs at or below new/rel get the code of the release's program of that name"""
+    import shutil
+    area = next((a for a in AREAS if under(rel, [a])), None)
+    if area is None:
+        return
+    top = os.path.join(new, rel)
+    files = [top] if os.path.isfile(top) else [os.path.join(dp, f) for dp, _, fns in os.walk(top) for f in fns]
+    for p in files:
+        cand = programs[area].get(os.path.basename(p), [])
+        if len(cand) != 1 or not is_native(p):
+            continue
+        mode = os.lstat(p).st_mode & 0o7777
+        tmp = p + '.upgrade'
+        shutil.copyfile(cand[0], tmp)
+        os.chmod(tmp, mode)
+        os.rename(tmp, p)
+        log.append((os.path.relpath(p, new), os.path.relpath(cand[0], new)))
 
 
 def under(rel, paths):
@@ -130,6 +182,7 @@ def plan(old, new, keep_native):
 
 def apply(old, new, moves):
     done = []   # (src, dst, displaced)
+    programs = release_programs(new)   # (before anything of the old install is in new)
     try:
         for rel, why in moves:
             rel = rel.rstrip('/')
@@ -149,6 +202,12 @@ def apply(old, new, moves):
                 os.rename(displaced, dst)
         raise
     import shutil
+    log = []
+    for rel, why in moves:
+        if why == 'only in the old install':
+            refresh(new, rel.rstrip('/'), programs, log)
+    for p, src in log:
+        print('   program %-57s (now the release\'s %s)' % (p, src))
     na = X + 'GVX/newAppls'
     if os.path.isdir(os.path.join(new, X + 'GVX/system/ns')) and os.path.isdir(os.path.join(new, na)):
         for n in os.listdir(os.path.join(new, na)):
