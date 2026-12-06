@@ -109,6 +109,7 @@ if [ -r /proc/meminfo ]; then
          printf "/dev/swap            0,0      16 %d %d\n", t*2, f*2}' /proc/meminfo ;;
     *)  awk '/MemTotal/{mt=$2}/MemAvailable/{ma=$2}/MemFree/{mf=$2}/^Cached/{c=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}
          END{if(!ma)ma=mf+c; used=(mt-ma)+(st-sf); avail=ma+sf;
+             if(avail>2097151)avail=2097151;   # (see the macOS branch)
              printf "total: %dk bytes allocated + %dk reserved = %dk used, %dk available\n", used*3/4, used/4, used, avail}' /proc/meminfo ;;
     esac
 else   # macOS (no /proc/meminfo, no free): swap files are added on demand, so "available" is
@@ -128,6 +129,10 @@ EOF
     [ "$ma" -le "$mt" ] || ma=$mt
     used=$((mt - ma + st - sf)) avail=$((ma + sf))
     [ "$avail" -ge "$mt" ] || avail=$mt
+    # GlobalView's logon takes a large figure for none ("16777216k available", on a 16 GB
+    # machine: "WARNING - This Workstation has less than 10000 disk swap pages available");
+    # stay below 2 GB
+    [ "$avail" -le 2097151 ] || avail=2097151
     case "$1" in
     -l) echo "swapfile             dev  swaplo blocks   free"; echo "/dev/swap            0,0      16 $((st*2)) $((sf*2))" ;;
     *)  echo "total: $((used*3/4))k bytes allocated + $((used/4))k reserved = ${used}k used, ${avail}k available" ;;

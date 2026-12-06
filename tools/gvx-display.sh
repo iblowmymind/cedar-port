@@ -16,10 +16,12 @@ gvx_native=@NATIVE@
 # (macOS: XQuartz's X11 commands are in /opt/X11/bin, which a non-login shell may lack)
 case ":$PATH:" in *:/opt/X11/bin:*) ;; *) [ -d /opt/X11/bin ] && PATH=$PATH:/opt/X11/bin ;; esac
 gvx_updpy=$DISPLAY
+# (startgvx hands over "unix:N"; XQuartz's Xlib/xcb on macOS only opens ":N")
+case "$DISPLAY" in unix:*) gvx_xdpy=${DISPLAY#unix};; *) gvx_xdpy=$DISPLAY;; esac
 case " $* " in *" -cleanup "*) gvx_mode=no;; *) gvx_mode=${GVX_DISPLAY_MODE:-proxy};; esac
 [ "$GVX_NESTED" = no ] && gvx_mode=no
 if [ "$gvx_mode" != no ]; then
-    gvx_dpy=`xdpyinfo 2>/dev/null`
+    gvx_dpy=`DISPLAY=$gvx_xdpy xdpyinfo 2>/dev/null`
     if echo "$gvx_dpy" | grep -q "depth of root window: *8 planes" && echo "$gvx_dpy" | grep -q "black 1, white 0"; then
         gvx_mode=no   # already a Sun-style 8-bit screen
     fi
@@ -29,13 +31,13 @@ fi
 # remote X server) gets mwm/olwm/twm.  A manager that advertises neither EWMH nor Motif
 # properties makes the one started here exit at once (the display is taken).
 if [ "$gvx_mode" = proxy ] && command -v xprop >/dev/null 2>&1 &&
-   ! xprop -root _NET_SUPPORTING_WM_CHECK _MOTIF_WM_INFO 2>/dev/null | grep -q "^_NET_SUPPORTING_WM_CHECK(WINDOW)\|^_MOTIF_WM_INFO(_MOTIF_WM_INFO) ="; then
+   ! DISPLAY=$gvx_xdpy xprop -root _NET_SUPPORTING_WM_CHECK _MOTIF_WM_INFO 2>/dev/null | grep -q "^_NET_SUPPORTING_WM_CHECK(WINDOW)\|^_MOTIF_WM_INFO(_MOTIF_WM_INFO) ="; then
     for wm in mwm olwm twm; do
         if command -v $wm >/dev/null 2>&1; then
             if [ $wm = mwm ]; then
-                (mwm -xrm "Mwm*enforceKeyFocus: False" -xrm "Mwm*startupKeyFocus: False" </dev/null >/dev/null 2>&1 &)
+                (DISPLAY=$gvx_xdpy mwm -xrm "Mwm*enforceKeyFocus: False" -xrm "Mwm*startupKeyFocus: False" </dev/null >/dev/null 2>&1 &)
             else
-                ($wm </dev/null >/dev/null 2>&1 &)
+                (DISPLAY=$gvx_xdpy $wm </dev/null >/dev/null 2>&1 &)
             fi
             echo "GVX: no window manager on $DISPLAY; started $wm"
             sleep 1; break
