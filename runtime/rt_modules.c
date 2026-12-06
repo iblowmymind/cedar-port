@@ -142,9 +142,16 @@ static const struct rt_modinfo *open_module(const char *key, const uint32_t *bas
     char path[600];
     if (dup) {
         snprintf(path, sizeof path, "/tmp/.gvxmod-%d-%s-%d.so", (int)getpid(), key, dup);
-        char cmd[1400];
-        snprintf(cmd, sizeof cmd, "cp '%s' '%s'", so, path);
-        if (system(cmd)) return NULL;
+        /* (copied here, not with system("cp"): PCR's SIGCHLD handler can reap the child
+           first, and system() then fails with ECHILD) */
+        int in = open(so, O_RDONLY), out = in < 0 ? -1 : open(path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+        char buf[65536];
+        ssize_t k = -1;
+        while (out >= 0 && (k = read(in, buf, sizeof buf)) > 0)
+            if (write(out, buf, k) != k) { k = -1; break; }
+        if (in >= 0) close(in);
+        if (out >= 0) close(out);
+        if (k) { rt_log("module %s: cannot copy %s to %s: %s", key, so, path, strerror(errno)); return NULL; }
     } else snprintf(path, sizeof path, "%s", so);
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!h) { rt_log("module %s: dlopen failed: %s", key, dlerror()); return NULL; }
