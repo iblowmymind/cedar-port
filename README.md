@@ -67,7 +67,25 @@ startgvx -cleanup   # Clean up behind a running (or crashed) session; stops the 
 
 ### Set up as a Services server
 
-Log on with a local workstation account, open the Network Initialization Utility from the desktop menu and initialize the first Clearinghouse.  This takes about 20 minutes; when the sheet turns read-only, quit and start GlobalView again. (WIP: File service, networking overall)
+Log on with a local workstation account, open the Network Initialization Utility from the desktop menu and initialize the first Clearinghouse.  This takes about 20 minutes; when the sheet turns read-only, quit and start GlobalView again.
+
+### Networking
+
+gvx-port supports networking over both a local virtualized directory-backed network for networking between multiple GVX instances on the same device (`local`), or [NetHub](https://github.com/devhawala/dodo). Raw ethernet capture over Npcap is planned. 
+
+The default backend is `local`.
+
+Under your GlobalView installation directory (`~/GlobalView` by default), the file xnskernel.cfg is used to set networking configuration. You may use it to configure NetHub:
+
+```
+network_backend = nethub    ; or local
+ 
+[NetHub]
+host = localhost
+port = 3333
+```
+
+TODO: Add raw ethernet capture, make it default, remove local
 
 ### Printing
 
