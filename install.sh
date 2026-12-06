@@ -136,10 +136,22 @@ if [ $MODE = upgrade ]; then
     [ -n "$BIN" ] || { p=$(command -v startgvx 2>/dev/null || true); [ -n "$p" ] && grep -qF "$ROOT/" "$p" 2>/dev/null && BIN=$(dirname "$p"); }
     ask BIN "Put the startgvx command in" "$HOME/.local/bin"
     SDS=$(yesno "$SDS"); STANDALONE=$(yesno "${STANDALONE:-no}")
-    # GlobalView must not be running: its files are about to be moved
+    # GlobalView must not be running: its files are about to be moved.  The services that
+    # stay up between sessions (xnskernel and the XNS daemons, the File Service) are
+    # stopped here; the next startgvx starts them again.
+    if ! pgrep -f "$ROOT/opt/XSoft/GVX/+(system/bin/GVXPackage|bin/gvx\.initiator)" >/dev/null 2>&1; then
+        svc="$ROOT/(opt/XSoft/GVX/native/xnskernel|opt/XSoft/Comm/bin/|scsx/bs5800/|opt/XSoft/SDS/scsx/bs5800/)"
+        if pgrep -u "$(id -u)" -f "$svc" >/dev/null 2>&1; then
+            echo "stopping the XNS services of this install"
+            pkill -TERM -u "$(id -u)" -f "$svc" 2>/dev/null || true
+            i=0; while pgrep -u "$(id -u)" -f "$svc" >/dev/null 2>&1 && [ $i -lt 5 ]; do sleep 1; i=$((i+1)); done
+            pkill -KILL -u "$(id -u)" -f "$svc" 2>/dev/null || true
+            sleep 1
+        fi
+    fi
     if pgrep -f "$ROOT/(opt|scsx|usr)/" >/dev/null 2>&1; then
         pgrep -fl "$ROOT/(opt|scsx|usr)/" | cut -c1-120 | head -5
-        die "GlobalView or its services are running from $ROOT: log off and quit GlobalView, run startgvx -cleanup, stop what is still listed above (kill PID), then run install.sh again"
+        die "GlobalView or its services are running from $ROOT: log off and quit GlobalView (startgvx -cleanup stops what is left), then run install.sh again"
     fi
 else
     ask BIN "Put the startgvx command in" "$HOME/.local/bin"

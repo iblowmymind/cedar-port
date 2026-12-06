@@ -66,7 +66,7 @@ else
 fi
 # startgvx -cleanup: Xerox's XWSCleanup kills the processes of the xwssysu account, which
 # GlobalView's processes are not (they are the user's); stop this install's that are left
-# (not the XNS services, which stay up between sessions)
+# (not the XNS services, which stay up between sessions; the File Service: see below)
 rc=$?
 re=$(printf '%s' "$OPT" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
 for p in "$re/GVX/+system/bin/GVXPackage" "$re/GVX/+bin/gvx\\.initiator" "$re/GVX/+system/bin/XWSScript"; do
@@ -79,4 +79,15 @@ done
 # and the display proxy and the virtual printer, which GlobalView's last session started
 pkill -TERM -u "$(id -u)" -f "$re/GVX/+native/(x8proxy|gvx-printd\\.py)" 2>/dev/null
 rm -f /tmp/.gvx-x8proxy.$(id -u) /tmp/.gvx-x8proxy.$(id -u).out /tmp/.gvx-printd.$(id -u).pid
+# -cleanup also stops the XNS File Service of this install (58boot's server px2.v2, the
+# VCS processes, an open 58adm); the next start brings it up again
+case " $* " in *" -cleanup "*)
+    fs="$(printf '%s' "${GVX_INSTALL_ROOT%/}" | sed 's/[][\\.^$*+?(){}|]/\\&/g')/+(scsx|opt/+XSoft/+SDS/+scsx)/+bs5800/"
+    if pgrep -u "$(id -u)" -f "$fs" >/dev/null 2>&1; then
+        pkill -TERM -u "$(id -u)" -f "$fs" 2>/dev/null
+        i=0; while pgrep -u "$(id -u)" -f "$fs" >/dev/null 2>&1 && [ $i -lt 5 ]; do sleep 1; i=$((i+1)); done
+        pkill -KILL -u "$(id -u)" -f "$fs" 2>/dev/null
+        echo "XNS: File Service stopped"
+    fi ;;
+esac
 exit $rc
