@@ -47,7 +47,11 @@ def desktop():
 
 
 def keep(pdf):
-    dest = os.path.join(desktop(), 'GlobalView ' + time.strftime('%Y-%m-%d %H.%M.%S') + '.pdf')
+    base = os.path.join(desktop(), 'GlobalView ' + time.strftime('%Y-%m-%d %H.%M.%S'))
+    dest, n = base + '.pdf', 1
+    while os.path.exists(dest):     # (two jobs kept in the same second)
+        n += 1
+        dest = f'{base} ({n}).pdf'
     shutil.move(pdf, dest)
     log(f'saved {dest}')
     if sys.platform != 'darwin' and shutil.which('notify-send'):

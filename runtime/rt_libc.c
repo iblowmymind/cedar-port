@@ -2155,6 +2155,32 @@ static uint32_t t_msgsnd(CPU *C)
     if (msgsnd(SA(0), &m, sz, fl) < 0) return fail_errno(C, errno);
     RETURN(0);
 }
+/* msgget, msgrcv, msgctl (setty, the Services Executive's terminal interface): the host's
+   queues; the IPC_CREAT/IPC_EXCL/IPC_NOWAIT/MSG_NOERROR bits are the same on Solaris */
+static uint32_t t_msgget(CPU *C)
+{
+    int r = msgget((key_t)SA(0), SA(1) & 07777);
+    if (r < 0) return fail_errno(C, errno);
+    RETURN(r);
+}
+static uint32_t t_msgrcv(CPU *C)
+{
+    uint32_t sz = A(2);
+    struct { long mtype; char mtext[8192]; } m;
+    if (sz > sizeof m.mtext) sz = sizeof m.mtext;
+    int fl = ((SA(4) & 04000) ? IPC_NOWAIT : 0) | ((SA(4) & 010000) ? MSG_NOERROR : 0);
+    long r = msgrcv(SA(0), &m, sz, (long)SA(3), fl);
+    if (r < 0) return fail_errno(C, errno);
+    ST32(A(1), (uint32_t)m.mtype);
+    memcpy(G2H(A(1) + 4), m.mtext, r);
+    RETURN(r);
+}
+static uint32_t t_msgctl(CPU *C)
+{
+    if (SA(1) != 10) return fail_errno(C, EINVAL);     /* only IPC_RMID */
+    if (msgctl(SA(0), IPC_RMID, NULL) < 0) return fail_errno(C, errno);
+    RETURN(0);
+}
 /* pathconf: Solaris names (_PC_LINK_MAX 1 .. _PC_VDISABLE 9) */
 static uint32_t t_pathconf(CPU *C)
 {
@@ -2234,7 +2260,7 @@ static const struct lthunk lthunks[] = {
     {"_filbuf", t_fgetc}, {"__filbuf", t_fgetc},
     T(catopen), T(catgets), T(catclose), T(popen), T(pclose), T(execvp), T(execlp), T(telldir), T(seekdir),
     T(dbm_open), T(dbm_close), T(dbm_fetch), T(dbm_store), T(dbm_delete), T(dbm_firstkey), T(dbm_nextkey),
-    T(msgsnd), T(pathconf), T(realpath), T(sbrk), T(strncasecmp), T(strspn), T(endpwent),
+    T(msgsnd), T(msgget), T(msgrcv), T(msgctl), T(pathconf), T(realpath), T(sbrk), T(strncasecmp), T(strspn), T(endpwent),
 #undef T
     {0, 0}};
 

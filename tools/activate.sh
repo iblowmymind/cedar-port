@@ -207,9 +207,13 @@ cat > "$SYS/usr/local/sunos/bin/sh" <<SHEOF
 #!$SH
 if [ "\$1" = "-c" ] && [ \$# -ge 2 ]; then
     shift; __solaris_cmd=\$1; shift; export __solaris_cmd
-    # (Solaris /bin is /usr/bin: popen("/bin/tty") where the host keeps it in /usr/bin)
-    case \$__solaris_cmd in /bin/*)
-        __c=\${__solaris_cmd%% *}; [ -x "\$__c" ] || [ ! -x "/usr\$__c" ] || __solaris_cmd=/usr\$__solaris_cmd;;
+    # (Solaris /bin is /usr/bin: popen("/bin/tty"), "/bin/grep ... | /bin/cut ..." where the
+    # host keeps the command in /usr/bin)
+    case \$__solaris_cmd in */bin/*)
+        for __c in \$(printf '%s\n' "\$__solaris_cmd" | grep -oE '(^|[|;&(] *)/bin/[A-Za-z0-9_.-]+' | sed 's:.*/bin/:/bin/:' | sort -u); do
+            [ -x "\$__c" ] || [ ! -x "/usr\$__c" ] ||
+                __solaris_cmd=\$(printf '%s\n' "\$__solaris_cmd" | sed -E "s:(^|[|;&(] *)\$__c( |\\\$):\\1/usr\$__c\\2:g")
+        done;;
     esac
     exec $SH -c 'cd() { command cd "\$@" || exit 1; }; unset -f __x 2>/dev/null; eval "\$__solaris_cmd"' sh "\$@"
 fi
