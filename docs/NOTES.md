@@ -316,7 +316,8 @@ root: /opt/XSoft bind mount, /xws ... links, xwssysu account, binfmt_misc).
 
 One way to an install: `build.sh` builds a distribution in `build/` (working files in
 `build/.work`: the CDs, the two XIST results `xist-sds` / `xist-nosds`, the tree being
-translated with its `.sparc-originals`), and `install.sh` (copied into the distribution)
+translated with its `.sparc-originals`), and `packaging/install.sh` (copied into the distribution as `install.sh`; it is not
+in the repository's top directory, where it could not run)
 installs it.  A release is `build.sh --no-install` zipped without `.work`.
 - **Version**: `VERSION` (or `--version`) plus a build number that goes up whenever the
   sources a distribution is made from changed (`RELEASE_STAMP`).  `release.info` is copied

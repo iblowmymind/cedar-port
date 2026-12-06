@@ -96,6 +96,7 @@ jobs:
           B=GlobalView-$RELEASE_VERSION-${{ matrix.platform }}
           mkdir -p dist/$B
           [ ! -e build/root/opt/XSoft/GVX/system/ns ] || { echo "an NS volume is in the build"; exit 1; }
+          [ -x build/install.sh ] && cmp -s build/install.sh packaging/install.sh || { echo "install.sh is not in the build"; exit 1; }
           # the distribution is build/ without the working files
           (cd build && tar cf - --exclude=./.work .) | (cd dist/$B && tar xpf -)
           (cd dist && zip -qry "$B.zip" "$B")

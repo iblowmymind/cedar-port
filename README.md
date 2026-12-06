@@ -51,7 +51,7 @@ build number.  The version is in the `VERSION` file.
 
 ## Updating
 
-Run the `install.sh` of a newer release (or `git pull` and `./build.sh`) and give it the
+Run the `install.sh` of a newer release (or, from source, `git pull` and `./build.sh`) and give it the
 directory GlobalView is installed in.  It compares the versions and upgrades the install:
 the programs, their native code, the helpers and launchers are replaced; your data is kept
 (the GlobalView file system with the desktops and the printing volume, the File Service

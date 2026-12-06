@@ -6,7 +6,7 @@
 # that is already there:
 #
 #   unzip GlobalView-<version>-<platform>.zip && cd GlobalView-<version>-<platform> && ./install.sh
-#   (from source: ./build.sh, which ends by running build/install.sh)
+#   (from source: ./build.sh, which copies this file to build/install.sh and ends by running it)
 #
 # No compiler and no root needed; nothing outside the install directory is changed apart
 # from the startgvx command (and, if you agree, a PATH line in your shell profile).
@@ -75,13 +75,9 @@ newer() {
 }
 
 OS=$(uname -s); ARCH=$(uname -m)
-if [ ! -f "$HERE/release.info" ]; then
-    # the source tree: the distribution is build/, made by build.sh
-    [ -f "$HERE/build/release.info" ] && [ -x "$HERE/build/install.sh" ] ||
-        die "there is no distribution here: run ./build.sh (it builds one in build/ and installs it)"
-    exec "$HERE/build/install.sh" ${PREFIX:+--prefix "$PREFIX"} ${BIN:+--bin "$BIN"} ${LICENSE:+--license "$LICENSE"} \
-        ${NOLIC:+--no-license} ${SDS:+--sds "$SDS"} ${STANDALONE:+--standalone "$STANDALONE"} ${FORCE:+--force} ${YES:+--yes}
-fi
+[ -f "$HERE/release.info" ] && [ -d "$HERE/root" ] ||
+    die "this script installs the distribution it is part of, and there is none in $HERE.
+Unzip a release and run its install.sh, or build one from source with ./build.sh"
 NEW_VERSION=$(info "$HERE/release.info" RELEASE_VERSION); NEW_BUILD=$(info "$HERE/release.info" RELEASE_BUILD)
 RELEASE_OS=$(info "$HERE/release.info" RELEASE_OS); RELEASE_ARCH=$(info "$HERE/release.info" RELEASE_ARCH)
 NEW=$NEW_VERSION.${NEW_BUILD:-0}

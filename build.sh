@@ -9,7 +9,7 @@
 # The result is a distribution in build/ (the same thing a prebuilt release holds, not
 # zipped): build/install.sh, build/root, build/gvx-port, build/variants, build/release.info.
 # build.sh ends by running build/install.sh, which installs it or upgrades the install
-# that is already there (see install.sh).
+# that is already there (see packaging/install.sh).
 #
 # What it does:
 #   1. fetches the GlobalView 2.1 and 2.3.3 CD images from bitsavers (or uses the
@@ -37,7 +37,7 @@
 #   --force               redo every stage
 #   --prefix DIR, --bin DIR, --license FILE, --no-license, --sds yes|no,
 #   --standalone yes|no, --yes
-#                         passed on to install.sh (see ./install.sh --help)
+#                         passed on to install.sh (see packaging/install.sh --help)
 set -e
 REPO=$(cd "$(dirname "$0")" && pwd)
 CD21=; CD233=; FORCE=; JOBS=; NOMOD=; NOINSTALL=; VERSION=; YES=
@@ -91,7 +91,7 @@ mod_done() { stage_done modules && [ "$(cat "$PREFIX/.done-modules")" = "$(mod_s
 # everything a distribution is made from: when it changed, the build number goes up
 src_stamp() {
     { echo "$VERSION ${NOMOD:-mod}"; find "$REPO"/translator "$REPO"/runtime "$REPO"/xnskernel "$REPO"/x8proxy "$REPO"/tools \
-        "$REPO"/install.sh "$REPO"/build.sh "$REPO"/README.md "$REPO"/docs -type f ! -name '*.pyc' ! -name x8proxy -print0 | sort -z | xargs -0 cat; } | cksum | cut -d' ' -f1
+        "$REPO"/packaging "$REPO"/build.sh "$REPO"/README.md "$REPO"/docs -type f ! -name '*.pyc' ! -name x8proxy -print0 | sort -z | xargs -0 cat; } | cksum | cut -d' ' -f1
 }
 # a compiler cache, if one is installed (GVX_CC_LAUNCHER= turns it off)
 if [ -z "${GVX_CC_LAUNCHER+set}" ] && command -v ccache >/dev/null 2>&1; then
@@ -246,7 +246,7 @@ else
     find "$DIST/gvx-port" -name __pycache__ -type d -prune -exec rm -rf {} +
     touch "$DIST/gvx-port/.prebuilt"
     cp "$PREFIX/nosds.tar" "$DIST/variants/"
-    cp "$REPO/install.sh" "$DIST/install.sh"; chmod 755 "$DIST/install.sh"
+    cp "$REPO/packaging/install.sh" "$DIST/install.sh"; chmod 755 "$DIST/install.sh"
     cp "$REPO/README.md" "$DIST/README.md"
     arch=$ARCH; case "$arch" in aarch64) arch=arm64 ;; amd64) arch=x86_64 ;; esac
     printf 'RELEASE_OS=%s\nRELEASE_ARCH=%s\nRELEASE_VERSION=%s\nRELEASE_BUILD=%s\nRELEASE_ABI=%s\nRELEASE_STAMP=%s\n' \
