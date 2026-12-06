@@ -2252,6 +2252,12 @@ restart:
         }
         int r = host_poll(pf, nf + (wk >= 0), tmo);
         if (r < 0) goto err;
+        if (wk >= 0 && (pf[nf].revents & POLLNVAL) && rt_sig_wake_prime() == 0) {
+            /* (macOS) the pipe was not registered with the kernel yet: now it is */
+            for (int i = 0; i <= nf; i++) pf[i].revents = 0;
+            r = host_poll(pf, nf + 1, tmo);
+            if (r < 0) goto err;
+        }
         if (wk >= 0 && (pf[nf].revents & ~POLLIN)) {
             /* the host reports the pipe itself as bad: stop using it, poll again without */
             char why[64];
@@ -2578,6 +2584,11 @@ errno_e:
     else if ((rt_trace & TR_FILES) && e != EAGAIN && e != EINTR && e != ENOENT)
         rt_log("syscall %u (%s) failed: %s (sol errno %d) (args %#x %#x %#x) at pc %08x",
                n, scname(n), strerror(e), C->w[0], A(0), A(1), A(2), pc);
+    /* An interrupted call: the kernel runs the handler before the call returns, so libc's
+       error stub stores EINTR after it.  Run it here, not at the next poll point, where it
+       would follow that store and a handler that changes errno (a SIGCHLD handler's wait
+       loop leaves ECHILD) would replace the EINTR the caller tests for. */
+    if (e == EINTR && C->sigpending) return rt_deliver_signals(C, pc + 4);
     return pc + 4;
 ok:
     C->w[0] = r0;
