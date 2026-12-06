@@ -20,7 +20,12 @@ ROOT=@ROOT@
 NATIVE=$OPT/GVX/native
 [ -f "$NATIVE/gvx-env.sh" ] && . "$NATIVE/gvx-env.sh"
 LOGS=$OPT/logs
-detach() { if command -v setsid >/dev/null 2>&1; then setsid "$@"; else nohup "$@"; fi; }
+# (macOS has no setsid, and its nohup refuses to run outside a login session)
+detach() {
+    if command -v setsid >/dev/null 2>&1; then setsid "$@"
+    elif command -v perl >/dev/null 2>&1; then perl -MPOSIX -e 'setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' "$@"
+    else nohup "$@"; fi
+}
 
 # Standalone: a standalone install (XIST "XNS: no") appends boot switch U, which keeps the
 # network services (CHNameToAddrMapper, ...) from initialising; Initialize Network then

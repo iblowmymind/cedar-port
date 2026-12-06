@@ -121,6 +121,12 @@ class Installer:
 
     def cp_p(self, src, dst_dir):
         dst = os.path.join(self.H(dst_dir), os.path.basename(src))
+        # a name that lost its place to one differing only in case (tools/isofix.py)
+        alt = os.path.join(os.path.dirname(src), '.gvx-case')
+        if os.path.isdir(alt) and os.path.basename(src) in os.listdir(alt):
+            src = os.path.join(alt, os.path.basename(src))
+            os.makedirs(os.path.join(self.H(dst_dir), '.gvx-case'), exist_ok=True)
+            dst = os.path.join(self.H(dst_dir), '.gvx-case', os.path.basename(src))
         if os.path.isdir(src):
             shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
         else:
@@ -580,7 +586,9 @@ class Installer:
 
     def sds_post(self, name):
         if name == 'cpnamefs':
-            shutil.copy2(self.H('/scsx/bs5800/FS/NAME.FS'), self.H('/scsx/bs5800/FS') + '/NAME.FS.save')
+            shutil.copy2(self.H('/scsx/bs5800/FS/NAME.FS'), self.H('/scsx/bs5800') + '/NAME.FS')
+        elif name == 'cpcatprints':
+            shutil.copy2(self.H('/scsx/bs5800/adm/cmds/ROOT/CatPrints'), self.H('/scsx/bs5800/bin') + '/CatPrints')
         elif name == 'fslogin-post':
             # xnsadm's .login: the default domain and organization, then the 58adm TTY
             dom = self.read_cfg('domain') or 'Home'; org = self.read_cfg('organ') or 'Xerox'
@@ -603,7 +611,7 @@ class Installer:
                     os.makedirs(os.path.dirname(self.r(link)), exist_ok=True)
                     os.symlink(target, self.r(link))
                     self.log(f'        ln -s {target} {link}')
-        # (cpcatprints and the rest only touch the live system: rc, crontab)
+        # (the rest only touch the live system: rc, crontab)
 
     # installdriver -------------------------------------------------------------
     def installdriver(self, itype):

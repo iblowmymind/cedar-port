@@ -408,6 +408,27 @@ static void load_image(void)
         if (rt_trace & TR_MMAP) rt_log("segment %08x-%08x %c%c%c file %u", va, va + msz, flg & 4 ? 'r' : '-', flg & 2 ? 'w' : '-', flg & 1 ? 'x' : '-', fsz);
         if (va + msz > maxend) maxend = va + msz;
     }
+    /* DT_DEBUG: ld.so.1 stores the address of its r_debug there, and a program may read
+       it without a check (the collector of the File Service's fsadm5 and p10 walks
+       r_debug->r_map for the data of shared objects).  There are none here: an r_debug
+       with an empty link map, after the image. */
+    for (int i = 0; i < phnum; i++) {
+        const uint8_t *ph = e + phoff + i * phentsize;
+        if (be32(ph) != 2) continue;
+        uint32_t va = be32(ph + 8), n = be32(ph + 16) / 8;   /* (p_filesz: p_memsz may be 0) */
+        for (uint32_t k = 0; k < n; k++) {
+            uint8_t *d = G2H(va + k * 8);
+            if (be32(d) == 0) break;
+            if (be32(d) != 21 || be32(d + 4)) continue;
+            uint32_t rd = (maxend + 7) & ~7u;
+            if (((rd + 20 - 1) & ~0x1fffu) != ((maxend - 1) & ~0x1fffu)) break;   /* (no room in the last page) */
+            uint8_t *r = G2H(rd);
+            memset(r, 0, 20); r[3] = 1;   /* r_version 1, r_map 0 */
+            d[4] = rd >> 24; d[5] = rd >> 16; d[6] = rd >> 8; d[7] = rd;
+            maxend = rd + 20;
+            break;
+        }
+    }
     rt_brk_start = rt_brk_cur = (maxend + 7) & ~7u;
     rt_brk_mapped = (maxend + 0x1fff) & ~0x1fffu;
     /* text that shares a host page with data is left writable (the program never writes

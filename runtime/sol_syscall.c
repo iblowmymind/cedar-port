@@ -585,6 +585,37 @@ const char *rt_original_for_read(const char *hp, char *buf, size_t n)
     return hp;
 }
 
+/* Names that differ only in case (the File Service has StopService and stopservice in
+   one directory) cannot both exist on a case-insensitive host file system (macOS): the
+   one that lost its place is kept as DIR/.gvx-case/NAME. */
+static const char *case_alias(const char *hp, char *buf, size_t n)
+{
+#ifdef __APPLE__
+    char t[PATH_MAX];
+    const char *b = strrchr(hp, '/');
+    struct stat st;
+    if (b) snprintf(t, sizeof t, "%.*s/.gvx-case/%s", (int)(b - hp), hp, b + 1);
+    else snprintf(t, sizeof t, ".gvx-case/%s", hp);
+    if (lstat(t, &st) == 0) {
+        /* the lookup above ignores case too: take the entry only if it is spelled NAME */
+        char *e = strrchr(t, '/');
+        DIR *d;
+        struct dirent *de;
+        int hit = 0;
+        *e = 0;
+        if ((d = opendir(t))) {
+            while (!hit && (de = readdir(d))) hit = !strcmp(de->d_name, e + 1);
+            closedir(d);
+        }
+        *e = '/';
+        if (hit) { snprintf(buf, n, "%s", t); return buf; }
+    }
+#else
+    (void)buf; (void)n;
+#endif
+    return hp;
+}
+
 /* a Solaris path (host string) -> the host path to use */
 const char *rt_hpath(const char *p, char *buf, size_t n)
 {
@@ -619,7 +650,7 @@ const char *rt_hpath(const char *p, char *buf, size_t n)
             }
         }
     }
-    return overlay(p, buf, n);
+    return case_alias(overlay(p, buf, n), buf, n);
 }
 
 const char *rt_path(uint32_t gp, char *buf, size_t n) { return rt_hpath(gstr(gp), buf, n); }
@@ -804,6 +835,8 @@ static void put_ts(uint32_t a, struct timespec ts) { ST32(a, (uint32_t)ts.tv_sec
 
 static uint32_t sol_dev(dev_t d) { return (uint32_t)((major(d) & 0x3fff) << 18 | (minor(d) & 0x3ffff)); }
 
+static void put_stat(uint32_t a, struct stat *st);
+void rt_put_stat(uint32_t a, struct stat *st) { put_stat(a, st); }
 static void put_stat(uint32_t a, struct stat *st)
 {
     memset(G2H(a), 0, 136);
@@ -1266,12 +1299,48 @@ int rt_unrelocate_env(const char *in, char *out, size_t n)
    in one file, the arena, at the offsets of their guest addresses
    ($TMPDIR/.gvx-shm.<uid>/arena.<pid>, named by GVX_SHM_ARENA for the session's later
    programs): every process maps a host page of it from the same place, whatever segments
-   share it.  A segment's metadata (size, address) is its own small file there; IPC_RMID
-   removes it, and attached mappings (including those fork() copies) live on. */
+   share it.  A segment's metadata (size, address, the arena it lives in) is its own
+   small file there; IPC_RMID removes it, and attached mappings (including those fork()
+   copies) live on.  A segment made by another session (a key both know: the File
+   Service's server and its administration programs) is mapped from that session's
+   arena. */
 #include <sys/ipc.h>
 static char shm_dir[512];
 static struct { uint32_t addr, len; } shm_att[256];
 static int arena_fd = -1;
+static uint32_t arena_pid;
+struct shm_meta { uint32_t magic, size, home, arena; };   /* arena: the pid in its name, 0: unknown */
+#define SHM_MAGIC 0x47534d31u
+static int shm_high_fd(int fd)   /* out of the guest's descriptor range */
+{
+    struct rlimit rl, rl0;
+    getrlimit(RLIMIT_NOFILE, &rl0);
+    rl = rl0; rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+    int d2 = fcntl(fd, F_DUPFD, RT_RESERVED_FD + 99);
+    setrlimit(RLIMIT_NOFILE, &rl0);
+    if (d2 >= 0) { close(fd); fd = d2; }
+    return fd;
+}
+/* is the arena of session pid the home of a segment with a key (one that other sessions
+   can find) that still exists? */
+static int arena_in_use(DIR *d, uint32_t pid)
+{
+    struct dirent *de;
+    int used = 0;
+    rewinddir(d);
+    while (!used && (de = readdir(d))) {
+        char p[700];
+        struct shm_meta m;
+        if (de->d_name[0] < '0' || de->d_name[0] > '9' || !(strtoul(de->d_name, NULL, 10) & 0x40000000)) continue;
+        snprintf(p, sizeof p, "%s/%s", shm_dir, de->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        used = pread(fd, &m, sizeof m, 0) == (ssize_t)sizeof m && m.magic == SHM_MAGIC && m.home && m.arena == pid;
+        close(fd);
+    }
+    return used;
+}
 static const char *shm_path(int id, char *b, size_t n)
 {
     if (!shm_dir[0]) {
@@ -1300,16 +1369,21 @@ static int shm_arena(void)
     const char *e = getenv("GVX_SHM_ARENA");
     if (e && *e) snprintf(p, sizeof p, "%s", e);
     else {
-        /* a new session: remove the arenas of sessions that are gone */
+        /* a new session: remove the arenas of sessions that are gone, unless a segment
+           that still exists lives there */
         DIR *d = opendir(shm_dir);
         struct dirent *de;
+        int gone[64], ng = 0;
         while (d && (de = readdir(d))) {
             int pid;
-            if (sscanf(de->d_name, "arena.%d", &pid) == 1 && pid > 0 && kill(pid, 0) < 0 && errno == ESRCH) {
-                snprintf(p, sizeof p, "%s/%s", shm_dir, de->d_name);
+            if (sscanf(de->d_name, "arena.%d", &pid) == 1 && pid > 0 && kill(pid, 0) < 0 && errno == ESRCH && ng < 64)
+                gone[ng++] = pid;
+        }
+        for (int k = 0; d && k < ng; k++)
+            if (!arena_in_use(d, (uint32_t)gone[k])) {
+                snprintf(p, sizeof p, "%s/arena.%d", shm_dir, gone[k]);
                 unlink(p);
             }
-        }
         if (d) closedir(d);
         snprintf(p, sizeof p, "%s/arena.%d", shm_dir, (int)getpid());
         setenv("GVX_SHM_ARENA", p, 1);
@@ -1320,19 +1394,27 @@ static int shm_arena(void)
     if (fstat(fd, &st) == 0 && st.st_size < (off_t)0x100000000LL && ftruncate(fd, (off_t)0x100000000LL) < 0) {
         rt_log("shared memory arena %s: %s", p, strerror(errno)); close(fd); return -1;
     }
-    /* out of the guest's descriptor range */
-    struct rlimit rl, rl0;
-    getrlimit(RLIMIT_NOFILE, &rl0);
-    rl = rl0; rl.rlim_cur = rl.rlim_max;
-    setrlimit(RLIMIT_NOFILE, &rl);
-    int d2 = fcntl(fd, F_DUPFD, RT_RESERVED_FD + 99);
-    setrlimit(RLIMIT_NOFILE, &rl0);
-    if (d2 >= 0) { close(fd); fd = d2; }
+    fd = shm_high_fd(fd);
+    const char *dot = strrchr(p, '.');
+    arena_pid = dot ? (uint32_t)strtoul(dot + 1, NULL, 10) : 0;
     if (rt_trace & TR_MMAP) rt_log("shared memory arena %s", p);
     return arena_fd = fd;
 }
-struct shm_meta { uint32_t magic, size, home, pad; };
-#define SHM_MAGIC 0x47534d31u
+/* the arena of another session (-1: it is gone) */
+static int shm_other_arena(uint32_t pid)
+{
+    static struct { uint32_t pid; int fd; } o[8];
+    char p[700];
+    int k;
+    for (k = 0; k < 8 && o[k].pid; k++) if (o[k].pid == pid) return o[k].fd;
+    if (k == 8) return -1;
+    snprintf(p, sizeof p, "%s/arena.%u", shm_dir, pid);
+    int fd = open(p, O_RDWR);
+    if (fd < 0) return -1;
+    o[k].pid = pid;
+    if (rt_trace & TR_MMAP) rt_log("shared memory arena %s (another session's)", p);
+    return o[k].fd = shm_high_fd(fd);
+}
 static int meta_rw(int id, struct shm_meta *m, int wr)
 {
     char p[600];
@@ -1343,13 +1425,13 @@ static int meta_rw(int id, struct shm_meta *m, int wr)
     if (r != (ssize_t)sizeof *m || m->magic != SHM_MAGIC) { errno = EINVAL; return -1; }
     return 0;
 }
-/* copy n bytes of the arena from offset s to offset d */
-static void arena_copy(int fd, uint64_t d, uint64_t s, uint32_t n)
+/* copy n bytes of arena sfd from offset s (0: zeros) to offset d of arena fd */
+static void arena_copy(int fd, uint64_t d, int sfd, uint64_t s, uint32_t n)
 {
     static char buf[65536];
     for (uint32_t k = 0; k < n; k += sizeof buf) {
         uint32_t c = n - k < sizeof buf ? n - k : sizeof buf;
-        if (s) { if (pread(fd, buf, c, s + k) != (ssize_t)c) memset(buf, 0, c); }
+        if (s) { if (pread(sfd, buf, c, s + k) != (ssize_t)c) memset(buf, 0, c); }
         else if (k == 0) memset(buf, 0, sizeof buf);
         if (pwrite(fd, buf, c, d + k) != (ssize_t)c) rt_log("shared memory arena: write at %#llx: %s", (unsigned long long)(d + k), strerror(errno));
     }
@@ -1377,7 +1459,7 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
         }
         struct shm_meta m;
         if (pread(fd, &m, sizeof m, 0) != (ssize_t)sizeof m || m.magic != SHM_MAGIC) {
-            m.magic = SHM_MAGIC; m.size = a2; m.home = 0; m.pad = 0;
+            m.magic = SHM_MAGIC; m.size = a2; m.home = 0; m.arena = 0;
             if (pwrite(fd, &m, sizeof m, 0) != (ssize_t)sizeof m) { close(fd); return -1; }
         } else if (a2 > m.size) { close(fd); errno = EINVAL; return -1; }
         close(fd);
@@ -1396,19 +1478,35 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
         if (!addr || (addr & 0xfff)) { errno = EINVAL; return -1; }
         uint64_t lo = addr & ~hm, hi = ((uint64_t)addr + len + hm) & ~(uint64_t)hm;
         int edges = (addr & hm) || ((addr + len) & hm);
+        int sfd = fd;                         /* the arena it lives in */
+        if (m.home && m.arena && m.arena != arena_pid && (sfd = shm_other_arena(m.arena)) < 0) {
+            m.home = 0;                       /* (that arena is gone) */
+            sfd = fd;
+        }
+        int edge_used = 0;                    /* is anything of this process in the edge host pages */
+        for (uint64_t q = lo; q < hi; q += 4096)
+            if ((q < addr || q >= (uint64_t)addr + len) && rt_is_mapped((uint32_t)q, 4096)) edge_used = 1;
         uint64_t base = m.home;               /* arena offset of the segment's first byte */
         if (!m.home) {                        /* first attach: a zero-filled segment here */
-            arena_copy(fd, addr, 0, len);
+            arena_copy(fd, addr, fd, 0, len);
             base = m.home = addr;
+            m.arena = arena_pid;
             meta_rw((int)a1, &m, 1);
-        } else if (m.home != addr && (((m.home - addr) & hm) || edges)) {
+        } else if (m.home == addr && sfd != fd && !edge_used) {
+            /* another session's segment at its own address: mapped from that arena as it
+               is, edge pages included (nothing of this process is in them), so that both
+               sessions see one memory */
+        } else if ((m.home != addr || sfd != fd) && (((m.home - addr) & hm) || edges)) {
             /* attached elsewhere (PCR fills its data segment through a temporary
                attachment, then attaches it over the data): its contents move here */
-            arena_copy(fd, addr, m.home, len);
-            if (rt_trace & TR_MMAP) rt_log("shmat(%u): contents moved from %08x to %08x", a1, m.home, addr);
+            arena_copy(fd, addr, sfd, m.home, len);
+            if (rt_trace & TR_MMAP || sfd != fd) rt_log("shmat(%u): contents moved from %08x to %08x", a1, m.home, addr);
             base = m.home = addr;
+            m.arena = arena_pid;
+            sfd = fd;
             meta_rw((int)a1, &m, 1);
         }
+        fd = sfd;
         /* what else lives in the edge host pages goes into the arena too (it is shared
            from now on: so it is in a SysV system with 16 KB pages) */
         for (uint64_t q = lo; q < hi; q += 4096)
@@ -1643,6 +1741,18 @@ restart:
         long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
                : ((fl & O_ACCMODE) == O_RDONLY && !strcmp(p, "/etc/mnttab")) ? open_mnttab()
                : open(p, fl, A(2));
+        /* Virtual credentials: programs that are setuid root on Solaris open files whose
+           mode gives their owner nothing (the File Service's fsadm5 creates the volume
+           lock file with an uninitialized mode).  Every file of the install is the host
+           user's, so open such a file as root would: with the mode widened for the open. */
+        struct stat ost;
+        if (r < 0 && errno == EACCES && vc_on && stat(p, &ost) == 0 && S_ISREG(ost.st_mode) && ost.st_uid == geteuid()
+            && (ost.st_mode & 0600) != 0600 && chmod(p, ost.st_mode | 0600) == 0) {
+            r = open(p, fl & ~(O_CREAT | O_EXCL), 0);
+            int oe = errno;
+            chmod(p, ost.st_mode & 07777);
+            errno = oe;
+        }
         if (rt_trace & TR_FILES) rt_log("open(\"%s\", %#x) = %ld", p, A(1), r < 0 ? -(long)errno : r);
         CHK(r);
     }
@@ -1834,7 +1944,9 @@ restart:
             CHK(shmdt(G2H(A(1))));
         }
         case 3: {   /* shmget(key, size, flg) */
-            long r = shmget(SA(1), A(2), SA(3));
+            /* (a set created with no owner bits is still usable by root, which is what the
+               setuid-root servers rely on: the host user needs them) */
+            long r = shmget(SA(1), A(2), SA(3) | (vc_on ? 0600 : 0));
             if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#x, flg=%#o) = %ld", A(1), A(2), A(3), r);
             CHK(r);
         }
@@ -1852,21 +1964,22 @@ restart:
             case 12: lc = IPC_STAT; break; default: errno = EINVAL; goto err;
             }
             union semun { int val; struct semid_ds *buf; unsigned short *array; } u;
-            if (lc == SETVAL) { u.val = SA(4); CHK(semctl(SA(1), SA(2), SETVAL, u)); }
+            uint32_t ga = A(4);
+            if (lc == SETVAL) { u.val = (int)ga; CHK(semctl(SA(1), SA(2), SETVAL, u)); }
             if (lc == GETALL || lc == SETALL) {
                 struct semid_ds ds; u.buf = &ds;
                 if (semctl(SA(1), 0, IPC_STAT, u) < 0) goto err;
                 unsigned short arr[1024]; int ns = ds.sem_nsems > 1024 ? 1024 : ds.sem_nsems;
-                if (lc == SETALL) for (int i = 0; i < ns; i++) arr[i] = LDU16(A(4) + 2 * i);
+                if (lc == SETALL) for (int i = 0; i < ns; i++) arr[i] = LDU16(ga + 2 * i);
                 u.array = arr;
                 if (semctl(SA(1), 0, lc, u) < 0) goto err;
-                if (lc == GETALL) for (int i = 0; i < ns; i++) ST16(A(4) + 2 * i, arr[i]);
+                if (lc == GETALL) for (int i = 0; i < ns; i++) ST16(ga + 2 * i, arr[i]);
                 RET(0);
             }
             if (lc == IPC_STAT) {
                 struct semid_ds ds; u.buf = &ds;
                 if (semctl(SA(1), 0, IPC_STAT, u) < 0) goto err;
-                uint32_t b = A(4);
+                uint32_t b = ga;
                 memset(G2H(b), 0, 80);
                 ST32(b, ds.sem_perm.uid); ST32(b + 4, ds.sem_perm.gid); ST32(b + 8, ds.sem_perm.cuid);
                 ST32(b + 12, ds.sem_perm.cgid); ST32(b + 16, ds.sem_perm.mode); ST32(b + 24, HOST_IPC_KEY(ds.sem_perm));
@@ -1876,13 +1989,13 @@ restart:
             if (lc == IPC_SET) {
                 struct semid_ds ds; u.buf = &ds;
                 if (semctl(SA(1), 0, IPC_STAT, u) < 0) goto err;
-                ds.sem_perm.uid = LD32(A(4)); ds.sem_perm.gid = LD32(A(4) + 4); ds.sem_perm.mode = LD32(A(4) + 16) & 0777;
+                ds.sem_perm.uid = LD32(ga); ds.sem_perm.gid = LD32(ga + 4); ds.sem_perm.mode = LD32(ga + 16) & 0777;
                 CHK(semctl(SA(1), 0, IPC_SET, u));
             }
             CHK(semctl(SA(1), SA(2), lc));
         }
         case 1: {
-            long r = semget(SA(1), SA(2), SA(3));
+            long r = semget(SA(1), SA(2), SA(3) | (vc_on ? 0600 : 0));   /* (as shmget) */
             if (rt_trace & TR_MMAP) rt_log("semget(key=%#x, n=%d, flg=%#o) = %ld", A(1), SA(2), A(3), r);
             CHK(r);
         }
@@ -1894,6 +2007,8 @@ restart:
                 uint32_t a = A(2) + 6 * i;
                 b[i].sem_num = LDU16(a); b[i].sem_op = (short)LDU16(a + 2); b[i].sem_flg = (short)LDU16(a + 4);
             }
+            if (rt_trace & TR_MMAP)
+                for (int i = 0; i < ns; i++) rt_log("semop(%d): sem %d op %d flg %#o", SA(1), b[i].sem_num, b[i].sem_op, b[i].sem_flg);
             CHK(semop(SA(1), b, ns));
         }
         }

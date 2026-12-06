@@ -207,11 +207,48 @@ cat > "$SYS/usr/local/sunos/bin/sh" <<SHEOF
 #!$SH
 if [ "\$1" = "-c" ] && [ \$# -ge 2 ]; then
     shift; __solaris_cmd=\$1; shift; export __solaris_cmd
+    # (Solaris /bin is /usr/bin: popen("/bin/tty") where the host keeps it in /usr/bin)
+    case \$__solaris_cmd in /bin/*)
+        __c=\${__solaris_cmd%% *}; [ -x "\$__c" ] || [ ! -x "/usr\$__c" ] || __solaris_cmd=/usr\$__solaris_cmd;;
+    esac
     exec $SH -c 'cd() { command cd "\$@" || exit 1; }; unset -f __x 2>/dev/null; eval "\$__solaris_cmd"' sh "\$@"
 fi
 exec $SH "\$@"
 SHEOF
 chmod 755 "$SYS/usr/local/sunos/bin/sh"
+
+# cp and mv for the scripts of translated products that move their own programs about
+# (the File Service's Install Service copies p10.v5 and fsadm5 out of FS, Start Services
+# renames _p10.v5): the SPARC original of a translated program (ROOT/.sparc-originals,
+# which the integrity checks read: GVX_READ_ORIGINALS in the runtime) goes with it.
+for t in cp mv; do
+cat > "$SYS/usr/local/sunos/bin/$t" <<CPEOF
+#!/bin/sh
+T=/bin/$t; [ -x \$T ] || T=/usr/bin/$t
+\$T "\$@" || exit \$?
+R=\$(cd "$SYS" 2>/dev/null && pwd -P) || exit 0
+O=\$R/.sparc-originals; [ -d "\$O" ] || exit 0
+ab() { __d=\$(cd "\$(dirname "\$1")" 2>/dev/null && pwd -P) && echo "\$__d/\$(basename "\$1")"; }
+P=; for d; do case $t\$d in cp-*p*) P=-p;; esac; done
+n=\$#
+for s; do
+    n=\$((n - 1)); [ \$n -gt 0 ] || break
+    case \$s in -*) continue;; esac
+    if [ -d "\$d" ]; then dd=\$d/\$(basename "\$s"); else dd=\$d; fi
+    sa=\$(ab "\$s") && da=\$(ab "\$dd") || continue
+    case \$da in "\$R"/*) ;; *) continue;; esac
+    do=\$O\${da#"\$R"}
+    case \$sa in "\$R"/*) so=\$O\${sa#"\$R"};; *) so=;; esac
+    if [ -n "\$so" ] && [ -f "\$so" ]; then
+        mkdir -p "\$(dirname "\$do")" && \$T \$P "\$so" "\$do" 2>/dev/null
+    elif [ -f "\$do" ] && [ -f "\$dd" ]; then
+        rm -f "\$do"
+    fi
+done
+exit 0
+CPEOF
+chmod 755 "$SYS/usr/local/sunos/bin/$t"
+done
 
 # stale PCR symbol-table files and module registries from earlier runs
 rm -f /tmp/ILsymtab.pid* /tmp/.gvxmods.* /tmp/.gvxmod-* 2>/dev/null || true

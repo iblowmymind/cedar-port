@@ -157,6 +157,8 @@ media() {   # var name bitsavers-file dir -> sets var to the extracted CD direct
     if [ $EXTRACT = bsdtar ]; then bsdtar -xf "$iso" -C "$dir" 2>/dev/null || true
     else 7z x -y -o"$dir" "$iso" >/dev/null 2>&1 || true; fi
     chmod -R u+w "$dir"
+    # names that differ only in case, and the recording time zone (see the tool)
+    python3 "$REPO/tools/isofix.py" "$iso" "$dir" || die "isofix failed on $(basename "$iso")"
     touch "$dir/.extracted"
     eval "$1=\$dir"
 }
