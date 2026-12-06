@@ -159,7 +159,13 @@ int rt_xns_open(const char *dev, int oflag)
     return fd;
 }
 
-int rt_xns_pending(int fd) { return fd >= 0 && fd < MAXFD && xs[fd].pb != NULL; }
+/* 0 if nothing is held back for fd; else 2 if the first message held back is a
+   high-priority one (X_MSG kind 2), 1 if not */
+int rt_xns_pending(int fd)
+{
+    if (fd < 0 || fd >= MAXFD || !xs[fd].pb) return 0;
+    return xs[fd].pb->h.op == X_MSG && xs[fd].pb->h.a == 2 ? 2 : 1;
+}
 
 static int nonblocking(int fd) { int fl = fcntl(fd, F_GETFL); return fl >= 0 && (fl & O_NONBLOCK); }
 

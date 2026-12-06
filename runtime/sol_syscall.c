@@ -2273,7 +2273,10 @@ restart:
         if (buffered) {
             r = 0;
             for (int i = 0; i < nf; i++) {
-                if (rt_xns_pending(pf[i].fd)) pf[i].revents |= pf[i].events & (POLLIN | POLLRDNORM | POLLPRI);
+                /* as Solaris: POLLPRI for a high-priority message only, POLLIN and
+                   POLLRDNORM for the others (tihelper exits on revents other than POLLIN) */
+                int pend = rt_xns_pending(pf[i].fd);
+                if (pend) pf[i].revents |= pf[i].events & (pend == 2 ? POLLPRI : POLLIN | POLLRDNORM);
                 if (pf[i].revents) r++;
             }
         }
