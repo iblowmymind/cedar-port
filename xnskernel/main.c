@@ -22,6 +22,10 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <dirent.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <strings.h>
 #if HOST_MACOS
 #include <sys/ucred.h>
 #endif
@@ -662,8 +666,165 @@ static uint32_t le_close(CPU *C) { struct leep *e = le_ep(A(0)); if (e) e->used 
    GVX_XNS_ETHER=off keeps the segment to this host alone. */
 static int ether_fd = -1;
 static char ether_dir[256], ether_me[300];
+
+/* The NetHub backend (Dodo's virtual Ethernet, github.com/devhawala/dodo): instead of the
+   directory segment, every frame goes over one TCP connection to a NetHub, which relays it
+   to the other machines attached there.  On the wire each frame is a 2-byte big-endian
+   length followed by the raw Ethernet frame {dst[6] src[6] type[2] payload}.
+   Configured in xnskernel.cfg in the install directory (the parent of the install root;
+   $GVX_XNSK_CONFIG names another file):
+       network_backend = nethub        (default: local, the directory segment)
+       [NetHub]
+       host = localhost
+       port = 3333
+   A hub that is not there (yet, or any more) is tried again every few seconds. */
+static int nethub_on, nethub_fd = -1, nethub_port = 3333;
+static char nethub_host[256] = "localhost";
+static uint8_t nethub_buf[4096];
+static size_t nethub_have;
+static time_t nethub_next_try;
+
+static char *cfg_trim(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    char *e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = 0;
+    return s;
+}
+static void cfg_path(char *out, size_t n)
+{
+    const char *e = getenv("GVX_XNSK_CONFIG"), *root = getenv("GVX_ROOT");
+    *out = 0;
+    if (e && *e) { snprintf(out, n, "%s", e); return; }
+    char r[1024];
+    if (root && *root) snprintf(r, sizeof r, "%s", root);
+    else {
+        /* no overlay root: this program is ROOT/opt/XSoft/GVX/native/xnskernel */
+        char exe[1024], *q;
+        if (!rt_hpath("/opt/XSoft/GVX/native/xnskernel", exe, sizeof exe) || !realpath(exe, r)) return;
+        for (int i = 0; i < 5 && (q = strrchr(r, '/')); i++) *q = 0;
+        if (!*r) return;                      /* installed in /: no install directory */
+    }
+    size_t l = strlen(r);
+    while (l > 1 && r[l - 1] == '/') r[--l] = 0;
+    char *q = strrchr(r, '/');
+    if (!q) return;
+    *q = 0;
+    snprintf(out, n, "%s/xnskernel.cfg", r);
+}
+static void cfg_load(void)
+{
+    char path[1100], line[512], sect[64] = "";
+    cfg_path(path, sizeof path);
+    FILE *f = *path ? fopen(path, "r") : NULL;
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *s = cfg_trim(line);
+        if (!*s || *s == '#' || *s == ';') continue;
+        if (*s == '[') {
+            char *e = strchr(s, ']');
+            if (e) *e = 0;
+            snprintf(sect, sizeof sect, "%s", cfg_trim(s + 1));
+            continue;
+        }
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *k = cfg_trim(s), *v = cfg_trim(eq + 1);
+        size_t vl = strlen(v);
+        if (vl >= 2 && (*v == '"' || *v == '\'') && v[vl - 1] == *v) { v[vl - 1] = 0; v++; }
+        if (!*sect && !strcasecmp(k, "network_backend")) {
+            if (!strcasecmp(v, "nethub")) nethub_on = 1;
+            else if (!strcasecmp(v, "local") || !*v) nethub_on = 0;
+            else rt_log("xnsk: %s: unknown network_backend \"%s\" (nethub or local)", path, v);
+        } else if (!strcasecmp(sect, "NetHub") && !strcasecmp(k, "host")) {
+            if (*v) snprintf(nethub_host, sizeof nethub_host, "%s", v);
+        } else if (!strcasecmp(sect, "NetHub") && !strcasecmp(k, "port")) {
+            int pn = atoi(v);
+            if (pn > 0 && pn < 65536) nethub_port = pn;
+            else rt_log("xnsk: %s: bad NetHub port \"%s\"", path, v);
+        }
+    }
+    fclose(f);
+    rt_log("xnsk: %s: network backend %s", path, nethub_on ? "nethub" : "local");
+}
+static void nethub_drop(const char *why)
+{
+    if (nethub_fd < 0) return;
+    rt_log("xnsk: NetHub %s:%d: %s; trying again", nethub_host, nethub_port, why);
+    close(nethub_fd);
+    nethub_fd = ether_fd = -1;
+    nethub_have = 0;
+    nethub_next_try = time(NULL) + 3;
+}
+static void nethub_connect(void)
+{
+    static int said;
+    if (!nethub_on || nethub_fd >= 0 || time(NULL) < nethub_next_try) return;
+    nethub_next_try = time(NULL) + 3;
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *res = NULL, *ai;
+    char port[16];
+    snprintf(port, sizeof port, "%d", nethub_port);
+    int gr = getaddrinfo(nethub_host, port, &hints, &res), fd = -1;
+    for (ai = gr ? NULL : res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        /* never hang the STREAMS host on an unreachable hub */
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        int cr = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (cr < 0 && errno == EINPROGRESS) {
+            struct pollfd p = {fd, POLLOUT, 0};
+            int err = 0;
+            socklen_t el = sizeof err;
+            if (poll(&p, 1, 2000) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && !err) cr = 0;
+        }
+        if (cr == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    if (res) freeaddrinfo(res);
+    if (fd < 0) {
+        if (!said) rt_log("xnsk: NetHub %s:%d not reachable; trying again every 3 s", nethub_host, nethub_port);
+        said = 1;
+        return;
+    }
+    said = 0;
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    nethub_fd = ether_fd = fd;
+    nethub_have = 0;
+    rt_log("xnsk: le attached to NetHub %s:%d as %02x%02x%02x%02x%02x%02x", nethub_host, nethub_port,
+           le_mac[0], le_mac[1], le_mac[2], le_mac[3], le_mac[4], le_mac[5]);
+}
+static void nethub_tx(const uint8_t *f, size_t n)
+{
+    uint8_t b[2 + 1600];
+    if (n < 60) { memset(b + 2 + n, 0, 60 - n); }   /* the Ethernet minimum */
+    memcpy(b + 2, f, n);
+    if (n < 60) n = 60;
+    b[0] = n >> 8; b[1] = n;
+    size_t off = 0;
+    n += 2;
+    while (off < n) {
+        ssize_t w = send(nethub_fd, b + off, n - off, 0);
+        if (w > 0) { off += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd p = {nethub_fd, POLLOUT, 0};
+            if (poll(&p, 1, 2000) == 1) continue;
+            nethub_drop("send timed out");
+            return;
+        }
+        nethub_drop(w < 0 ? strerror(errno) : "closed");
+        return;
+    }
+}
+
 static void ether_open(void)
 {
+    cfg_load();
+    if (nethub_on) { nethub_connect(); return; }   /* the hub is the whole segment */
     const char *m = getenv("GVX_XNS_ETHER");
     if (m && !strcmp(m, "off")) return;
     const char *d = getenv("GVX_XNS_ETHER_DIR");
@@ -704,6 +865,7 @@ static void ether_tx(const uint8_t *dst, uint32_t sap, uint32_t data)
         memcpy(f + n, G2H(LD32(b + B_RPTR)), len);
         n += len;
     }
+    if (nethub_on) { nethub_tx(f, n); return; }
     if (dst[0] & 1) {
         DIR *d = opendir(ether_dir);
         struct dirent *de;
@@ -720,25 +882,50 @@ static void ether_tx(const uint8_t *dst, uint32_t sap, uint32_t data)
         ether_send_to(path, f, n);
     }
 }
+static void ether_frame(const uint8_t *f, size_t n)
+{
+    if (n < 14 || (!(f[0] & 1) && memcmp(f, le_mac, 6))) return;
+    uint32_t sap = f[12] << 8 | f[13];
+    if (rt_trace & TR_FILES && n >= 14 + 30) {
+        const uint8_t *h = f + 14;
+        rt_log("xnsk: le rx from %02x%02x%02x%02x%02x%02x: IDP len %u type %u %02x%02x%02x%02x/%02x%02x%02x%02x%02x%02x/%02x%02x"
+               " <- %02x%02x%02x%02x/%02x%02x", f[6], f[7], f[8], f[9], f[10], f[11], h[2] << 8 | h[3], h[5],
+               h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15], h[16], h[17],
+               h[18], h[19], h[20], h[21], h[28], h[29]);
+    }
+    for (int i = 1; i < 32; i++) {
+        struct leep *o = &leeps[i];
+        if (o->used && o->bound && o->sap == sap) le_deliver(o, f + 6, f, f + 14, (uint32_t)n - 14);
+    }
+}
 static void ether_rx(void)
 {
-    uint8_t f[1600];
-    ssize_t n;
-    while ((n = recv(ether_fd, f, sizeof f, MSG_DONTWAIT)) >= 14) {   /* (drain; never wait here) */
-        if (!(f[0] & 1) && memcmp(f, le_mac, 6)) continue;
-        uint32_t sap = f[12] << 8 | f[13];
-        if (rt_trace & TR_FILES && n >= 14 + 30) {
-            const uint8_t *h = f + 14;
-            rt_log("xnsk: le rx from %02x%02x%02x%02x%02x%02x: IDP len %u type %u %02x%02x%02x%02x/%02x%02x%02x%02x%02x%02x/%02x%02x"
-                   " <- %02x%02x%02x%02x/%02x%02x", f[6], f[7], f[8], f[9], f[10], f[11], h[2] << 8 | h[3], h[5],
-                   h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15], h[16], h[17],
-                   h[18], h[19], h[20], h[21], h[28], h[29]);
-        }
-        for (int i = 1; i < 32; i++) {
-            struct leep *o = &leeps[i];
-            if (o->used && o->bound && o->sap == sap) le_deliver(o, f + 6, f, f + 14, (uint32_t)n - 14);
+    if (nethub_on) {
+        for (;;) {                             /* (drain; never wait here) */
+            ssize_t r = recv(nethub_fd, nethub_buf + nethub_have, sizeof nethub_buf - nethub_have, MSG_DONTWAIT);
+            if (r == 0) { nethub_drop("closed by the hub"); return; }
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                if (errno != EAGAIN && errno != EWOULDBLOCK) nethub_drop(strerror(errno));
+                return;
+            }
+            nethub_have += (size_t)r;
+            size_t off = 0;
+            while (nethub_have - off >= 2) {
+                size_t len = nethub_buf[off] << 8 | nethub_buf[off + 1];
+                if (len > sizeof nethub_buf - 2) { nethub_drop("oversized frame"); return; }
+                if (nethub_have - off < 2 + len) break;
+                ether_frame(nethub_buf + off + 2, len);
+                if (nethub_fd < 0) return;
+                off += 2 + len;
+            }
+            memmove(nethub_buf, nethub_buf + off, nethub_have - off);
+            nethub_have -= off;
         }
     }
+    uint8_t f[1600];
+    ssize_t n;
+    while ((n = recv(ether_fd, f, sizeof f, MSG_DONTWAIT)) >= 14) ether_frame(f, (size_t)n);   /* (drain; never wait here) */
 }
 
 static uint32_t le_rput(CPU *C) { k_putnext(A(0), A(1)); RETURN(0); }
@@ -967,6 +1154,7 @@ void rt_native_main(CPU *C, int argc, char **argv)
         int map[513], np = 0;
         pf[np].fd = ls; pf[np].events = POLLIN; map[np++] = 0;
         int ether_k = -1;
+        nethub_connect();
         if (ether_fd >= 0) { ether_k = np; pf[np].fd = ether_fd; pf[np].events = POLLIN; map[np++] = 0; }
         for (int i = 1; i < 512; i++)
             if (streams[i].used && streams[i].sock >= 0) { pf[np].fd = streams[i].sock; pf[np].events = POLLIN; map[np++] = i; }
@@ -984,6 +1172,7 @@ void rt_native_main(CPU *C, int argc, char **argv)
                 if (to < 0 || ms < to) to = ms;
             }
         }
+        if (nethub_on && nethub_fd < 0 && (to < 0 || to > 3000)) to = 3000;   /* look for the hub again */
         if (poll(pf, np, to) < 0 && errno != EINTR) break;
         if (pf[0].revents & POLLIN) {
             int c = accept(ls, NULL, NULL);
@@ -1005,7 +1194,7 @@ void rt_native_main(CPU *C, int argc, char **argv)
                 } else close(c);
             }
         }
-        if (ether_k >= 0 && (pf[ether_k].revents & POLLIN)) { ether_rx(); kern_run_queues(); }
+        if (ether_k >= 0 && (pf[ether_k].revents & (POLLIN | POLLHUP | POLLERR))) { ether_rx(); kern_run_queues(); }
         for (int k = 1; k < np; k++) {
             if (k == ether_k) continue;
             struct kstream *s = &streams[map[k]];
