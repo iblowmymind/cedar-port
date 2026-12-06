@@ -56,13 +56,13 @@ directory GlobalView is installed in.  It compares the versions and upgrades the
 the programs, their native code, the helpers and launchers are replaced; your data is kept
 (the GlobalView file system with the desktops and the printing volume, the File Service
 volumes, the Clearinghouse, mail and print service data, the license, settings and logs).
-Quit GlobalView first.  The earlier programs stay in `root.old-<version>` and can be removed.
+Quit GlobalView and run `startgvx -cleanup` first: a running session or service blocks the upgrade.  The earlier programs stay in `root.old-<version>` and can be removed.
 
 ## Usage
 
 ```sh
 startgvx            # start GlobalView
-startgvx -cleanup   # Clean up behind a running (or crashed) session
+startgvx -cleanup   # Clean up behind a running (or crashed) session; stops the XNS services too
 ```
 
 ### Set up as a Services server
