@@ -1860,6 +1860,11 @@ restart:
         if (A(1) && !s) { errno = EINVAL; goto err; }
         if (s == SIGKILL || s == SIGTERM || (int32_t)A(0) <= 0)
             rt_log("kill(%d, %s) at %08x", SA(0), strsignal(s), pc);
+        /* PCR publishes the rescheduling/order word in shared memory immediately
+           before signaling the other process.  Keep that SPARC TSO ordering on
+           weakly ordered hosts: without the fence the signal can arrive first,
+           be consumed, and the target then sleep on the still-stale word. */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
         CHK(kill(SA(0), s));
     }
     case 39:    /* pgrpsys */
@@ -2661,7 +2666,7 @@ restart:
         if (r < 0) { if (A(1)) put_ts(A(1), rm); goto err; }
         RET(0);
     }
-    case 190: CHK(kill(SA(0), sol2linux_sig(SA(1))));
+    case 190: __atomic_thread_fence(__ATOMIC_SEQ_CST); CHK(kill(SA(0), sol2linux_sig(SA(1))));
     case 245: case 246: {   /* so_getsockopt(fd, lvl, opt, val, lenp) / so_setsockopt(fd, lvl, opt, val, len) */
         if (rt_xns_is(SA(0))) { errno = ENOTSOCK; goto err; }   /* a STREAMS device, not a socket */
         int fd = SA(0), lvl = SA(1), opt = SA(2);
