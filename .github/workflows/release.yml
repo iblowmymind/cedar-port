@@ -1,5 +1,5 @@
 # Prebuilt releases: GlobalView installed and translated into native code on Linux x86-64
-# and macOS arm64, built by build.sh --no-install and zipped with install.sh (which installs it for a user without a compiler:
+# and macOS arm64, built by build.sh --no-install and packaged as tar.gz with install.sh (which installs it for a user without a compiler:
 # Shared Document Services yes/no, standalone yes/no, the license file).
 #
 # Built without a license: none is ever part of a release.  The NS volume is not part of it
@@ -42,7 +42,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q
-            sudo apt-get install -yq clang csh libarchive-tools x11-utils x11-xserver-utils libx11-dev libxau-dev zip
+            sudo apt-get install -yq clang csh libarchive-tools x11-utils x11-xserver-utils libx11-dev libxau-dev
           else
             # XQuartz's X11 libraries (in /opt/X11, where users have them), not Homebrew's
             brew install pkg-config
@@ -99,9 +99,9 @@ jobs:
           [ -x build/install.sh ] && cmp -s build/install.sh packaging/install.sh || { echo "install.sh is not in the build"; exit 1; }
           # the distribution is build/ without the working files
           (cd build && tar cf - --exclude=./.work .) | (cd dist/$B && tar xpf -)
-          (cd dist && zip -qry "$B.zip" "$B")
+          (cd dist && tar czf "$B.tar.gz" "$B")
           ls -la dist
-          echo "ZIP=dist/$B.zip" >> "$GITHUB_ENV"
+          echo "TARBALL=dist/$B.tar.gz" >> "$GITHUB_ENV"
 
       - name: Compiler cache statistics
         if: always()
@@ -109,7 +109,7 @@ jobs:
       - name: Test install.sh
         run: |
           d=$(mktemp -d)
-          (cd dist && unzip -q "$(basename "$ZIP")" -d "$d")
+          tar xzf "$TARBALL" -C "$d"
           "$d"/GlobalView-*/install.sh --yes --no-license --sds no --prefix "$d/inst" --bin "$d/bin"
           test ! -e "$d/inst/root/opt/XSoft/SDS"
           test ! -e "$d/inst/root/opt/XSoft/GVX/newAppls/GVDS:_Clearinghouse:_Service"
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: GlobalView-${{ matrix.platform }}
-          path: ${{ env.ZIP }}
+          path: ${{ env.TARBALL }}
           compression-level: 0
 
   release:
@@ -156,5 +156,5 @@ jobs:
           ls -R out
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "GlobalView for X $TAG" \
-              --notes "Xerox GlobalView for X 2.1 + 2.3.3, translated into native code. Unzip, run ./install.sh (it asks for your license file, whether to install Shared Document Services and whether this is a standalone workstation), then start GlobalView with startgvx. The first start installs the applications into the GlobalView file system (a few minutes)."
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/*/*.zip
+              --notes "Xerox GlobalView for X 2.1 + 2.3.3, translated into native code. Extract the tar.gz, run ./install.sh (it asks for your license file, whether to install Shared Document Services and whether this is a standalone workstation), then start GlobalView with startgvx. The first start installs the applications into the GlobalView file system (a few minutes)."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/*/*.tar.gz

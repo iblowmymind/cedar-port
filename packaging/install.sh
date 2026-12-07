@@ -5,7 +5,7 @@
 # code for this kind of computer; install.sh puts it in place, or upgrades the install
 # that is already there:
 #
-#   unzip GlobalView-<version>-<platform>.zip && cd GlobalView-<version>-<platform> && ./install.sh
+#   tar xzf GlobalView-<version>-<platform>.tar.gz && cd GlobalView-<version>-<platform> && ./install.sh
 #   (from source: ./build.sh, which copies this file to build/install.sh and ends by running it)
 #
 # No compiler and no root needed; nothing outside the install directory is changed apart
@@ -77,7 +77,7 @@ newer() {
 OS=$(uname -s); ARCH=$(uname -m)
 [ -f "$HERE/release.info" ] && [ -d "$HERE/root" ] ||
     die "this script installs the distribution it is part of, and there is none in $HERE.
-Unzip a release and run its install.sh, or build one from source with ./build.sh"
+Extract a release and run its install.sh, or build one from source with ./build.sh"
 NEW_VERSION=$(info "$HERE/release.info" RELEASE_VERSION); NEW_BUILD=$(info "$HERE/release.info" RELEASE_BUILD)
 RELEASE_OS=$(info "$HERE/release.info" RELEASE_OS); RELEASE_ARCH=$(info "$HERE/release.info" RELEASE_ARCH)
 NEW=$NEW_VERSION.${NEW_BUILD:-0}

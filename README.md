@@ -21,7 +21,7 @@ The [Releases](https://github.com/iblowmymind/gvx-port/releases) page has Global
 already translated for Linux x86-64 and macOS arm64 (Apple silicon).  No compiler is needed:
 
 ```sh
-unzip GlobalView-<version>-<platform>.zip
+tar xzf GlobalView-<version>-<platform>.tar.gz
 cd GlobalView-<version>-<platform>
 ./install.sh
 ```
