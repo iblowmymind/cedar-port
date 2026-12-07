@@ -52,7 +52,9 @@
 #include <netinet/tcp.h>
 #include <unistd.h>
 #include <X11/X.h>
+#include <X11/Xatom.h>
 #include <X11/Xauth.h>
+#include <X11/Xlib.h>
 
 static int verbose;
 static int idle_exit = 300;  /* -idle: seconds without clients before exiting (0: never) */
@@ -134,11 +136,26 @@ typedef struct conn {
     int img_msb;             /* server image byte order */
     int bits_lsb;            /* the server's bitmap bit order is LSBFirst (the client is shown MSBFirst) */
     int big_ok;
+    idset_t toplevel;          /* window id -> nonzero for a root child */
+    idset_t mapped;            /* window id -> nonzero while mapped */
+    uint32_t last_map_win;     /* most recently mapped top-level window */
+    uint64_t last_map_ms;
+    uint32_t raise_win;        /* replacement to raise once quartz-wm has finished unmapping its predecessor */
+    uint64_t raise_due_ms;
     struct conn *next;
 } conn_t;
 
 static const char *upstream;   /* real display */
 static conn_t *conns;
+static Display *wm_dpy;        /* independent upstream connection for quartz-wm compatibility raises */
+static int quartz_wm;
+
+static uint64_t now_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
 
 /* ------------------------------------------------------------------ byte order */
 static uint16_t r16(conn_t *c, const uint8_t *p) { return c->msb ? (p[0] << 8 | p[1]) : (p[1] << 8 | p[0]); }
@@ -152,6 +169,77 @@ static void w32(conn_t *c, uint8_t *p, uint32_t v)
 {
     if (c->msb) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
     else { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+}
+
+/* ------------------------------------------------------------------ quartz-wm */
+static int ignore_xerror(Display *d, XErrorEvent *e)
+{
+    (void)d; (void)e;
+    return 0;
+}
+static int property_exists(Display *d, Window w, Atom property)
+{
+    Atom type;
+    int format;
+    unsigned long nitems, after;
+    unsigned char *data = NULL;
+    int exists = 0;
+    if (XGetWindowProperty(d, w, property, 0, 0, False, AnyPropertyType,
+                           &type, &format, &nitems, &after, &data) == Success)
+        exists = type != None;
+    if (data) XFree(data);
+    return exists;
+}
+static Window supporting_wm_window(Display *d, Atom property)
+{
+    Atom type;
+    int format;
+    unsigned long nitems, after;
+    unsigned char *data = NULL;
+    Window w = None;
+    if (XGetWindowProperty(d, DefaultRootWindow(d), property, 0, 1, False, XA_WINDOW,
+                           &type, &format, &nitems, &after, &data) == Success &&
+        type == XA_WINDOW && format == 32 && nitems >= 1 && data)
+        w = (Window)((long *)data)[0];
+    if (data) XFree(data);
+    return w;
+}
+static void init_quartz_compat(void)
+{
+    const char *force = getenv("X8PROXY_QUARTZ_WM");
+    if (force && !strcmp(force, "1")) quartz_wm = 1;
+    else if (force && !strcmp(force, "0")) quartz_wm = 0;
+    else {
+        wm_dpy = XOpenDisplay(upstream);
+        if (!wm_dpy) {
+            quartz_wm = 0;
+        } else {
+            XSetErrorHandler(ignore_xerror);
+            Window root = DefaultRootWindow(wm_dpy);
+            Atom native_origin = XInternAtom(wm_dpy, "_NATIVE_SCREEN_ORIGIN", True);
+            Atom supporting = XInternAtom(wm_dpy, "_NET_SUPPORTING_WM_CHECK", True);
+            Atom wm_name = XInternAtom(wm_dpy, "_NET_WM_NAME", True);
+            Window check = supporting ? supporting_wm_window(wm_dpy, supporting) : None;
+
+            /* quartz-wm does not put _NET_WM_NAME on its supporting-window-manager
+               window.  On XQuartz that absence, together with a supporting window and
+               the server-specific _NATIVE_SCREEN_ORIGIN property, is the available
+               quartz-wm fingerprint; another EWMH-compliant window manager on XQuartz
+               normally names its supporting window. */
+            quartz_wm = native_origin && property_exists(wm_dpy, root, native_origin) &&
+                        check != None && !(wm_name && property_exists(wm_dpy, check, wm_name));
+            if (!quartz_wm) {
+                XCloseDisplay(wm_dpy);
+                wm_dpy = NULL;
+            }
+        }
+    }
+    if (quartz_wm && !wm_dpy) {
+        wm_dpy = XOpenDisplay(upstream);
+        if (wm_dpy) XSetErrorHandler(ignore_xerror);
+    }
+    if (!wm_dpy) quartz_wm = 0;
+    logf_("quartz-wm replacement raise %s", quartz_wm ? "enabled" : "disabled");
 }
 
 /* ------------------------------------------------------------------ colours */
@@ -451,6 +539,45 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         if (g) fprintf(stderr, " gc %#x func %u fg %u bg %u", gcid, g->func, g->fg, g->bg);
         fputc('\n', stderr);
     }
+
+    /* Track root children for the quartz-wm compatibility raise.  GlobalView replaces
+       directory windows rather than redrawing them: it maps the replacement and unmaps
+       its predecessor a few milliseconds later. */
+    if (op == 1 && len >= 12) {   /* CreateWindow */
+        uint32_t win = r32(c, q + 4), parent = r32(c, q + 8);
+        if (parent == c->rootwin) idput(&c->toplevel, win, 1);
+        else { iddel(&c->toplevel, win); iddel(&c->mapped, win); }
+    } else if (op == 4 && len >= 8) {   /* DestroyWindow */
+        uint32_t win = r32(c, q + 4);
+        iddel(&c->toplevel, win);
+        iddel(&c->mapped, win);
+        if (c->last_map_win == win) c->last_map_win = 0;
+        if (c->raise_win == win) c->raise_win = 0;
+    } else if (op == 7 && len >= 12) {   /* ReparentWindow */
+        uint32_t win = r32(c, q + 4), parent = r32(c, q + 8);
+        if (parent == c->rootwin) idput(&c->toplevel, win, 1);
+        else { iddel(&c->toplevel, win); iddel(&c->mapped, win); }
+    } else if (op == 8 && len >= 8) {   /* MapWindow */
+        uint32_t win = r32(c, q + 4);
+        if (idget(&c->toplevel, win, 0)) {
+            idput(&c->mapped, win, 1);
+            c->last_map_win = win;
+            c->last_map_ms = now_ms();
+        }
+    } else if (op == 10 && len >= 8) {   /* UnmapWindow */
+        uint32_t win = r32(c, q + 4);
+        uint64_t now = now_ms();
+        if (idget(&c->toplevel, win, 0)) idput(&c->mapped, win, 0);
+        if (quartz_wm && idget(&c->toplevel, win, 0) &&
+            c->last_map_win && c->last_map_win != win &&
+            now - c->last_map_ms <= 100 &&
+            idget(&c->mapped, c->last_map_win, 0)) {
+            c->raise_win = c->last_map_win;
+            c->raise_due_ms = now + 20;
+        }
+        if (c->last_map_win == win) c->last_map_win = 0;
+    }
+
     switch (op) {
     case 1: {   /* CreateWindow */
         if (q[1] == 8) q[1] = 0;
@@ -993,6 +1120,21 @@ static int flush_buf(int fd, buf_t *b)
     return 0;
 }
 
+static void run_due_raises(void)
+{
+    if (!quartz_wm || !wm_dpy) return;
+    uint64_t now = now_ms();
+    for (conn_t *c = conns; c; c = c->next) {
+        if (!c->raise_win || c->raise_due_ms > now) continue;
+        uint32_t win = c->raise_win;
+        c->raise_win = 0;
+        if (!idget(&c->toplevel, win, 0) || !idget(&c->mapped, win, 0)) continue;
+        XRaiseWindow(wm_dpy, win);
+        XSync(wm_dpy, False);
+        logf_("raised replacement window %#x for quartz-wm", win);
+    }
+}
+
 /* the listening socket, removed when the proxy is stopped */
 static char sockpath[108];
 static void on_term(int sig)
@@ -1026,6 +1168,7 @@ int main(int argc, char **argv)
         else die("usage: x8proxy [-display host:N] [-n N] [-idle SECONDS] [-v]");
     }
     if (!upstream) die("no DISPLAY");
+    init_quartz_compat();
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_term); signal(SIGINT, on_term); signal(SIGHUP, on_term);
     mkdir("/tmp/.X11-unix", 01777);
@@ -1065,8 +1208,16 @@ int main(int argc, char **argv)
         }
         /* GlobalView has quit: once it has been connected and no client is left for
            idle_exit seconds (default 300; 0 = never), the proxy goes too */
-        int pr = poll(pf, n, (served && !conns && idle_exit > 0) ? idle_exit * 1000 : -1);
+        int timeout = (served && !conns && idle_exit > 0) ? idle_exit * 1000 : -1;
+        uint64_t now = now_ms();
+        for (conn_t *c = conns; c; c = c->next) {
+            if (!c->raise_win) continue;
+            int wait = c->raise_due_ms <= now ? 0 : (int)(c->raise_due_ms - now);
+            if (timeout < 0 || wait < timeout) timeout = wait;
+        }
+        int pr = poll(pf, n, timeout);
         if (pr < 0) { if (errno == EINTR) continue; die("poll: %s", strerror(errno)); }
+        run_due_raises();
         if (pr == 0 && served && !conns) {
             logf_("no clients for %d s: exiting", idle_exit);
             unlink(sa.sun_path);
