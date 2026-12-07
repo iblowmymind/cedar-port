@@ -27,6 +27,7 @@ const char *rt_xnsk_socket(void)
 #define MAXFD 1024
 struct xpkt { struct xpkt *next; struct xmsg h; uint32_t coff, doff; uint8_t *ctl, *data; };
 static struct { int8_t known; int id; struct xpkt *pb, *pbtail; } xs[MAXFD];
+static int xns_control_ok;      /* X_OPENED ctl version; inherited across fork */
 
 static const char *const xns_devs[] = {"courmux", "xr", "pexti", "pextim", "pextim_xpe", "xpe", "xpe_xr", "xs",
                                        "xs_xr", "xecho", "xecho_xr", "nulls", "le", NULL};
@@ -248,13 +249,24 @@ static int send_stream_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t
     return r;
 }
 
-/* STREAMS ioctls do not use the shared data connection: their replies would race with
-   unrelated stream messages and with readers in other processes.  Each operation opens a
-   private connection and passes the data connection's bound client address in ctl; the
-   target connection's control lock serializes concurrent ioctls across processes. */
+/* With a current xnskernel, STREAMS ioctls do not use the shared data connection: their
+   replies would race with unrelated stream messages and with readers in other processes.
+   Each operation opens a private connection and passes the data connection's bound client
+   address in ctl; the target connection's control lock serializes concurrent ioctls
+   across processes.  An older xnskernel does not advertise that protocol in X_OPENED, so
+   ioctls then use the legacy shared-connection exchange. */
+static struct xpkt *legacy_ioctl(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+                                 const void *out, uint32_t outl)
+{
+    int r = send_stream_req(fd, X_IOCTL, a, b, c, d, NULL, 0, out, outl);
+    if (r < 0) { errno = -r; return NULL; }
+    return wait_reply(fd, X_IOCREPLY, 1);
+}
+
 static struct xpkt *control_ioctl(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
                                   const void *out, uint32_t outl)
 {
+    if (!xns_control_ok) return legacy_ioctl(fd, a, b, c, d, out, outl);
     char key[108];
     if (conn_key(fd, key, sizeof key) < 0) { errno = EINVAL; return NULL; }
     int lfd = conn_lock(fd, 'c', 0);
@@ -280,6 +292,9 @@ int rt_xns_open(const char *dev, int oflag)
     if (fd < MAXFD) rt_xns_forget(fd);
     send_req(fd, X_OPEN, oflag & 3, getuid(), getgid(), 0, NULL, 0, dev, strlen(dev));
     struct xpkt *p = wait_reply(fd, X_OPENED, 0);
+    uint32_t xnsctl = 0;
+    if (p && p->h.ctl_len >= sizeof xnsctl) memcpy(&xnsctl, p->ctl, sizeof xnsctl);
+    xns_control_ok = xnsctl != 0;
     int err = p ? (int)p->h.a : EIO, id = p ? (int)p->h.b : 0;
     free_pkt(p);
     if (err) { close(fd); return -err; }

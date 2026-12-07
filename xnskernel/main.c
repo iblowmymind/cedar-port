@@ -527,7 +527,8 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
         char dn[64];
         snprintf(dn, sizeof dn, "%.*s", (int)(h->data_len < 63 ? h->data_len : 63), (const char *)data);
         int err = open_stream(s, dn, h->a, h->b, h->c);
-        send_pkt(s, X_OPENED, err, s->id, NULL, 0, NULL, 0);
+        uint32_t xnsctl = 1;
+        send_pkt(s, X_OPENED, err, s->id, &xnsctl, sizeof xnsctl, NULL, 0);
         if (err) { int sk = s->sock; s->sock = -1; destroy_stream(s); close(sk); }
         break;
     }
