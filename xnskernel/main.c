@@ -525,6 +525,10 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
     switch (h->op) {
     case X_OPEN: {
         char dn[64];
+        if (h->ctl_len && h->ctl_len < sizeof s->peer_key) {
+            memset(s->peer_key, 0, sizeof s->peer_key);
+            memcpy(s->peer_key, ctl, h->ctl_len);
+        }
         snprintf(dn, sizeof dn, "%.*s", (int)(h->data_len < 63 ? h->data_len : 63), (const char *)data);
         int err = open_stream(s, dn, h->a, h->b, h->c);
         uint32_t xnsctl = 1;

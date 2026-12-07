@@ -284,13 +284,14 @@ static struct xpkt *control_ioctl(int fd, uint32_t a, uint32_t b, uint32_t c, ui
 /* open(): returns a host descriptor or -errno */
 int rt_xns_open(const char *dev, int oflag)
 {
-    int fd = connect_xnsk(NULL, 0);
+    char key[108];
+    int fd = connect_xnsk(key, sizeof key);
     if (fd < 0) {
         if (rt_trace & TR_FILES) rt_log("open(/dev/%s): XNS host not running", dev);
         return -ENOENT;
     }
     if (fd < MAXFD) rt_xns_forget(fd);
-    send_req(fd, X_OPEN, oflag & 3, getuid(), getgid(), 0, NULL, 0, dev, strlen(dev));
+    send_req(fd, X_OPEN, oflag & 3, getuid(), getgid(), 0, key, strlen(key), dev, strlen(dev));
     struct xpkt *p = wait_reply(fd, X_OPENED, 0);
     uint32_t xnsctl = 0;
     if (p && p->h.ctl_len >= sizeof xnsctl) memcpy(&xnsctl, p->ctl, sizeof xnsctl);

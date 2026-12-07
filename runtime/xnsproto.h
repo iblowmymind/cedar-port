@@ -16,8 +16,9 @@ const char *rt_xnsk_socket(void);
 #define XNSK_SOCKET rt_xnsk_socket()
 
 enum {
-    X_OPEN = 1,      /* c->k  a=oflag b=uid c=gid; data = device name       */
-    X_OPENED,        /* k->c  a=errno b=stream id                            */
+    X_OPEN = 1,      /* c->k  a=oflag b=uid c=gid; ctl = bound client address,
+                        data = device name                                      */
+    X_OPENED,        /* k->c  a=errno b=stream id; ctl = protocol version word    */
     X_PUTMSG,        /* c->k  a=1 if high priority, b=band, c=1 if an empty data part was
                         given (it sends an empty M_DATA block); ctl + data     */
     X_WRITE,         /* c->k  data                                           */
