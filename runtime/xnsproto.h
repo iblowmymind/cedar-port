@@ -28,6 +28,8 @@ enum {
     X_REINJECT,      /* c->k  a=kind b=band; ctl + data: a message the stream head had
                         passed up before the stream was linked under a multiplexor
                         (I_LINK), handed to the multiplexor's lower read side    */
+    X_CONTROL,       /* c->k  like X_IOCTL, but on a private control connection;
+                        ctl is the target data connection's bound client address    */
 };
 
 struct xmsg {

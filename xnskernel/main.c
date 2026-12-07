@@ -72,6 +72,9 @@ static void load_autopush(const char *path)
 struct kstream {
     int used, id, sock;
     uint32_t peer_uid, peer_gid, peer_pid;
+    char peer_key[108];            /* bound client address of the data connection */
+    int ioc_reply;                 /* connection that receives an asynchronous ioctl reply */
+    uint32_t connseq, ioc_reply_seq; /* generation checks for reused control connection slots */
     uint32_t head;                 /* head queue pair (read queue address) */
     uint32_t drvq;                 /* driver queue pair (read queue) */
     uint32_t dev, cred;
@@ -92,6 +95,7 @@ static struct kstream streams[512];
 static uint32_t head_rinit, head_winit;
 static int next_muxid = 1;
 static uint32_t next_ioc_id = 1;
+static uint32_t next_connseq = 1;
 
 static struct kstream *stream_of_head(uint32_t q)
 {
@@ -128,6 +132,13 @@ static uint32_t gather(uint32_t mp, int want_data, uint8_t *buf, uint32_t cap, u
 
 static void trace_msg(const char *dir, struct kstream *s, uint32_t op, uint32_t a, uint32_t b,
                       const uint8_t *ctl, uint32_t cl, const uint8_t *data, uint32_t dl);
+
+static struct kstream *ioc_reply_target(struct kstream *s)
+{
+    int id = s->ioc_reply;
+    if (id <= 0 || id >= 512 || !streams[id].used) return NULL;
+    return streams[id].connseq == s->ioc_reply_seq ? &streams[id] : NULL;
+}
 
 /* ---- stream head read side: messages arriving from below */
 static uint32_t head_rput(CPU *C)
@@ -168,7 +179,8 @@ static uint32_t head_rput(CPU *C)
             uint32_t cnt = LD32(ioc + IOC_COUNT);
             if (cnt != TRANSPARENT && dl > cnt) dl = cnt;
         }
-        send_pkt(s, X_IOCREPLY, rval, err, NULL, 0, data, dl);
+        struct kstream *rs = ioc_reply_target(s);
+        if (rs) send_pkt(rs, X_IOCREPLY, rval, err, NULL, 0, data, dl);
         k_freemsg(mp);
         break;
     }
@@ -290,6 +302,11 @@ static void unlink_lower(struct kstream *u, struct kstream *l)
 static void destroy_stream(struct kstream *s)
 {
     if (!s->used) return;
+    if (!s->drv) {             /* accepted connection closed before X_OPEN */
+        if (s->sock >= 0) close(s->sock);
+        memset(s, 0, sizeof *s);
+        return;
+    }
     /* unlink streams linked under this one (non-persistent links) */
     for (int i = 1; i < 512; i++)
         if (streams[i].used && streams[i].linked && streams[i].link_upper == s->id && !streams[i].persistent)
@@ -368,9 +385,11 @@ static uint32_t mk_data(const uint8_t *p, uint32_t n, uint32_t type)
     return mp;
 }
 
-static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data)
+static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data, struct kstream *reply)
 {
     uint32_t cmd = h->a;
+    s->ioc_reply = reply->id;
+    s->ioc_reply_seq = reply->connseq;
     char name[32];
     switch (cmd) {
     case I_STR: {
@@ -429,29 +448,29 @@ static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data)
             unlink_lower(s, l);
             n++;
         }
-        send_pkt(s, X_IOCREPLY, 0, n || muxid == -1 ? 0 : 22, NULL, 0, NULL, 0);
+        send_pkt(reply, X_IOCREPLY, 0, n || muxid == -1 ? 0 : 22, NULL, 0, NULL, 0);
         return;
     }
     case I_PUSH:
         snprintf(name, sizeof name, "%.*s", (int)(h->data_len < 31 ? h->data_len : 31), (const char *)data);
-        send_pkt(s, X_IOCREPLY, 0, push_module(s, name), NULL, 0, NULL, 0);
+        send_pkt(reply, X_IOCREPLY, 0, push_module(s, name), NULL, 0, NULL, 0);
         return;
     case I_POP:
         if (!s->nmods) break;
         pop_module(s);
-        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
+        send_pkt(reply, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
         return;
     case I_LOOK: {
         const char *n = s->nmods ? s->modname[s->nmods - 1] : NULL;
         if (!n) break;
-        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, n, strlen(n) + 1);
+        send_pkt(reply, X_IOCREPLY, 0, 0, NULL, 0, n, strlen(n) + 1);
         return;
     }
     case I_FIND: {
         snprintf(name, sizeof name, "%.*s", (int)(h->data_len < 31 ? h->data_len : 31), (const char *)data);
         int found = 0;
         for (int i = 0; i < s->nmods; i++) if (!strcmp(s->modname[i], name)) found = 1;
-        send_pkt(s, X_IOCREPLY, found, kern_fmod(name) ? 0 : 22, NULL, 0, NULL, 0);
+        send_pkt(reply, X_IOCREPLY, found, kern_fmod(name) ? 0 : 22, NULL, 0, NULL, 0);
         return;
     }
     case I_FLUSH: {
@@ -459,12 +478,12 @@ static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data)
         ST8(LD32(mp + B_WPTR), h->b & 3);
         ST32(mp + B_WPTR, LD32(mp + B_WPTR) + 1);
         k_putnext(WRQ(s->head), mp);
-        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
+        send_pkt(reply, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
         return;
     }
-    case I_SRDOPT: s->rdopt = h->b; send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0); return;
-    case I_GRDOPT: send_pkt(s, X_IOCREPLY, s->rdopt, 0, NULL, 0, NULL, 0); return;
-    case I_CANPUT: send_pkt(s, X_IOCREPLY, 1, 0, NULL, 0, NULL, 0); return;
+    case I_SRDOPT: s->rdopt = h->b; send_pkt(reply, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0); return;
+    case I_GRDOPT: send_pkt(reply, X_IOCREPLY, s->rdopt, 0, NULL, 0, NULL, 0); return;
+    case I_CANPUT: send_pkt(reply, X_IOCREPLY, 1, 0, NULL, 0, NULL, 0); return;
     case I_FDINSERT: {
         /* putmsg with the read queue pointer of another stream's driver stored into the
            control part (b = that stream, c = offset, d = high priority); the client sends
@@ -481,12 +500,19 @@ static void do_ioctl(struct kstream *s, struct xmsg *h, const uint8_t *data)
         rt_log("xnsk: I_FDINSERT on stream %d (%s): read queue of stream %d (%s) at offset %u",
                s->id, s->drv->name, tid, streams[tid].drv->name, off);
         k_putnext(WRQ(s->head), mp);
-        send_pkt(s, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
+        send_pkt(reply, X_IOCREPLY, 0, 0, NULL, 0, NULL, 0);
         return;
     }
-    case 0x58494400: send_pkt(s, X_IOCREPLY, s->id, 0, NULL, 0, NULL, 0); return;   /* 'XID': stream id */
+    case 0x58494400: send_pkt(reply, X_IOCREPLY, s->id, 0, NULL, 0, NULL, 0); return;   /* 'XID': stream id */
     }
-    send_pkt(s, X_IOCREPLY, (uint32_t)-1, 22, NULL, 0, NULL, 0);
+    send_pkt(reply, X_IOCREPLY, (uint32_t)-1, 22, NULL, 0, NULL, 0);
+}
+
+static struct kstream *stream_by_peer_key(const char *key)
+{
+    for (int i = 1; i < 512; i++)
+        if (streams[i].used && streams[i].drv && !strcmp(streams[i].peer_key, key)) return &streams[i];
+    return NULL;
 }
 
 static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
@@ -503,6 +529,16 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
         int err = open_stream(s, dn, h->a, h->b, h->c);
         send_pkt(s, X_OPENED, err, s->id, NULL, 0, NULL, 0);
         if (err) { int sk = s->sock; s->sock = -1; destroy_stream(s); close(sk); }
+        break;
+    }
+    case X_CONTROL: {
+        if (s->drv || h->ctl_len >= sizeof s->peer_key) break;
+        char key[sizeof s->peer_key];
+        memset(key, 0, sizeof key);
+        memcpy(key, ctl, h->ctl_len);
+        struct kstream *target = stream_by_peer_key(key);
+        if (!target) send_pkt(s, X_IOCREPLY, (uint32_t)-1, 2, NULL, 0, NULL, 0);
+        else do_ioctl(target, h, data, s);
         break;
     }
     case X_PUTMSG: {
@@ -537,7 +573,7 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
         break;
     }
     case X_IOCTL:
-        do_ioctl(s, h, data);
+        if (s->drv) do_ioctl(s, h, data, s);
         break;
     }
 }
@@ -1286,7 +1322,8 @@ void rt_native_main(CPU *C, int argc, char **argv)
             if (s->used && s->ioc_pending && (int32_t)(now - s->ioc_deadline) >= 0) {
                 s->ioc_pending = 0;
                 if (s->ioc_kind == 1) k_setq(streams[s->ioc_lower].head, head_rinit, head_winit);
-                send_pkt(s, X_IOCREPLY, (uint32_t)-1, 62 /* ETIME */, NULL, 0, NULL, 0);
+                struct kstream *rs = ioc_reply_target(s);
+                if (rs) send_pkt(rs, X_IOCREPLY, (uint32_t)-1, 62 /* ETIME */, NULL, 0, NULL, 0);
             } else if (s->used && s->ioc_pending) {
                 int ms = (int32_t)(s->ioc_deadline - now) * 10;
                 if (to < 0 || ms < to) to = ms;
@@ -1300,6 +1337,11 @@ void rt_native_main(CPU *C, int argc, char **argv)
                 struct kstream *s = new_stream();
                 if (s) {
                     s->sock = c;
+                    s->connseq = next_connseq++;
+                    struct sockaddr_un ca;
+                    socklen_t cl = sizeof ca;
+                    if (getpeername(c, (struct sockaddr *)&ca, &cl) == 0 && ca.sun_family == AF_UNIX)
+                        snprintf(s->peer_key, sizeof s->peer_key, "%s", ca.sun_path);
 #if HOST_MACOS
                     uid_t pu; gid_t pg; pid_t pp = 0; socklen_t pl = sizeof pp;
                     if (getpeereid(c, &pu, &pg) == 0) { s->peer_uid = pu; s->peer_gid = pg; }

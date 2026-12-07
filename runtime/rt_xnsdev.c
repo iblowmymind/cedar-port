@@ -19,7 +19,9 @@ const char *rt_xnsk_socket(void)
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/time.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 
 #define MAXFD 1024
@@ -61,6 +63,78 @@ void rt_xns_forget(int fd)
 
 /* descriptors inherited across exec are probed lazily (rt_xns_is) */
 
+/* Bind each connection to a unique client address before connecting.  The address is
+   inherited with the descriptor, so every process holding it can derive the same key no
+   matter which descriptor number it happens to use.  That key names the stream's lock
+   files and lets xnskernel associate a private control connection with the shared data
+   connection. */
+static uint32_t xns_conn_seq;
+static int connect_xnsk(char *key, size_t keylen)
+{
+    int fd = socket(AF_UNIX, XNSK_SOCKTYPE, 0);
+    if (fd < 0) return -1;
+    char mine[96];
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    snprintf(mine, sizeof mine, "/tmp/.gxnc-%u-%u-%lx-%u", (unsigned)getuid(), (unsigned)getpid(),
+             (unsigned long)(tv.tv_sec ^ tv.tv_usec), (unsigned)__sync_fetch_and_add(&xns_conn_seq, 1));
+    struct sockaddr_un la = {.sun_family = AF_UNIX};
+    snprintf(la.sun_path, sizeof la.sun_path, "%s", mine);
+    unlink(mine);
+    if (bind(fd, (struct sockaddr *)&la, sizeof la) < 0) { close(fd); return -1; }
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", XNSK_SOCKET);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) {
+        int e = errno;
+        unlink(mine);
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    unlink(mine);       /* the socket keeps its local address after the name is gone */
+    if (key) snprintf(key, keylen, "%s", mine);
+    return fd;
+}
+
+static int conn_key(int fd, char *key, size_t keylen)
+{
+    struct sockaddr_un sa;
+    socklen_t l = sizeof sa;
+    if (getsockname(fd, (struct sockaddr *)&sa, &l) < 0 || sa.sun_family != AF_UNIX || !sa.sun_path[0]) return -1;
+    snprintf(key, keylen, "%s", sa.sun_path);
+    return 0;
+}
+
+static uint32_t key_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; }
+    return h;
+}
+
+/* POSIX byte-range locks belong to a process rather than an inherited open file
+   description: children do not accidentally keep a parent's lock alive across fork, and
+   the lock still disappears if the holder dies.  Open the lock file anew for each
+   critical section so unrelated processes contend normally. */
+static int conn_lock(int fd, char kind, int nowait)
+{
+    char key[108], path[160];
+    if (conn_key(fd, key, sizeof key) < 0) return -1;
+    snprintf(path, sizeof path, "/tmp/.gxnl-%u-%08x-%c", (unsigned)getuid(), key_hash(key), kind);
+    int lfd = open(path, O_RDWR | O_CREAT, 0600);
+    if (lfd < 0) return -1;
+    struct flock fl = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0};
+    for (;;) {
+        if (!fcntl(lfd, nowait ? F_SETLK : F_SETLKW, &fl)) return lfd;
+        if (errno != EINTR) {
+            int busy = nowait && (errno == EACCES || errno == EAGAIN);
+            close(lfd);
+            return busy ? -2 : -1;
+        }
+    }
+}
+static void conn_unlock(int lfd) { if (lfd >= 0) close(lfd); }
+
 static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
                     const void *ctl, uint32_t cl, const void *data, uint32_t dl)
 {
@@ -71,10 +145,16 @@ static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uin
 
 /* receive one packet from the host (blocking unless nonblock) */
 /* intr: a signal the guest does not block ends the wait with EINTR (a getmsg, as on
-   Solaris; the reply to a request of ours is waited for regardless) */
-static struct xpkt *recv_pkt(int fd, int nonblock, int intr)
+   Solaris; the reply to a request of ours is waited for regardless).  On macOS the
+   connection is a byte stream, so a complete packet must be received under a lock shared
+   by every process holding this inherited descriptor; otherwise two readers can split
+   one packet. */
+static struct xpkt *recv_pkt(int fd, int nonblock, int intr, int shared)
 {
     static uint8_t buf[sizeof(struct xmsg) + 2 * XNS_MAXPKT];
+    int lfd = shared ? conn_lock(fd, 'r', nonblock) : -1;
+    if (lfd == -2) { errno = EAGAIN; return NULL; }
+    struct xpkt *p = NULL;
     ssize_t n;
     for (;;) {
         n = xmsg_recv(fd, buf, sizeof buf, 1);
@@ -85,19 +165,21 @@ static struct xpkt *recv_pkt(int fd, int nonblock, int intr)
         struct pollfd pf[2] = {{fd, POLLIN, 0}, {-1, POLLIN, 0}};
         if (intr) {
             pf[1].fd = rt_sig_wake_fd();
-            if (rt_sig_unmasked_pending()) { errno = EINTR; return NULL; }
+            if (rt_sig_unmasked_pending()) { errno = EINTR; goto out; }
         }
         poll(pf, 2, -1);
     }
-    if (n < 0) return NULL;
-    if (n == 0) { errno = ENXIO; return NULL; }     /* host gone: like a hung-up stream */
-    if (n < (ssize_t)sizeof(struct xmsg)) return NULL;
-    struct xpkt *p = calloc(1, sizeof *p);
+    if (n < 0) goto out;
+    if (n == 0) { errno = ENXIO; goto out; }        /* host gone: like a hung-up stream */
+    if (n < (ssize_t)sizeof(struct xmsg)) goto out;
+    p = calloc(1, sizeof *p);
     memcpy(&p->h, buf, sizeof p->h);
     p->ctl = malloc(p->h.ctl_len + 1);
     p->data = malloc(p->h.data_len + 1);
     memcpy(p->ctl, buf + sizeof p->h, p->h.ctl_len);
     memcpy(p->data, buf + sizeof p->h + p->h.ctl_len, p->h.data_len);
+out:
+    conn_unlock(lfd);
     return p;
 }
 static void push_back(int fd, struct xpkt *p)
@@ -116,7 +198,7 @@ static struct xpkt *next_msg(int fd, int nonblock)
         return p;
     }
     for (;;) {
-        struct xpkt *p = recv_pkt(fd, nonblock, 1);
+        struct xpkt *p = recv_pkt(fd, nonblock, 1, 1);
         if (!p) return NULL;
         if (p->h.op == X_MSG || p->h.op == X_ERROR) return p;
         free(p->ctl); free(p->data); free(p);   /* stray reply */
@@ -129,10 +211,10 @@ static void unget(int fd, struct xpkt *p)
     if (!xs[fd].pbtail) xs[fd].pbtail = p;
 }
 /* wait for the reply to a request, keeping stream messages that arrive meanwhile */
-static struct xpkt *wait_reply(int fd, uint32_t op)
+static struct xpkt *wait_reply(int fd, uint32_t op, int shared)
 {
     for (;;) {
-        struct xpkt *p = recv_pkt(fd, 0, 0);
+        struct xpkt *p = recv_pkt(fd, 0, 0, shared);
         if (!p) return NULL;
         if (p->h.op == op) return p;
         if (p->h.op == X_MSG || p->h.op == X_ERROR) push_back(fd, p);
@@ -141,21 +223,50 @@ static struct xpkt *wait_reply(int fd, uint32_t op)
 }
 static void free_pkt(struct xpkt *p) { if (p) { free(p->ctl); free(p->data); free(p); } }
 
+/* Serialized write to a data connection shared by forked/dup'ed processes.  Writes are
+   independent of reads (a blocked reader must not stop output), so this is a separate
+   lock from the receive lock. */
+static int send_stream_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+                           const void *ctl, uint32_t cl, const void *data, uint32_t dl)
+{
+    int lfd = conn_lock(fd, 'w', 0);
+    int r = send_req(fd, op, a, b, c, d, ctl, cl, data, dl);
+    conn_unlock(lfd);
+    return r;
+}
+
+/* STREAMS ioctls do not use the shared data connection: their replies would race with
+   unrelated stream messages and with readers in other processes.  Each operation opens a
+   private connection and passes the data connection's bound client address in ctl; the
+   target connection's control lock serializes concurrent ioctls across processes. */
+static struct xpkt *control_ioctl(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+                                  const void *out, uint32_t outl)
+{
+    char key[108];
+    if (conn_key(fd, key, sizeof key) < 0) { errno = EINVAL; return NULL; }
+    int lfd = conn_lock(fd, 'c', 0);
+    int cfd = connect_xnsk(NULL, 0);
+    if (cfd < 0) { conn_unlock(lfd); return NULL; }
+    int r = send_req(cfd, X_CONTROL, a, b, c, d, key, strlen(key), out, outl);
+    struct xpkt *p = r < 0 ? NULL : wait_reply(cfd, X_IOCREPLY, 0);
+    int e = errno;
+    close(cfd);
+    conn_unlock(lfd);
+    if (!p && e) errno = e;
+    return p;
+}
+
 /* open(): returns a host descriptor or -errno */
 int rt_xns_open(const char *dev, int oflag)
 {
-    int fd = socket(AF_UNIX, XNSK_SOCKTYPE, 0);
-    if (fd < 0) return -errno;
-    struct sockaddr_un sa = {.sun_family = AF_UNIX};
-    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", XNSK_SOCKET);
-    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) {
-        close(fd);
+    int fd = connect_xnsk(NULL, 0);
+    if (fd < 0) {
         if (rt_trace & TR_FILES) rt_log("open(/dev/%s): XNS host not running", dev);
         return -ENOENT;
     }
     if (fd < MAXFD) rt_xns_forget(fd);
     send_req(fd, X_OPEN, oflag & 3, getuid(), getgid(), 0, NULL, 0, dev, strlen(dev));
-    struct xpkt *p = wait_reply(fd, X_OPENED);
+    struct xpkt *p = wait_reply(fd, X_OPENED, 0);
     int err = p ? (int)p->h.a : EIO, id = p ? (int)p->h.b : 0;
     free_pkt(p);
     if (err) { close(fd); return -err; }
@@ -217,7 +328,7 @@ int rt_xns_putmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flags, uint32_
     if (cl < 0 && dl < 0) return 0;
     if ((flags & 1) && cl < 0) return -EINVAL;
     /* c: a data part of length 0 was given: unlike none (-1) it sends an empty M_DATA block */
-    return send_req(fd, X_PUTMSG, (flags & 1) && cl >= 0, band, dl == 0, 0,
+    return send_stream_req(fd, X_PUTMSG, (flags & 1) && cl >= 0, band, dl == 0, 0,
                     cl > 0 ? G2H(LD32(ctlp + 8)) : NULL, cl > 0 ? cl : 0,
                     dl > 0 ? G2H(LD32(datap + 8)) : NULL, dl > 0 ? dl : 0);
 }
@@ -237,15 +348,14 @@ ssize_t rt_xns_read(int fd, uint8_t *buf, size_t n)
 
 ssize_t rt_xns_write(int fd, const uint8_t *buf, size_t n)
 {
-    int r = send_req(fd, X_WRITE, 0, 0, 0, 0, NULL, 0, buf, n);
+    int r = send_stream_req(fd, X_WRITE, 0, 0, 0, 0, NULL, 0, buf, n);
     return r < 0 ? r : (ssize_t)n;
 }
 
 static int stream_id(int fd)
 {
     if (fd >= 0 && fd < MAXFD && xs[fd].id) return xs[fd].id;
-    if (send_req(fd, X_IOCTL, 0x58494400, 0, 0, 0, NULL, 0, NULL, 0) < 0) return 0;
-    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
+    struct xpkt *p = control_ioctl(fd, 0x58494400, 0, 0, 0, NULL, 0);
     int id = p && !p->h.b ? (int)p->h.a : 0;
     free_pkt(p);
     if (fd >= 0 && fd < MAXFD) xs[fd].id = id;
@@ -291,10 +401,8 @@ int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
     default:
         return 0;
     }
-    int r = send_req(fd, X_IOCTL, a, b, c, d, NULL, 0, out, outl);
-    if (r < 0) { *res = r; return 1; }
-    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
-    if (!p) { *res = -EIO; return 1; }
+    struct xpkt *p = control_ioctl(fd, a, b, c, d, out, outl);
+    if (!p) { *res = -(errno ? errno : EIO); return 1; }
     if (rt_trace & TR_FILES) {
         char hx[3 * 48 + 1] = "", tx[49] = "";
         const uint8_t *ob = (const uint8_t *)out;
@@ -314,7 +422,7 @@ int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res)
             if (m->h.op == X_MSG) {
                 uint32_t cl = m->h.ctl_len > m->coff ? m->h.ctl_len - m->coff : 0;
                 uint32_t dl = m->h.data_len > m->doff ? m->h.data_len - m->doff : 0;
-                send_req(lfd, X_REINJECT, m->h.a, m->h.b, 0, 0, m->ctl + m->coff, cl, m->data + m->doff, dl);
+                send_stream_req(lfd, X_REINJECT, m->h.a, m->h.b, 0, 0, m->ctl + m->coff, cl, m->data + m->doff, dl);
                 if (rt_trace & TR_FILES) rt_log("XNS I_LINK: message (%u+%u bytes) of fd %d handed to the multiplexor", cl, dl, lfd);
             }
             free_pkt(m);
@@ -388,18 +496,16 @@ void rt_xns_hunget(int fd, const void *ctl, int cl, const void *data, int dl, in
 
 int rt_xns_hputmsg(int fd, const void *ctl, int cl, const void *data, int dl, int hipri)
 {
-    return send_req(fd, X_PUTMSG, hipri && cl >= 0, 0, dl == 0, 0, cl > 0 ? ctl : NULL, cl > 0 ? cl : 0,
+    return send_stream_req(fd, X_PUTMSG, hipri && cl >= 0, 0, dl == 0, 0, cl > 0 ? ctl : NULL, cl > 0 ? cl : 0,
                     dl > 0 ? data : NULL, dl > 0 ? dl : 0);
 }
 
 /* simple STREAMS ioctls without data (I_FIND/I_PUSH take a module name): rval or -errno */
 int rt_xns_hioctl(int fd, uint32_t cmd, uint32_t arg, const char *name)
 {
-    int r = send_req(fd, X_IOCTL, cmd, arg, 0, 0, NULL, 0, name, name ? strlen(name) : 0);
-    if (r < 0) return r;
-    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
-    if (!p) return -EIO;
-    r = p->h.b ? -(int)p->h.b : (int)p->h.a;
+    struct xpkt *p = control_ioctl(fd, cmd, arg, 0, 0, name, name ? strlen(name) : 0);
+    if (!p) return -(errno ? errno : EIO);
+    int r = p->h.b ? -(int)p->h.b : (int)p->h.a;
     free_pkt(p);
     return r;
 }
@@ -407,10 +513,9 @@ int rt_xns_hioctl(int fd, uint32_t cmd, uint32_t arg, const char *name)
 /* I_STR: buf holds len bytes in and up to max bytes back (*len updated); rval or -errno */
 int rt_xns_hstr(int fd, uint32_t ic_cmd, void *buf, int *len, int max)
 {
-    int r = send_req(fd, X_IOCTL, 0x5308, 0, ic_cmd, 0, NULL, 0, buf, *len > 0 ? *len : 0);
-    if (r < 0) return r;
-    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
-    if (!p) return -EIO;
+    struct xpkt *p = control_ioctl(fd, 0x5308, 0, ic_cmd, 0, buf, *len > 0 ? *len : 0);
+    if (!p) return -(errno ? errno : EIO);
+    int r;
     if (rt_trace & TR_FILES)
         rt_log("TLI ioctl fd %d (ic_cmd %#x, %d bytes) -> rval %d errno %u, %u bytes back", fd, ic_cmd, *len,
                (int)p->h.a, p->h.b, p->h.data_len);
@@ -434,12 +539,10 @@ int rt_xns_hfdinsert(int fd, int resfd, const void *ctl, int cl, const void *dat
     uint32_t c = cl;
     memcpy(b, &c, 4); memcpy(b + 4, ctl, cl);
     if (dl > 0) memcpy(b + 4 + cl, data, dl);
-    int r = send_req(fd, X_IOCTL, 0x5310, tid, off, 0, NULL, 0, b, n);
+    struct xpkt *p = control_ioctl(fd, 0x5310, tid, off, 0, b, n);
     free(b);
-    if (r < 0) return r;
-    struct xpkt *p = wait_reply(fd, X_IOCREPLY);
-    if (!p) return -EIO;
-    r = p->h.b ? -(int)p->h.b : 0;
+    if (!p) return -(errno ? errno : EIO);
+    int r = p->h.b ? -(int)p->h.b : 0;
     free_pkt(p);
     return r;
 }
