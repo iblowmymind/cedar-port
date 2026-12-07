@@ -35,6 +35,7 @@ extern const uint8_t rt_image[];
 extern const uint8_t rt_image_end[];
 
 CPU rt_cpu;
+uint32_t rt_lockmap[RT_LOCKMAP_WORDS];
 unsigned rt_trace;
 FILE *rt_logf;
 const char *rt_progname = "gvx";

@@ -69,10 +69,74 @@ static inline uint32_t LDU16(uint32_t a) { return __builtin_bswap16(*(u16u *)G2H
 static inline uint32_t LDS16(uint32_t a) { return (uint32_t)(int32_t)(int16_t)__builtin_bswap16(*(u16u *)G2H(a)); }
 static inline uint32_t LDU8(uint32_t a) { return *G2H(a); }
 static inline uint32_t LDS8(uint32_t a) { return (uint32_t)(int32_t)(int8_t)*G2H(a); }
-static inline void ST32(uint32_t a, uint32_t v) { *(u32u *)G2H(a) = __builtin_bswap32(v); }
-static inline void ST16(uint32_t a, uint32_t v) { *(u16u *)G2H(a) = __builtin_bswap16((uint16_t)v); }
-static inline void ST8(uint32_t a, uint32_t v) { *G2H(a) = (uint8_t)v; }
-static inline uint32_t LDSTUB(uint32_t a) { return __atomic_exchange_n(G2H(a), (uint8_t)0xff, __ATOMIC_SEQ_CST); }
+
+/* SPARC test-and-set locks are released by a plain zero store.  On weakly ordered
+ * aarch64 that store can become visible before the protected writes, so remember
+ * cache lines containing an LDSTUB lock and make zero stores to those lines release.
+ * The bitmap is process-local; a process marks a lock before acquiring it, and modules
+ * resolve the same bitmap from the executable.  It is zero-filled virtual memory:
+ * 8 MB per process for a bit per guest 64-byte line. */
+#define RT_LOCKMAP_WORDS (1u << 21)
+extern uint32_t rt_lockmap[RT_LOCKMAP_WORDS];
+
+#if defined(__aarch64__)
+static inline void rt_lock_note(uint32_t a)
+{
+    uint32_t bit = a >> 6;
+    __atomic_fetch_or(&rt_lockmap[bit >> 5], 1u << (bit & 31), __ATOMIC_RELAXED);
+}
+
+static inline int rt_lock_known(uint32_t a)
+{
+    uint32_t bit = a >> 6;
+    return (__atomic_load_n(&rt_lockmap[bit >> 5], __ATOMIC_RELAXED) & (1u << (bit & 31))) != 0;
+}
+
+static inline void rt_st32_release(uint32_t a, uint32_t v)
+{
+    uint32_t x = __builtin_bswap32(v);
+    __asm__ volatile("stlr %w[x], [%[p]]" :: [x] "r" (x), [p] "r" (G2H(a)) : "memory");
+}
+static inline void rt_st16_release(uint32_t a, uint32_t v)
+{
+    uint16_t x = __builtin_bswap16((uint16_t)v);
+    __asm__ volatile("stlrh %w[x], [%[p]]" :: [x] "r" (x), [p] "r" (G2H(a)) : "memory");
+}
+static inline void rt_st8_release(uint32_t a, uint32_t v)
+{
+    __asm__ volatile("stlrb %w[x], [%[p]]" :: [x] "r" ((uint8_t)v), [p] "r" (G2H(a)) : "memory");
+}
+#else
+static inline void rt_lock_note(uint32_t a) { (void)a; }
+static inline int rt_lock_known(uint32_t a) { (void)a; return 0; }
+#endif
+
+static inline void ST32(uint32_t a, uint32_t v)
+{
+#if defined(__aarch64__)
+    if (__builtin_expect(v == 0 && rt_lock_known(a), 0)) { rt_st32_release(a, v); return; }
+#endif
+    *(u32u *)G2H(a) = __builtin_bswap32(v);
+}
+static inline void ST16(uint32_t a, uint32_t v)
+{
+#if defined(__aarch64__)
+    if (__builtin_expect(v == 0 && rt_lock_known(a), 0)) { rt_st16_release(a, v); return; }
+#endif
+    *(u16u *)G2H(a) = __builtin_bswap16((uint16_t)v);
+}
+static inline void ST8(uint32_t a, uint32_t v)
+{
+#if defined(__aarch64__)
+    if (__builtin_expect(v == 0 && rt_lock_known(a), 0)) { rt_st8_release(a, v); return; }
+#endif
+    *G2H(a) = (uint8_t)v;
+}
+static inline uint32_t LDSTUB(uint32_t a)
+{
+    rt_lock_note(a);
+    return __atomic_exchange_n(G2H(a), (uint8_t)0xff, __ATOMIC_SEQ_CST);
+}
 static inline uint32_t SWAP32(uint32_t a, uint32_t v) {
     return __builtin_bswap32(__atomic_exchange_n((uint32_t *)G2H(a), __builtin_bswap32(v), __ATOMIC_SEQ_CST));
 }
