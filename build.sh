@@ -86,7 +86,7 @@ port_stamp() {
 }
 port_done() { stage_done port && [ "$(cat "$PREFIX/.done-port")" = "$(port_stamp)" ]; }
 # the application modules are translated again when the translator changed
-mod_stamp() { cat "$REPO"/translator/*.py "$REPO"/tools/modport.py "$REPO"/tools/prebuild_ns.py | cksum | cut -d' ' -f1; }
+mod_stamp() { cat "$REPO"/translator/*.py "$REPO"/runtime/cpu.h "$REPO"/tools/modport.py "$REPO"/tools/prebuild_ns.py | cksum | cut -d' ' -f1; }
 mod_done() { stage_done modules && [ "$(cat "$PREFIX/.done-modules")" = "$(mod_stamp)" ]; }
 # everything a distribution is made from: when it changed, the build number goes up
 src_stamp() {
