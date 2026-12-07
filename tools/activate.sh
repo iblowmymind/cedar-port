@@ -333,6 +333,7 @@ if [ -f "$REPO/x8proxy/x8proxy.c" ] && { [ ! -x "$NATIVE/x8proxy" ] || [ "$REPO/
     ${CC:-cc} -O2 -o "$NATIVE/x8proxy" "$REPO/x8proxy/x8proxy.c" $XF || echo "warning: x8proxy did not build (needs a C compiler and libXau)"
 fi
 inst "$REPO/tools/gvx-display.sh" "$NATIVE/gvx-display.sh" 644
+inst "$REPO/tools/gvx-xns-config.sh" "$NATIVE/gvx-xns-config.sh" 644
 inst "$REPO/tools/gvx-services.sh" "$NATIVE/gvx-services.sh"
 inst "$REPO/tools/gvx-launch.sh" "$NATIVE/gvx-launch"
 cp "$REPO/tools/gvx-printd.py" "$REPO/tools/pcl2pdf.py" "$NATIVE/"

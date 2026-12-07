@@ -221,6 +221,12 @@ GVX_INSTALL_MODE=relocatable GVX_STANDALONE=$STANDALONE sh "$REPO/tools/activate
 ;   local    a network between the GlobalView instances on this machine only
 network_backend = pcap
 
+[XNSup]
+; the default Clearinghouse domain and organization
+; (GVX_XNS_DOMAIN/GVX_XNS_ORG in the environment override them)
+domain = Home
+organization = Xerox
+
 [Pcap]
 ; the interface to attach to; empty: the first one that is up and not loopback
 interface =

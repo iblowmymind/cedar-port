@@ -13,12 +13,14 @@
 #   - Shared Document Services: the Genesis file (first Clearinghouse on this network); the
 #     Clearinghouse itself is then initialized from GlobalView (Initialize Network)
 #
-# GVX_XNS_DOMAIN / GVX_XNS_ORG (default Home / Xerox), GVX_STANDALONE=yes (no network:
+# The xnsup domain and organization come from [XNSup] in xnskernel.cfg (default Home /
+# Xerox); GVX_XNS_DOMAIN / GVX_XNS_ORG override them.  GVX_STANDALONE=yes (no network:
 # boot switch U), GVX_XNS_ROUTER=no (another workstation routes), GVX_XNSK_TRACE.
 OPT=@OPT@
 ROOT=@ROOT@
 NATIVE=$OPT/GVX/native
 [ -f "$NATIVE/gvx-env.sh" ] && . "$NATIVE/gvx-env.sh"
+. "$NATIVE/gvx-xns-config.sh"
 LOGS=$OPT/logs
 # (macOS has no setsid, and its nohup refuses to run outside a login session)
 detach() {
@@ -62,7 +64,7 @@ if ! pgrep -u $ME -x xnskernel >/dev/null 2>&1; then
         exit 1
     }
 fi
-XNS_DOMAIN=${GVX_XNS_DOMAIN:-Home}; XNS_ORG=${GVX_XNS_ORG:-Xerox}
+gvx_xns_settings "$ROOT"
 # xnsstart -r enables XNS routing (xr_allow_routing 1): this workstation is the internetwork
 # router of its (loopback) network.  SDS init_genesis makes the Genesis file say
 # IsGenesis:TRUE, with the router's network number, only on a router, and the first
@@ -70,12 +72,14 @@ XNS_DOMAIN=${GVX_XNS_DOMAIN:-Home}; XNS_ORG=${GVX_XNS_ORG:-Xerox}
 # (another workstation routes; this one joins its Clearinghouse).
 # (xnsstart reads -r only as its first argument)
 XNS_RFLAG='-r '; [ "${GVX_XNS_ROUTER:-yes}" = no ] && XNS_RFLAG=
-if [ -f $COMM/xnsup.awk ] && { ! grep -q "\"default domain\" \"$XNS_DOMAIN\"" $COMM/xnsup 2>/dev/null ||
-     ! grep -q "^$COMM/xnsstart ${XNS_RFLAG}0 -d /dev/le\$" $COMM/xnsup; }; then
-    t=/tmp/xnsup.$$
-    printf '0 le \n%s\n%s\n' "$XNS_DOMAIN" "$XNS_ORG" > $t
-    awk -f $COMM/xnsup.awk $t | sed "s|^$COMM/xnsstart |&$XNS_RFLAG|" > $COMM/xnsup && chmod 755 $COMM/xnsup
-    rm -f $t
+if [ -f $COMM/xnsup.awk ]; then
+    tin=/tmp/xnsup-in.$$; tout=/tmp/xnsup-out.$$
+    printf '0 le \n%s\n%s\n' "$XNS_DOMAIN" "$XNS_ORG" > $tin
+    awk -f $COMM/xnsup.awk $tin | sed "s|^$COMM/xnsstart |&$XNS_RFLAG|" > $tout
+    if ! cmp -s $tout $COMM/xnsup 2>/dev/null; then
+        cat $tout > $COMM/xnsup && chmod 755 $COMM/xnsup
+    fi
+    rm -f $tin $tout
 fi
 if [ -x $COMM/xnsup ] && ! pgrep -u $ME -f "$COMM/tihelper" >/dev/null 2>&1; then
     # (GVX_XNSUP_TRACE: runtime tracing for the XNS helpers alone, e.g. syscalls,files)

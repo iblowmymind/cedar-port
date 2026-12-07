@@ -109,6 +109,10 @@ Log on with a local workstation account, open the Network Initialization Utility
 ```
 network_backend = pcap      ; or nethub, or local
 
+[XNSup]
+domain = Home               ; the default Clearinghouse domain
+organization = Xerox        ; and organization
+
 [Pcap]
 interface = en0             ; default: the first interface that is up and not loopback
 
@@ -117,7 +121,7 @@ host = localhost
 port = 3333
 ```
 
-The `pcap` backend needs the right to capture on the interface: read/write access to `/dev/bpf*` on macOS (for example Wireshark's ChmodBPF), `CAP_NET_RAW` or root on Linux, and libpcap installed (it is part of macOS). GlobalView keeps its own station address, so the interface is opened promiscuous; this generally does not work on Wi-Fi. If the backend cannot start, `startgvx` stops with the error; there is no fallback to another backend. `GVX_STANDALONE=yes` runs without XNS networking.
+`GVX_XNS_DOMAIN` and `GVX_XNS_ORG` in the environment override the xnsup domain and organization for one launch. The `pcap` backend needs the right to capture on the interface: read/write access to `/dev/bpf*` on macOS (for example Wireshark's ChmodBPF), `CAP_NET_RAW` or root on Linux, and libpcap installed (it is part of macOS). GlobalView keeps its own station address, so the interface is opened promiscuous; this generally does not work on Wi-Fi. If the backend cannot start, `startgvx` stops with the error; there is no fallback to another backend. `GVX_STANDALONE=yes` runs without XNS networking.
 
 ### Printing
 
