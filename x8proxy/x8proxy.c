@@ -204,13 +204,25 @@ static Window supporting_wm_window(Display *d, Atom property)
     if (data) XFree(data);
     return w;
 }
+static const char *xlib_display_name(void)
+{
+    /* libX11 does not accept x8proxy's unix:N spelling; :N names the same local socket.
+       Launchd XQuartz paths also end in the transport-independent :N form. */
+    const char *colon = strrchr(upstream, ':');
+    if (!strncmp(upstream, "unix:", 5) || (upstream[0] == '/' && colon)) return colon;
+    return upstream;
+}
+static Display *open_wm_display(void)
+{
+    return XOpenDisplay(xlib_display_name());
+}
 static void init_quartz_compat(void)
 {
     const char *force = getenv("X8PROXY_QUARTZ_WM");
     if (force && !strcmp(force, "1")) quartz_wm = 1;
     else if (force && !strcmp(force, "0")) quartz_wm = 0;
     else {
-        wm_dpy = XOpenDisplay(upstream);
+        wm_dpy = open_wm_display();
         if (!wm_dpy) {
             quartz_wm = 0;
         } else {
@@ -235,7 +247,7 @@ static void init_quartz_compat(void)
         }
     }
     if (quartz_wm && !wm_dpy) {
-        wm_dpy = XOpenDisplay(upstream);
+        wm_dpy = open_wm_display();
         if (wm_dpy) XSetErrorHandler(ignore_xerror);
     }
     if (!wm_dpy) quartz_wm = 0;
