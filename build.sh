@@ -235,9 +235,10 @@ else
     rm -f "$DIST/release.info"   # (not a distribution while it is being replaced)
     rm -rf "$DIST/root" "$DIST/gvx-port" "$DIST/variants"
     mkdir -p "$DIST/variants" "$DIST/gvx-port"
-    # the translated tree, without what belongs to this build: the CD, the SPARC originals,
-    # an NS volume (GlobalView makes it on the first start), logs, a license, a host number
-    (cd "$PREFIX" && tar cf - --exclude=root/cdrom --exclude=root/.sparc-originals \
+    # the translated tree, without what belongs to this build: the CD, an NS volume
+    # (GlobalView makes it on the first start), logs, a license, a host number.  The SPARC
+    # originals stay: the File Service's integrity checks read them (GVX_READ_ORIGINALS).
+    (cd "$PREFIX" && tar cf - --exclude=root/cdrom \
         --exclude=root/opt/XSoft/GVX/system/ns --exclude='root/opt/XSoft/logs/*' root) | (cd "$DIST" && tar xpf -)
     rm -f "$DIST/root/etc/passwd" "$DIST/root/etc/group"   # (synthesized by the runtime)
     rm -f "$DIST/root/opt/XSoft/License/license.dat" "$DIST"/root/opt/XSoft/Comm/hostid.*

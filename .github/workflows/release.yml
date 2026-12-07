@@ -115,13 +115,17 @@ jobs:
           test ! -e "$d/inst/root/opt/XSoft/GVX/newAppls/GVDS:_Clearinghouse:_Service"
           "$d"/GlobalView-*/install.sh --yes --no-license --sds yes --prefix "$d/inst2" --bin "$d/bin2"
           test -e "$d/inst2/root/opt/XSoft/SDS"
+          test -f "$d/inst2/root/.sparc-originals/opt/XSoft/SDS/scsx/bs5800/etc/fixval"
           file "$d/inst2/root/opt/XSoft/GVX/system/bin/GVXPackage"
           # the same version again: nothing to do; an upgrade keeps what is not the release's
           "$d"/GlobalView-*/install.sh --yes --prefix "$d/inst2" | grep "nothing to do"
-          mkdir -p "$d/inst2/root/opt/XSoft/GVX/system/ns" "$d/inst2/root/opt/XSoft/SDS/XNSfileServers/Vol"
+          mkdir -p "$d/inst2/root/opt/XSoft/GVX/system/ns" "$d/inst2/root/opt/XSoft/SDS/XNSfileServers/Vol" \
+            "$d/inst2/root/.sparc-originals/opt/XSoft/SDS/scsx/bs5800/bin"
           echo data > "$d/inst2/root/opt/XSoft/GVX/system/ns/IDMap"; echo data > "$d/inst2/root/opt/XSoft/SDS/XNSfileServers/Vol/file"
+          echo copied-original > "$d/inst2/root/.sparc-originals/opt/XSoft/SDS/scsx/bs5800/bin/upgrade-copied-original"
           "$d"/GlobalView-*/install.sh --yes --force --prefix "$d/inst2"
           test -s "$d/inst2/root/opt/XSoft/GVX/system/ns/IDMap" && test -s "$d/inst2/root/opt/XSoft/SDS/XNSfileServers/Vol/file"
+          test "$(cat "$d/inst2/root/.sparc-originals/opt/XSoft/SDS/scsx/bs5800/bin/upgrade-copied-original")" = copied-original
           test -x "$d/inst2/root/opt/XSoft/GVX/system/bin/GVXPackage"
           # the programs need nothing a user's machine may lack
           if [ "$RUNNER_OS" = macOS ]; then
