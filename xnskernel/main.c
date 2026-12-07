@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -688,7 +689,7 @@ static char ether_dir[256], ether_me[300];
    length followed by the raw Ethernet frame {dst[6] src[6] type[2] payload}.
    Configured in xnskernel.cfg in the install directory (the parent of the install root;
    $GVX_XNSK_CONFIG names another file):
-       network_backend = nethub        (default: local, the directory segment)
+       network_backend = nethub        (pcap, nethub or local; default: pcap)
        [NetHub]
        host = localhost
        port = 3333
@@ -698,6 +699,81 @@ static char nethub_host[256] = "localhost";
 static uint8_t nethub_buf[4096];
 static size_t nethub_have;
 static time_t nethub_next_try;
+
+/* The pcap backend (the default): le is a station on a real Ethernet.  Frames are
+   captured from and injected into a host interface through the packet capture library
+   (libpcap; Npcap is the same interface), loaded at run time so that neither building nor
+   running needs it.  le keeps its own station address, so the interface is opened
+   promiscuous; only XNS frames (Ethernet type 0x0600) are captured.
+       network_backend = pcap
+       [Pcap]
+       interface = en0                 (default: the first interface that is up, not loopback)
+   Capturing needs the right to open the interface (root, CAP_NET_RAW, or access to
+   /dev/bpf*); without it, or without the library, xnskernel does not start. */
+static int raw_on = 1;
+static char raw_if[64];
+static void *raw_pc;
+struct raw_hdr { struct timeval ts; uint32_t caplen, len; };
+struct raw_if { struct raw_if *next; char *name, *desc; void *addrs; uint32_t flags; };
+struct raw_prog { unsigned len; void *insns; };
+static int (*raw_next_ex)(void *, struct raw_hdr **, const uint8_t **);
+static int (*raw_inject)(void *, const void *, size_t);
+static int raw_start(void)
+{
+    static const char *const names[] = {
+#if HOST_MACOS
+        "libpcap.dylib", "/usr/lib/libpcap.dylib",
+#else
+        "libpcap.so.1", "libpcap.so.0.8", "libpcap.so",
+#endif
+        NULL};
+    void *h = NULL;
+    for (int i = 0; names[i] && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    if (!h) { rt_log("xnsk: pcap: no packet capture library (libpcap)"); return 0; }
+    void *(*p_create)(const char *, char *) = dlsym(h, "pcap_create");
+    int (*p_set)(void *, int) ;
+    int (*p_activate)(void *) = dlsym(h, "pcap_activate");
+    char *(*p_geterr)(void *) = dlsym(h, "pcap_geterr");
+    void (*p_close)(void *) = dlsym(h, "pcap_close");
+    int (*p_nonblock)(void *, int, char *) = dlsym(h, "pcap_setnonblock");
+    int (*p_fd)(void *) = dlsym(h, "pcap_get_selectable_fd");
+    int (*p_compile)(void *, struct raw_prog *, const char *, int, uint32_t) = dlsym(h, "pcap_compile");
+    int (*p_setfilter)(void *, struct raw_prog *) = dlsym(h, "pcap_setfilter");
+    int (*p_findall)(struct raw_if **, char *) = dlsym(h, "pcap_findalldevs");
+    raw_next_ex = dlsym(h, "pcap_next_ex");
+    raw_inject = dlsym(h, "pcap_inject");
+    if (!p_create || !p_activate || !p_geterr || !p_close || !p_nonblock || !p_fd || !p_compile || !p_setfilter ||
+        !p_findall || !raw_next_ex || !raw_inject) { rt_log("xnsk: pcap: unusable packet capture library"); return 0; }
+    char err[512] = "";
+    if (!*raw_if) {
+        struct raw_if *all = NULL;
+        if (p_findall(&all, err) == 0)
+            for (struct raw_if *d = all; d && !*raw_if; d = d->next)
+                if (!(d->flags & 1) && (d->flags & 6) == 6) snprintf(raw_if, sizeof raw_if, "%s", d->name);
+        void (*p_freeall)(struct raw_if *) = dlsym(h, "pcap_freealldevs");
+        if (all && p_freeall) p_freeall(all);
+        if (!*raw_if) { rt_log("xnsk: pcap: no interface to attach to%s%s", *err ? ": " : "", err); return 0; }
+    }
+    void *pc = p_create(raw_if, err);
+    if (!pc) { rt_log("xnsk: pcap %s: %s", raw_if, err); return 0; }
+    static const char *const opts[] = {"pcap_set_snaplen", "pcap_set_promisc", "pcap_set_immediate_mode", "pcap_set_timeout"};
+    static const int vals[] = {1600, 1, 1, 1};
+    for (int i = 0; i < 4; i++) if ((p_set = dlsym(h, opts[i]))) p_set(pc, vals[i]);
+    if (p_activate(pc) < 0) { rt_log("xnsk: pcap %s: %s", raw_if, p_geterr(pc)); p_close(pc); return 0; }
+    struct raw_prog prog;
+    if (p_compile(pc, &prog, "ether proto 0x0600", 1, 0xffffffffu) < 0 || p_setfilter(pc, &prog) < 0 ||
+        p_nonblock(pc, 1, err) < 0 || p_fd(pc) < 0) {
+        rt_log("xnsk: pcap %s: %s", raw_if, p_geterr(pc));
+        p_close(pc);
+        return 0;
+    }
+    void (*p_freecode)(struct raw_prog *) = dlsym(h, "pcap_freecode");
+    if (p_freecode) p_freecode(&prog);
+    raw_pc = pc;
+    ether_fd = p_fd(pc);
+    fcntl(ether_fd, F_SETFD, FD_CLOEXEC);
+    return 1;
+}
 
 static char *cfg_trim(char *s)
 {
@@ -749,9 +825,12 @@ static void cfg_load(void)
         size_t vl = strlen(v);
         if (vl >= 2 && (*v == '"' || *v == '\'') && v[vl - 1] == *v) { v[vl - 1] = 0; v++; }
         if (!*sect && !strcasecmp(k, "network_backend")) {
-            if (!strcasecmp(v, "nethub")) nethub_on = 1;
-            else if (!strcasecmp(v, "local") || !*v) nethub_on = 0;
-            else rt_log("xnsk: %s: unknown network_backend \"%s\" (nethub or local)", path, v);
+            if (!strcasecmp(v, "nethub")) nethub_on = 1, raw_on = 0;
+            else if (!strcasecmp(v, "local")) nethub_on = raw_on = 0;
+            else if (!strcasecmp(v, "pcap") || !*v) nethub_on = 0, raw_on = 1;
+            else rt_log("xnsk: %s: unknown network_backend \"%s\" (pcap, nethub or local)", path, v);
+        } else if (!strcasecmp(sect, "Pcap") && !strcasecmp(k, "interface")) {
+            snprintf(raw_if, sizeof raw_if, "%s", v);
         } else if (!strcasecmp(sect, "NetHub") && !strcasecmp(k, "host")) {
             if (*v) snprintf(nethub_host, sizeof nethub_host, "%s", v);
         } else if (!strcasecmp(sect, "NetHub") && !strcasecmp(k, "port")) {
@@ -761,7 +840,7 @@ static void cfg_load(void)
         }
     }
     fclose(f);
-    rt_log("xnsk: %s: network backend %s", path, nethub_on ? "nethub" : "local");
+    rt_log("xnsk: %s: network backend %s", path, nethub_on ? "nethub" : raw_on ? "pcap" : "local");
 }
 static void nethub_drop(const char *why)
 {
@@ -840,6 +919,15 @@ static void ether_open(void)
 {
     cfg_load();
     if (nethub_on) { nethub_connect(); return; }   /* the hub is the whole segment */
+    if (raw_on) {
+        if (!raw_start()) {
+            rt_log("xnsk: the pcap network backend cannot start (see network_backend in xnskernel.cfg)");
+            _exit(1);
+        }
+        rt_log("xnsk: le attached to Ethernet %s as %02x%02x%02x%02x%02x%02x", raw_if,
+               le_mac[0], le_mac[1], le_mac[2], le_mac[3], le_mac[4], le_mac[5]);
+        return;
+    }
     const char *m = getenv("GVX_XNS_ETHER");
     if (m && !strcmp(m, "off")) return;
     const char *d = getenv("GVX_XNS_ETHER_DIR");
@@ -881,6 +969,11 @@ static void ether_tx(const uint8_t *dst, uint32_t sap, uint32_t data)
         n += len;
     }
     if (nethub_on) { nethub_tx(f, n); return; }
+    if (raw_pc) {
+        if (n < 60) { memset(f + n, 0, 60 - n); n = 60; }   /* the Ethernet minimum */
+        if (raw_inject(raw_pc, f, n) < 0 && (rt_trace & TR_FILES)) rt_log("xnsk: pcap %s: send failed", raw_if);
+        return;
+    }
     if (dst[0] & 1) {
         DIR *d = opendir(ether_dir);
         struct dirent *de;
@@ -937,6 +1030,18 @@ static void ether_rx(void)
             memmove(nethub_buf, nethub_buf + off, nethub_have - off);
             nethub_have -= off;
         }
+    }
+    if (raw_pc) {
+        struct raw_hdr *h;
+        const uint8_t *d;
+        while (raw_next_ex(raw_pc, &h, &d) == 1) {   /* (drain; never wait here) */
+            size_t n = h->caplen;
+            if (n < 14 + 30 || !memcmp(d + 6, le_mac, 6)) continue;   /* (this host's own frame, seen sent) */
+            size_t idp = ((d[16] << 8 | d[17]) + 1) & ~1u;           /* without the Ethernet padding */
+            if (idp >= 30 && 14 + idp < n) n = 14 + idp;
+            ether_frame(d, n);
+        }
+        return;
     }
     uint8_t f[1600];
     ssize_t n;

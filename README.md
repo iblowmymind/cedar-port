@@ -61,9 +61,38 @@ Quit GlobalView and run `startgvx -cleanup` first: a running session or service 
 ## Usage
 
 ```sh
-startgvx            # start GlobalView
-startgvx -cleanup   # Clean up behind a running (or crashed) session; stops the XNS services too
+startgvx [-display host:n] [switches]   # start GlobalView
 ```
+
+| Flag | What it does |
+|---|---|
+| (none) | Start GlobalView on `$DISPLAY` (macOS: XQuartz is started when `DISPLAY` is not set) |
+| `-display host:n` | Use this X display instead of `$DISPLAY` |
+| `-cleanup`, `-reset` | Clean up behind a running or crashed session. `-cleanup` also stops the XNS services, the File Service and `xnskernel`; run it before an upgrade |
+| `-quit` | Terminate a suspended GlobalView |
+| `-status` | Show the current GlobalView status |
+| `-terminate` | Terminate GlobalView and write an `XWSCrashSummary` with full thread stacks |
+| `-version` | Show the GlobalView version |
+| `-help`, `-usage` | GlobalView's own summary of these flags and switches |
+| `-fileservice` | Administration of the XNS File Service (Shared Document Services): Logon, Enable, Create Volume, Add File Drawer ... |
+| `-services [server/service]` | The terminal Services Executive (Clearinghouse, Mail and Print Service); GlobalView has to be running |
+
+`-fileservice` and `-services` are additions of gvx-port and need Shared Document Services; the others are GlobalView's.
+
+Startup switches are single letters given together without a dash, for example `startgvx Nz`. They are case sensitive and all default to off:
+
+| Switch | What it does |
+|---|---|
+| `c` | Do not run auto-run Common applications |
+| `s` | Do not run auto-run Services applications |
+| `w` | Do not run auto-run Workstation applications |
+| `N` | Do not run any auto-run applications |
+| `V` | Bring up the Workstation Administration option sheet before logon |
+| `l` | Empty the Basic Icons folder during startup |
+| `r` | Allow multiple instances of applications (development only) |
+| `d` | Debugging log to the terminal instead of `pcr.log`; no crash summaries |
+| `A` | Write full thread stacks in `XWSCrashSummary` |
+| `z` | Turn off the confirmation for these switches |
 
 ### Set up as a Services server
 
@@ -71,21 +100,24 @@ Log on with a local workstation account, open the Network Initialization Utility
 
 ### Networking
 
-gvx-port supports networking over both a local virtualized directory-backed network for networking between multiple GVX instances on the same device (`local`), or [NetHub](https://github.com/devhawala/dodo). Raw ethernet capture over Npcap is planned. 
+`xnskernel` connects GlobalView's XNS stack to one of three networks, chosen in `xnskernel.cfg` under your GlobalView installation directory (`~/GlobalView` by default). The installer writes this file with the defaults and an upgrade keeps yours:
 
-The default backend is `local`.
-
-Under your GlobalView installation directory (`~/GlobalView` by default), the file xnskernel.cfg is used to set networking configuration. You may use it to configure NetHub:
+- `pcap` (the default): raw Ethernet on a host interface through libpcap (Npcap is the same interface). XNS frames (Ethernet type 0x0600) are captured from and sent on the interface, so GlobalView talks to real XNS machines and to other GVX instances on the same Ethernet.
+- `nethub`: a [NetHub](https://github.com/devhawala/dodo) virtual Ethernet over TCP.
+- `local`: a directory-backed network between GVX instances on the same machine.
 
 ```
-network_backend = nethub    ; or local
- 
+network_backend = pcap      ; or nethub, or local
+
+[Pcap]
+interface = en0             ; default: the first interface that is up and not loopback
+
 [NetHub]
 host = localhost
 port = 3333
 ```
 
-TODO: Add raw ethernet capture, make it default, remove local
+The `pcap` backend needs the right to capture on the interface: read/write access to `/dev/bpf*` on macOS (for example Wireshark's ChmodBPF), `CAP_NET_RAW` or root on Linux, and libpcap installed (it is part of macOS). GlobalView keeps its own station address, so the interface is opened promiscuous; this generally does not work on Wi-Fi. If the backend cannot start, `startgvx` stops with the error; there is no fallback to another backend. `GVX_STANDALONE=yes` runs without XNS networking.
 
 ### Printing
 

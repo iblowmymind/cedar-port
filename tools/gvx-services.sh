@@ -56,7 +56,11 @@ if ! pgrep -u $ME -x xnskernel >/dev/null 2>&1; then
     # XNS daemons bound to an earlier host (they ignore SIGTERM, like on Solaris)
     pkill -9 -u $ME -f "$COMM/(xnsstart|tihelper)" 2>/dev/null || true
     GVX_TRACE=${GVX_XNSK_TRACE:-} GVX_LOG=$LOGS/xnskernel.log "$NATIVE/xnskernel" \
-        -d "$ROOT/kernel/drv" -a "$COMM/install.ap" </dev/null >/dev/null 2>&1 || echo "warning: xnskernel did not start"
+        -d "$ROOT/kernel/drv" -a "$COMM/install.ap" </dev/null >/dev/null 2>&1 || {
+        echo "error: xnskernel did not start:" >&2
+        grep 'xnsk: ' "$LOGS/xnskernel.log" 2>/dev/null | tail -3 >&2
+        exit 1
+    }
 fi
 XNS_DOMAIN=${GVX_XNS_DOMAIN:-Home}; XNS_ORG=${GVX_XNS_ORG:-Xerox}
 # xnsstart -r enables XNS routing (xr_allow_routing 1): this workstation is the internetwork

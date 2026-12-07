@@ -211,6 +211,25 @@ rm -rf "$REPO"
 say "Activating the install"
 GVX_INSTALL_MODE=relocatable GVX_STANDALONE=$STANDALONE sh "$REPO/tools/activate.sh" "$ROOT"
 
+# the network configuration of xnskernel, with the defaults (an upgrade keeps the user's)
+[ -e "$PREFIX/xnskernel.cfg" ] || cat > "$PREFIX/xnskernel.cfg" <<'EOF'
+; xnskernel.cfg - the network GlobalView's XNS stack is attached to
+;
+; network_backend:
+;   pcap     raw Ethernet on a host interface through libpcap (the default)
+;   nethub   a NetHub virtual Ethernet over TCP (github.com/devhawala/dodo)
+;   local    a network between the GlobalView instances on this machine only
+network_backend = pcap
+
+[Pcap]
+; the interface to attach to; empty: the first one that is up and not loopback
+interface =
+
+[NetHub]
+host = localhost
+port = 3333
+EOF
+
 finish_license
 finish_startgvx
 # what is installed: the version, and the choices (for the next upgrade)
