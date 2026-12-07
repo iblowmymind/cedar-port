@@ -27,7 +27,7 @@ const char *rt_xnsk_socket(void)
 #define MAXFD 1024
 struct xpkt { struct xpkt *next; struct xmsg h; uint32_t coff, doff; uint8_t *ctl, *data; };
 static struct { int8_t known; int id; struct xpkt *pb, *pbtail; } xs[MAXFD];
-static int xns_control_ok;      /* X_OPENED ctl version; inherited across fork */
+static struct { char key[108]; int8_t ok; } xnsctl[8];
 
 static const char *const xns_devs[] = {"courmux", "xr", "pexti", "pextim", "pextim_xpe", "xpe", "xpe_xr", "xs",
                                        "xs_xr", "xecho", "xecho_xr", "nulls", "le", NULL};
@@ -263,12 +263,65 @@ static struct xpkt *legacy_ioctl(int fd, uint32_t a, uint32_t b, uint32_t c, uin
     return wait_reply(fd, X_IOCREPLY, 1);
 }
 
+static unsigned xnsctl_next;
+static int control_lookup(const char *key, int *slot)
+{
+    int empty = -1;
+    for (int i = 0; i < 8; i++) {
+        if (!xnsctl[i].key[0]) { if (empty < 0) empty = i; continue; }
+        if (!strcmp(xnsctl[i].key, key)) { *slot = i; return 1; }
+    }
+    if (empty < 0) empty = xnsctl_next++ % 8;
+    *slot = empty;
+    return 0;
+}
+
+static void control_store(int slot, const char *key, int ok)
+{
+    snprintf(xnsctl[slot].key, sizeof xnsctl[slot].key, "%s", key);
+    xnsctl[slot].ok = ok;
+}
+
+/* Descriptors can be opened in one process and then passed to another (rather than
+   inherited before the open), so X_OPENED's version word is not always visible here.
+   Probe once per connection with the harmless XID ioctl: a current xnskernel answers,
+   an older one silently ignores X_CONTROL. */
+static int control_probe(const char *key)
+{
+    int cfd = connect_xnsk(NULL, 0);
+    if (cfd < 0) return 0;
+    send_req(cfd, X_CONTROL, 0x58494400, 0, 0, 0, key, strlen(key), NULL, 0);   /* XID */
+    struct timeval start, now;
+    gettimeofday(&start, NULL);
+    int ok = 0;
+    for (;;) {
+        struct xpkt *p = recv_pkt(cfd, 1, 0, 0);
+        if (p) {
+            ok = p->h.op == X_IOCREPLY;
+            free_pkt(p);
+            if (ok) break;
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+        gettimeofday(&now, NULL);
+        long elapsed = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_usec - start.tv_usec) / 1000;
+        if (elapsed >= 300) break;
+        usleep(1000);
+    }
+    close(cfd);
+    return ok;
+}
+
 static struct xpkt *control_ioctl(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
                                   const void *out, uint32_t outl)
 {
-    if (!xns_control_ok) return legacy_ioctl(fd, a, b, c, d, out, outl);
     char key[108];
     if (conn_key(fd, key, sizeof key) < 0) { errno = EINVAL; return NULL; }
+    int slot, ok;
+    if (control_lookup(key, &slot)) ok = xnsctl[slot].ok;
+    else {
+        ok = control_probe(key);
+        control_store(slot, key, ok);
+    }
+    if (!ok) return legacy_ioctl(fd, a, b, c, d, out, outl);
     int lfd = conn_lock(fd, 'c', 0);
     int cfd = connect_xnsk(NULL, 0);
     if (cfd < 0) { conn_unlock(lfd); return NULL; }
@@ -295,7 +348,9 @@ int rt_xns_open(const char *dev, int oflag)
     struct xpkt *p = wait_reply(fd, X_OPENED, 0);
     uint32_t xnsctl = 0;
     if (p && p->h.ctl_len >= sizeof xnsctl) memcpy(&xnsctl, p->ctl, sizeof xnsctl);
-    xns_control_ok = xnsctl != 0;
+    int ctlslot;
+    control_lookup(key, &ctlslot);
+    control_store(ctlslot, key, xnsctl != 0);
     int err = p ? (int)p->h.a : EIO, id = p ? (int)p->h.b : 0;
     free_pkt(p);
     if (err) { close(fd); return -err; }
