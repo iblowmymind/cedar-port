@@ -214,11 +214,17 @@ void rt_split_done(uint32_t ga)
     hp_apply(hp);
 }
 
-/* A writable shared file mapping that covers part of a host page is a copy, written back
- * to the file by msync, munmap and exit (PCR maps small files this way into memory that
- * its processes already share, so the copy is shared by them too). */
-static struct { uint32_t a, len; int fd; off_t off; } emu_sh[64];
-static int emu_shared_add(uint32_t a, uint32_t len, int fd, off_t off)
+/* A writable shared file mapping that covers part of a host page cannot be represented
+ * by the original file when the guest's address or file offset is not host-page aligned.
+ * PCR passes such a descriptor to its forked processes and maps it at the same guest
+ * address in each, so an anonymous copy per process is not enough: their writes diverge.
+ * Use a small backing file in the session's shared-memory directory, with the original
+ * file's bytes shifted to the position they have in the guest's host page, and map
+ * that backing MAP_SHARED in every process.  Writes are written back to the original
+ * file by msync, munmap and exit. */
+static struct { uint32_t a, len; int fd, bfd; off_t off; } emu_sh[64];
+
+static int emu_shared_record(uint32_t a, uint32_t len, int fd, off_t off)
 {
     for (int i = 0; i < 64; i++)
         if (!emu_sh[i].len) {
@@ -233,13 +239,134 @@ static int emu_shared_add(uint32_t a, uint32_t len, int fd, off_t off)
             struct stat st;
             uint32_t n = len;
             if (fstat(d, &st) == 0 && (off_t)st.st_size - off < (off_t)n) n = st.st_size > off ? (uint32_t)(st.st_size - off) : 0;
-            emu_sh[i].a = a; emu_sh[i].len = n; emu_sh[i].fd = d; emu_sh[i].off = off;
+            emu_sh[i].a = a; emu_sh[i].len = n; emu_sh[i].fd = d; emu_sh[i].bfd = -1; emu_sh[i].off = off;
             if (!n) { close(d); emu_sh[i].len = 0; }
-            rt_log("shared file mapping at %08x (%u bytes of the file) emulated by a copy (host page %u bytes)", a, n, rt_hps);
-            return 0;
+            return i;
         }
     return -1;
 }
+
+/* backing position x holds original-file byte reloff+x */
+static int emu_backing_fd(uint32_t lo, uint32_t span, int fd, off_t reloff, struct stat *st)
+{
+    char dir[128], path[512], tmp[512];
+    const char *td = getenv("TMPDIR");
+    snprintf(dir, sizeof dir, "%s/.gvx-shm.%u", td && *td ? td : "/tmp", (unsigned)getuid());
+    mkdir(dir, 0700);
+    snprintf(path, sizeof path, "%s/map.%u.%llx.%llx.%x.%llx.%x", dir,
+             (unsigned)getpgrp(), (unsigned long long)st->st_dev,
+             (unsigned long long)st->st_ino, lo, (unsigned long long)reloff, span);
+    int b = open(path, O_RDWR | O_NOFOLLOW);
+    if (b >= 0) return b;
+
+    snprintf(tmp, sizeof tmp, "%s.tmp.%u", path, (unsigned)getpid());
+    int t = open(tmp, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (t < 0) return -1;
+    uint8_t *buf = calloc(1, span);
+    if (!buf || ftruncate(t, span) < 0) { close(t); unlink(tmp); free(buf); return -1; }
+    off_t roff = reloff;
+    size_t x = 0;
+    if (roff < 0) { x = (size_t)-roff; roff = 0; }
+    if (x < span && roff < st->st_size) {
+        size_t n = (size_t)(st->st_size - roff), done = 0;
+        if (n > span - x) n = span - x;
+        while (done < n) {
+            ssize_t r = pread(fd, buf + x + done, n - done, roff + done);
+            if (r <= 0) break;
+            done += (size_t)r;
+        }
+    }
+    size_t done = 0;
+    while (done < span) {
+        ssize_t w = pwrite(t, buf + done, span - done, done);
+        if (w <= 0) break;
+        done += (size_t)w;
+    }
+    free(buf);
+    close(t);
+    int bad = done != span || link(tmp, path) < 0;
+    unlink(tmp);
+    if (bad && errno != EEXIST) return -1;
+    return open(path, O_RDWR | O_NOFOLLOW);
+}
+
+/* 1: mapped from shared backing; 0: use an anonymous copy instead; -1: error */
+static int emu_shared_map(uint32_t a, uint32_t len, int prot, int fd, off_t off)
+{
+    uint32_t m = rt_hps - 1;
+    uint64_t lo = a & ~m, hi = ((uint64_t)a + len + m) & ~(uint64_t)m;
+    uint64_t aa = a & ~0xfffu, ae = ((uint64_t)a + len + 0xfff) & ~0xfffu;
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return 0;
+    int freehost = 1;
+    for (uint64_t q = lo; q < hi; q += 4096)
+        if ((q < aa || q >= ae) && gmap[q >> 12]) freehost = 0;
+    off_t reloff = off - (off_t)(a - lo);
+    if (!freehost) return 0;
+    int b = emu_backing_fd((uint32_t)lo, (uint32_t)(hi - lo), fd, reloff, &st);
+    if (b < 0) return 0;
+    void *r = mmap(G2H((uint32_t)lo), hi - lo, prot & (PROT_READ | PROT_WRITE), MAP_SHARED | MAP_FIXED, b, 0);
+    if (r == MAP_FAILED) { close(b); return -1; }
+    int sh = emu_shared_record(a, len, fd, off);
+    if (sh < 0) { close(b); return -1; }
+    struct rlimit rl, rl0;
+    getrlimit(RLIMIT_NOFILE, &rl0);
+    rl = rl0; rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+    emu_sh[sh].bfd = fcntl(b, F_DUPFD_CLOEXEC, RT_RESERVED_FD + 200 + sh);
+    setrlimit(RLIMIT_NOFILE, &rl0);
+    close(b);
+    if (emu_sh[sh].bfd < 0) { emu_sh[sh].len = 0; close(emu_sh[sh].fd); return -1; }
+    if (rt_trace & TR_MMAP) rt_log("shared file mapping at %08x (%u bytes of the file) mapped through shared backing (host page %u bytes)", a, len, rt_hps);
+    return 1;
+}
+
+static int emu_shared_add(uint32_t a, uint32_t len, int fd, off_t off)
+{
+    if (emu_shared_record(a, len, fd, off) < 0) return -1;
+    rt_log("shared file mapping at %08x (%u bytes of the file) emulated by a copy (host page %u bytes)", a, len, rt_hps);
+    return 0;
+}
+
+static int emu_same_file(int fd, int i)
+{
+    struct stat a, b;
+    return fstat(fd, &a) == 0 && fstat(emu_sh[i].fd, &b) == 0 &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+/* The backing file is only a shifted copy of the real file, so ordinary reads
+ * of the real file do not see writes made through the mapping until PCR asks
+ * for msync.  File objects are copied with ordinary reads before that happens;
+ * force the overlapping backing store back before such reads. */
+void rt_shared_before_read(int fd)
+{
+    for (int i = 0; i < 64; i++) {
+        if (!emu_sh[i].len || !emu_same_file(fd, i) || !rt_is_mapped(emu_sh[i].a, emu_sh[i].len)) continue;
+        if (pwrite(emu_sh[i].fd, G2H(emu_sh[i].a), emu_sh[i].len, emu_sh[i].off) != (ssize_t)emu_sh[i].len)
+            rt_log("shared file mapping at %08x: write-back failed: %s", emu_sh[i].a, strerror(errno));
+    }
+}
+
+/* Propagate ordinary writes in the opposite direction so later reads through
+ * the mapping cannot observe the stale shifted copy. */
+void rt_shared_after_write(int fd, off_t pos, const void *buf, size_t len)
+{
+    if (pos < 0) return;
+    for (int i = 0; i < 64; i++) {
+        if (!emu_sh[i].len || !emu_same_file(fd, i) || !rt_is_mapped(emu_sh[i].a, emu_sh[i].len)) continue;
+        uint64_t lo = (uint64_t)pos, hi = lo + len;
+        uint64_t mlo = (uint64_t)emu_sh[i].off, mhi = mlo + emu_sh[i].len;
+        if (hi <= mlo || lo >= mhi) continue;
+        uint64_t s = lo > mlo ? lo : mlo, e = hi < mhi ? hi : mhi;
+        if (emu_sh[i].bfd >= 0) {
+            uint32_t hp = emu_sh[i].a & ~(rt_hps - 1);
+            off_t reloff = emu_sh[i].off - (off_t)(emu_sh[i].a - hp);
+            (void)pwrite(emu_sh[i].bfd, (const uint8_t *)buf + (s - lo), (size_t)(e - s), (off_t)s - reloff);
+        }
+    }
+}
+
 /* write back the copies overlapping [a, a+len); drop them too if unmap */
 void rt_sync_shared(uint32_t a, uint32_t len, int unmap)
 {
@@ -248,7 +375,7 @@ void rt_sync_shared(uint32_t a, uint32_t len, int unmap)
         if (rt_is_mapped(emu_sh[i].a, emu_sh[i].len) &&
             pwrite(emu_sh[i].fd, G2H(emu_sh[i].a), emu_sh[i].len, emu_sh[i].off) != (ssize_t)emu_sh[i].len)
             rt_log("shared file mapping at %08x: write-back failed: %s", emu_sh[i].a, strerror(errno));
-        if (unmap) { close(emu_sh[i].fd); emu_sh[i].len = 0; }
+        if (unmap) { close(emu_sh[i].fd); if (emu_sh[i].bfd >= 0) close(emu_sh[i].bfd); emu_sh[i].len = 0; }
     }
 }
 
@@ -291,9 +418,20 @@ void *rt_map_fixed(uint32_t a, uint32_t len, int prot, int flags, int fd, off_t 
     /* part of a host page: anonymous memory, file contents read in.  A read-only file
        mapping (shared or not) becomes a copy, writable on the host: protecting it would
        make its whole host page read-only for the neighbours (a write the program never
-       makes is not worth that).  A writable shared one cannot be emulated. */
-    if (fd >= 0 && (flags & MAP_SHARED) && (prot & PROT_WRITE) && emu_shared_add(a, len, fd, off) < 0) {
-        errno = EINVAL; return MAP_FAILED;
+       makes is not worth that).  A writable shared one uses the backing above when the
+       rest of its host page is free; otherwise it can only be a copy. */
+    if (fd >= 0 && (flags & MAP_SHARED) && (prot & PROT_WRITE)) {
+        int es = emu_shared_map(a, len, prot, fd, off);
+        if (es < 0 || (!es && emu_shared_add(a, len, fd, off) < 0)) {
+            errno = EINVAL; return MAP_FAILED;
+        }
+        if (es > 0) {
+            uint64_t lo = a & ~m, hi = ((uint64_t)a + len + m) & ~(uint64_t)m;
+            rt_mark(a, len, 1);
+            set_prot(a, len, prot);
+            for (uint64_t hp = lo; hp < hi; hp += rt_hps) hp_apply((uint32_t)hp);
+            return G2H(a);
+        }
     }
     if (fd >= 0) prot |= PROT_READ | PROT_WRITE;
     a &= ~0xfffu;

@@ -30,6 +30,8 @@ int rt_split_fault(uint32_t ga, uint32_t *nb, int max);
 void rt_split_done(uint32_t ga);
 void rt_force_writable(uint32_t ga);
 void rt_sync_shared(uint32_t a, uint32_t len, int unmap);
+void rt_shared_before_read(int fd);
+void rt_shared_after_write(int fd, off_t pos, const void *buf, size_t len);
 int rt_resolve_split(CPU *C, uint32_t a, uint32_t len, uint32_t resume_pc);
 extern uint32_t rt_hps, rt_gps;   /* host page size; page size the guest is told */
 

@@ -1392,6 +1392,11 @@ static int shm_arena(void)
             int pid;
             if (sscanf(de->d_name, "arena.%d", &pid) == 1 && pid > 0 && kill(pid, 0) < 0 && errno == ESRCH && ng < 64)
                 gone[ng++] = pid;
+            if (sscanf(de->d_name, "map.%d.", &pid) == 1 && pid > 0 && kill(-pid, 0) < 0 && errno == ESRCH) {
+                char mp[700];
+                snprintf(mp, sizeof mp, "%s/%s", shm_dir, de->d_name);
+                unlink(mp);
+            }
         }
         for (int k = 0; d && k < ng; k++)
             if (!arena_in_use(d, (uint32_t)gone[k])) {
@@ -1732,10 +1737,16 @@ restart:
     }
     case 3:
         if (rt_xns_is(SA(0))) { ssize_t xr = rt_xns_read(SA(0), G2H(A(1)), A(2)); if (xr < 0) { errno = -xr; goto err; } RET(xr); }
+        rt_shared_before_read(SA(0));
         CHK(read(SA(0), G2H(A(1)), A(2)));
-    case 4:
+    case 4: {
         if (rt_xns_is(SA(0))) { ssize_t xr = rt_xns_write(SA(0), G2H(A(1)), A(2)); if (xr < 0) { errno = -xr; goto err; } RET(xr); }
-        CHK(write(SA(0), G2H(A(1)), A(2)));
+        off_t pos = lseek(SA(0), 0, SEEK_CUR);
+        ssize_t v = write(SA(0), G2H(A(1)), A(2));
+        if (v < 0) goto err;
+        if (v > 0) rt_shared_after_write(SA(0), pos, G2H(A(1)), (size_t)v);
+        RET(v);
+    }
     case 5: case 225: {
         const char *xdev = rt_xns_devname(gstr(A(0)));
         if (xdev) {   /* XNS STREAMS device: served by the xnskernel host */
@@ -2664,8 +2675,15 @@ restart:
         }
         RET(0);
     }
-    case 173: CHK(pread(SA(0), G2H(A(1)), A(2), (int32_t)A(3)));
-    case 174: CHK(pwrite(SA(0), G2H(A(1)), A(2), (int32_t)A(3)));
+    case 173:
+        rt_shared_before_read(SA(0));
+        CHK(pread(SA(0), G2H(A(1)), A(2), (int32_t)A(3)));
+    case 174: {
+        ssize_t v = pwrite(SA(0), G2H(A(1)), A(2), (int32_t)A(3));
+        if (v < 0) goto err;
+        if (v > 0) rt_shared_after_write(SA(0), (int32_t)A(3), G2H(A(1)), (size_t)v);
+        RET(v);
+    }
     case 191: {
         struct timespec ts;
         clockid_t c = A(0) == 3 ? CLOCK_REALTIME : CLOCK_MONOTONIC;
