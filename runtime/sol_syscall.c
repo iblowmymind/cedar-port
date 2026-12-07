@@ -47,6 +47,20 @@ uint32_t sol_sigpending_set(uint32_t set);
 uint32_t sol_sigsuspend(CPU *C, uint32_t maskp, uint32_t *redirect);
 const char *rt_guest_execname;
 
+/* Drain ordinary shared-memory stores before an inter-process signal.  A compiler
+   fence/dmb orders only memory instructions; PCR's store-then-kill handshake needs
+   the stores complete before the kernel is entered on weakly ordered hosts. */
+static inline void rt_pre_signal_fence(void)
+{
+#if defined(__aarch64__)
+    __asm__ volatile("dsb ish" ::: "memory");
+#elif defined(__x86_64__)
+    __asm__ volatile("mfence" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
 /* ------------------------------------------------------------------ errno */
 /* host errno -> Solaris errno, by name (the numbers differ between Linux and macOS) */
 int linux2sol_errno(int e)
@@ -1864,7 +1878,7 @@ restart:
            before signaling the other process.  Keep that SPARC TSO ordering on
            weakly ordered hosts: without the fence the signal can arrive first,
            be consumed, and the target then sleep on the still-stale word. */
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        rt_pre_signal_fence();
         CHK(kill(SA(0), s));
     }
     case 39:    /* pgrpsys */
@@ -2666,7 +2680,7 @@ restart:
         if (r < 0) { if (A(1)) put_ts(A(1), rm); goto err; }
         RET(0);
     }
-    case 190: __atomic_thread_fence(__ATOMIC_SEQ_CST); CHK(kill(SA(0), sol2linux_sig(SA(1))));
+    case 190: rt_pre_signal_fence(); CHK(kill(SA(0), sol2linux_sig(SA(1))));
     case 245: case 246: {   /* so_getsockopt(fd, lvl, opt, val, lenp) / so_setsockopt(fd, lvl, opt, val, len) */
         if (rt_xns_is(SA(0))) { errno = ENOTSOCK; goto err; }   /* a STREAMS device, not a socket */
         int fd = SA(0), lvl = SA(1), opt = SA(2);
