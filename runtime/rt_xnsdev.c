@@ -135,6 +135,18 @@ static int conn_lock(int fd, char kind, int nowait)
 }
 static void conn_unlock(int lfd) { if (lfd >= 0) close(lfd); }
 
+/* A blocking stream read must still notice guest signals while another process holds
+   the receive lock, so do not sit uninterruptibly in F_SETLKW. */
+static int conn_lock_read(int fd, int nonblock, int intr)
+{
+    for (;;) {
+        int lfd = conn_lock(fd, 'r', 1);
+        if (lfd != -2 || nonblock) return lfd;
+        if (intr && rt_sig_unmasked_pending()) return -3;
+        usleep(10000);
+    }
+}
+
 static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
                     const void *ctl, uint32_t cl, const void *data, uint32_t dl)
 {
@@ -152,8 +164,9 @@ static int send_req(int fd, uint32_t op, uint32_t a, uint32_t b, uint32_t c, uin
 static struct xpkt *recv_pkt(int fd, int nonblock, int intr, int shared)
 {
     static uint8_t buf[sizeof(struct xmsg) + 2 * XNS_MAXPKT];
-    int lfd = shared ? conn_lock(fd, 'r', nonblock) : -1;
+    int lfd = shared ? conn_lock_read(fd, nonblock, intr) : -1;
     if (lfd == -2) { errno = EAGAIN; return NULL; }
+    if (lfd == -3) { errno = EINTR; return NULL; }
     struct xpkt *p = NULL;
     ssize_t n;
     for (;;) {
