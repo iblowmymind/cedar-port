@@ -2361,8 +2361,10 @@ restart:
            EINTR when a handler ran, and so do we, also for one that came just before */
         int wk = -1, tmo = buffered ? 0 : SA(2);
         if (tmo != 0) {
-            if (rt_sig_unmasked_pending()) { errno = EINTR; goto err; }
+            /* drain first, then check: a signal between them leaves its byte in the pipe
+               for the poll below, while one before the drain is caught by the check */
             wk = rt_sig_wake_fd();
+            if (rt_sig_unmasked_pending()) { errno = EINTR; goto err; }
             if (wk >= 0) { pf[nf].fd = wk; pf[nf].events = POLLIN; pf[nf].revents = 0; }
         }
         int r = host_poll(pf, nf + (wk >= 0), tmo);
