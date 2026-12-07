@@ -6,8 +6,8 @@
 # lpsched's status file /var/spool/lp/system/pstatus (resolved to /opt/XSoft/GVX/lp/pstatus):
 # one record per printer, its name on the first line and "enabled accepting" on the
 # second, records separated by a line starting with '+'.  This script puts there
-#   GlobalView_PDF   the virtual destination: the job becomes a PDF offered to the host's
-#                    print dialog, or saved to the Desktop (tools/gvx-lp.py)
+#   GlobalView_PDF   the virtual destination: the job becomes a PDF saved to the Desktop and
+#                    offered to the host's print dialog (tools/gvx-lp.py)
 #   every printer the host's CUPS knows (lpstat), printed through the host's lp.
 # Printers it added earlier and the host no longer has are removed.  Installed as
 # /opt/XSoft/GVX/native/gvx-printers.sh; run by tools/activate.sh and the gvx wrapper.

@@ -238,9 +238,11 @@ to unix:0; activation now patches it to keep the display number.
 
 ## Printing
 
-Two working paths, both ending in a PDF at the job's paper size that is offered to the host's
-print dialog (macOS: PDFKit print panel; Linux: GTK print dialog when python3-gi/Poppler are
-there) or saved to ~/Desktop (`GVX_PRINT_ACTION=save|dialog|none`, `GVX_PRINT_DIR`).
+Two working paths, both ending in a PDF at the job's paper size that is saved on the Desktop
+before the host's print dialog is shown (macOS: active Desktop and PDFKit print panel; Linux:
+XDG Desktop and GTK print dialog when python3-gi/Poppler are there).  The Desktop copy stays
+in place whether printing succeeds or not (`GVX_PRINT_ACTION=save|dialog|none`,
+`GVX_PRINT_DIR`).
 
 * **Local Printing (main path).** The HP LaserJet III print manager (`--printer` in
   mockinstall picks another PCL engine) writes PCL to `/dev/bpp0`; the runtime opens

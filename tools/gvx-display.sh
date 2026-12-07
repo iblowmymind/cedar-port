@@ -91,8 +91,8 @@ xephyr)
 esac
 
 # The virtual LaserJet behind Local Printing (tools/gvx-printd.py): the HP LaserJet III print
-# manager's PCL is turned into a PDF at the job's paper size and offered to the host's print
-# dialog (or saved to the Desktop).  GVX_PRINTER=no leaves it off.
+# manager's PCL is turned into a PDF at the job's paper size, saved to the Desktop and then
+# offered to the host's print dialog.  GVX_PRINTER=no leaves it off.
 if [ "${GVX_PRINTER:-yes}" != no ] && [ -f $gvx_native/gvx-printd.py ] && command -v python3 >/dev/null 2>&1; then
     gvx_pid=/tmp/.gvx-printd.`id -u`.pid
     if ! { [ -f $gvx_pid ] && kill -0 `cat $gvx_pid` 2>/dev/null; }; then

@@ -13,16 +13,18 @@ stream into jobs (a job ends when the printer is closed, or after 4 s without da
 renders each job with pcl2pdf.py at the paper size the job selected (the Local Printer's
 paper size setting in GlobalView), and hands the PDF to the host:
 
-  macOS   the standard print dialog (PDFKit through osascript/JavaScript for
-          Automation): print it on a real printer or use PDF > Save as PDF.  The
-          temporary PDF is deleted once it has been printed; if the dialog is cancelled
-          it is moved to ~/Desktop.
-  Linux   a GTK print dialog when python3-gi with Gtk 3 and Poppler is available (the
-          PDF is deleted after printing, kept on the Desktop if cancelled); otherwise the
-          PDF is saved to ~/Desktop (or ~) and announced with notify-send.
+  macOS   the PDF is first saved on the active Desktop, then the standard print
+          dialog is shown for it (PDFKit through osascript/JavaScript for
+          Automation).  The Desktop copy stays in place whether printing succeeds,
+          is cancelled, or the dialog cannot be shown.
+  Linux   the PDF is first saved to the XDG Desktop directory, then a GTK print
+          dialog is shown when python3-gi with Gtk 3 and Poppler is available;
+          the Desktop copy stays in place either way and is announced with
+          notify-send.
 
-GVX_PRINT_ACTION=save|dialog|none overrides the choice; GVX_PRINT_DIR sets where PDFs are
-saved.  --once FILE renders and presents one PCL file and exits (for testing).
+GVX_PRINT_ACTION=save|dialog|none overrides the choice (save skips the dialog, none only
+renders); GVX_PRINT_DIR sets where PDFs are saved.  --once FILE renders and presents one
+PCL file and exits (for testing).
 """
 import os, select, shutil, subprocess, sys, tempfile, threading, time
 
@@ -35,12 +37,72 @@ def log(msg):
     sys.stderr.flush()
 
 
+def output_dir(path):
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return None
+    return path if os.path.isdir(path) else None
+
+
+def mac_desktop():
+    queries = [
+        ['osascript', '-e', 'POSIX path of (path to desktop folder)'],
+        ['osascript', '-l', 'JavaScript', '-e',
+         'ObjC.import("Foundation"); var urls = $.NSFileManager.defaultManager.'
+         'URLsForDirectoryInDomains($.NSDesktopDirectory, $.NSUserDomainMask);'
+         'ObjC.unwrap(urls.objectAtIndex(0).path)'],
+    ]
+    for cmd in queries:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        path = r.stdout.strip()
+        if r.returncode == 0 and path.startswith('/'):
+            return path
+    return None
+
+
+def xdg_desktop():
+    home = os.path.expanduser('~')
+    if shutil.which('xdg-user-dir'):
+        try:
+            r = subprocess.run(['xdg-user-dir', 'DESKTOP'], capture_output=True, text=True, timeout=10)
+            path = r.stdout.strip()
+            if r.returncode == 0 and path.startswith('/') and os.path.abspath(path) != os.path.abspath(home):
+                return path
+        except (OSError, subprocess.SubprocessError):
+            pass
+    config = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.join(home, '.config')), 'user-dirs.dirs')
+    try:
+        for line in open(config):
+            if line.startswith('XDG_DESKTOP_DIR='):
+                path = line.split('=', 1)[1].strip().strip('"')
+                path = path.replace('${HOME}', home).replace('$HOME', home)
+                if path.startswith('/'):
+                    return path
+    except OSError:
+        pass
+    return None
+
+
 def desktop():
     d = os.environ.get('GVX_PRINT_DIR')
     if d:
-        os.makedirs(d, exist_ok=True)
-        return d
-    for c in (os.path.expanduser('~/Desktop'), os.path.expanduser('~')):
+        return output_dir(d) or tempfile.gettempdir()
+    candidates = []
+    if sys.platform == 'darwin':
+        candidates.append(mac_desktop())
+    elif os.name == 'posix':
+        candidates.append(xdg_desktop())
+    candidates.append(os.path.expanduser('~/Desktop'))
+    for c in candidates:
+        if c:
+            d = output_dir(c)
+            if d:
+                return d
+    for c in (os.path.expanduser('~'), tempfile.gettempdir()):
         if os.path.isdir(c):
             return c
     return tempfile.gettempdir()
@@ -77,9 +139,10 @@ function run(argv) {
 
 GTK_DIALOG = r'''
 import sys, gi
+from urllib.parse import quote
 gi.require_version('Gtk', '3.0'); gi.require_version('Poppler', '0.18')
 from gi.repository import Gtk, Poppler
-doc = Poppler.Document.new_from_file('file://' + sys.argv[1], None)
+doc = Poppler.Document.new_from_file('file://' + quote(sys.argv[1]), None)
 op = Gtk.PrintOperation()
 op.set_job_name('GlobalView')
 op.set_n_pages(doc.get_n_pages())
@@ -113,21 +176,23 @@ def present(pdf):
     if action == 'none':
         log(f'rendered {pdf}')
         return
-    if action == 'dialog' and sys.platform == 'darwin':
+    pdf = keep(pdf)
+    if action == 'save':
+        return
+    if sys.platform == 'darwin':
         r = subprocess.run(['osascript', '-l', 'JavaScript', '-e', MAC_DIALOG, pdf], capture_output=True, text=True)
         if r.stdout.strip() == 'printed':
-            os.unlink(pdf); log('printed through the macOS print dialog')
+            log('printed through the macOS print dialog; Desktop copy kept')
         else:
-            keep(pdf)
+            log('macOS print dialog did not print; Desktop copy kept')
         return
-    if action == 'dialog' and gtk_available():
+    if gtk_available():
         r = subprocess.run([sys.executable, '-c', GTK_DIALOG, pdf], capture_output=True, text=True)
         if r.stdout.strip() == 'printed':
-            os.unlink(pdf); log('printed through the GTK print dialog')
+            log('printed through the GTK print dialog; Desktop copy kept')
         else:
-            keep(pdf)
+            log('GTK print dialog did not print; Desktop copy kept')
         return
-    keep(pdf)
 
 
 def render(pcl_path):
