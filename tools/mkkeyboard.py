@@ -258,6 +258,8 @@ def main():
         start = res.index('[Keyboard Mapping]')
         filtered = []
         for ln in res[start + 1:]:
+            if not ln.strip():
+                continue  # GVX stops reading [Keyboard Mapping] at a blank line
             m = re.match(r'^\s*(?:--\s*)?([A-Z0-9]+)\s*:', ln)
             if m and m.group(1) in controlled:
                 continue
