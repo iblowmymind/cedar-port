@@ -31,6 +31,9 @@ enum {
                         (I_LINK), handed to the multiplexor's lower read side    */
     X_CONTROL,       /* c->k  like X_IOCTL, but on a private control connection;
                         ctl is the target data connection's bound client address    */
+    X_REQUEUE,       /* c->k  a=kind b=band; ctl + data: a message a process had to
+                        take off the shared socket before knowing whether it was for it,
+                        returned so every process holding the stream can race for it again */
 };
 
 struct xmsg {

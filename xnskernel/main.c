@@ -567,13 +567,29 @@ static void handle_packet(struct kstream *s, uint8_t *pkt, ssize_t n)
            the process first: it gives it back, and it goes up into the multiplexor. */
         if (!s->linked) break;
         uint32_t mp = 0;
-        if (h->ctl_len) mp = mk_data(ctl, h->ctl_len, h->a == 2 ? M_PCPROTO : M_PROTO);
+        if (h->ctl_len || h->a) mp = mk_data(ctl, h->ctl_len, h->a == 2 ? M_PCPROTO : M_PROTO);
         if (h->data_len || !mp) {
             uint32_t d = mk_data(data, h->data_len, M_DATA);
             if (mp) ST32(mp + B_CONT, d); else mp = d;
         }
         ST8(mp + B_BAND, h->b);
         rt_log("xnsk: stream %d: message received before its I_LINK passed to the multiplexor", s->id);
+        k_put(s->head, mp);
+        break;
+    }
+    case X_REQUEUE: {
+        /* A stream head is shared by every process holding the descriptor on Solaris.
+           Here the socket is that shared queue, so a message one process only peeked at
+           (or had to move out of the way of a control reply) goes back onto it.  For an
+           unlinked stream the head's put procedure simply emits it to the socket again;
+           for a linked lower stream the same put enters the multiplexor, as X_REINJECT. */
+        uint32_t mp = 0;
+        if (h->ctl_len || h->a) mp = mk_data(ctl, h->ctl_len, h->a == 2 ? M_PCPROTO : M_PROTO);
+        if (h->data_len || !mp) {
+            uint32_t d = mk_data(data, h->data_len, M_DATA);
+            if (mp) ST32(mp + B_CONT, d); else mp = d;
+        }
+        ST8(mp + B_BAND, h->b);
         k_put(s->head, mp);
         break;
     }

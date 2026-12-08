@@ -360,12 +360,43 @@ int rt_xns_open(const char *dev, int oflag)
     return fd;
 }
 
+/* Put messages held in this process back on the stream's shared socket queue.  The
+   pushback list is process-local, but the Solaris stream head it emulates is shared by
+   the VP and its IOPs: a packet left here is invisible to the process meant to consume
+   it, while poll keeps reporting the stream ready forever. */
+static void requeue_pushback(int fd)
+{
+    struct xpkt *p = xs[fd].pb;
+    xs[fd].pb = xs[fd].pbtail = NULL;
+    unsigned n = 0;
+    while (p) {
+        struct xpkt *next = p->next;
+        p->next = NULL;
+        if (p->h.op == X_MSG) {
+            uint32_t cl = p->h.ctl_len > p->coff ? p->h.ctl_len - p->coff : 0;
+            uint32_t dl = p->h.data_len > p->doff ? p->h.data_len - p->doff : 0;
+            (void)send_stream_req(fd, X_REQUEUE, p->h.a, p->h.b, 0, 0,
+                                  cl ? p->ctl + p->coff : NULL, cl,
+                                  dl ? p->data + p->doff : NULL, dl);
+            n++;
+        }
+        free_pkt(p);
+        p = next;
+    }
+    if (n && (rt_trace & TR_FILES)) rt_log("XNS fd %d: returned %u process-local message%s to the shared stream queue",
+                                           fd, n, n == 1 ? "" : "s");
+}
+
 /* 0 if nothing is held back for fd; else 2 if the first message held back is a
-   high-priority one (X_MSG kind 2), 1 if not */
+   high-priority one (X_MSG kind 2), 1 if not.  Held-back messages are first returned to
+   the shared queue above; the nonzero answer remains true because those bytes are only
+   in transit back to the stream head. */
 int rt_xns_pending(int fd)
 {
     if (fd < 0 || fd >= MAXFD || !xs[fd].pb) return 0;
-    return xs[fd].pb->h.op == X_MSG && xs[fd].pb->h.a == 2 ? 2 : 1;
+    int r = xs[fd].pb->h.op == X_MSG && xs[fd].pb->h.a == 2 ? 2 : 1;
+    requeue_pushback(fd);
+    return r;
 }
 
 static int nonblocking(int fd) { int fl = fcntl(fd, F_GETFL); return fl >= 0 && (fl & O_NONBLOCK); }
