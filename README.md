@@ -125,7 +125,25 @@ port = 3333
 
 ### Printing
 
-You may either use the Local Printer (emulated LJ3, uses Interpress fonts, prints to a system printer dialog, **recommended**) or a UNIX Printer (uses PostScript fonts, worse quality)
+You may either use the Local Printer (emulated LJ3, uses Interpress fonts, prints to a system printer dialog) or a UNIX Printer (uses PostScript fonts, worse quality).
+
+**The local printer is recommended.**
+
+To set it up:
+1. Download the GVX 2.1 ISO from BitSavers and mount it.
+2. Copy the Local Printer device from Workstation > Local Devices to your desktop
+3. Right click it and choose Printer File Directory, navigate to FNT. Click "Edit Directory".
+4. On a "Window to UNIX File System", PROP'S and enter the path to the mounted ISO.
+5. Open it and navigate to "InterpressPrinterFonts".
+6. From the root of the folder and all the subfolders, copy all the files (except the YMTRANS.TBL's) into the FNT dir.
+7. Click "Save Directory" and wait for "Font processing completed." on the Printing System Administration window.
+8. You may now print documents to the emulated LJ3, they will be saved to the desktop as PDFs and the system printer dialog will open! You may also customize the paper size from Printer Media tab of Printing System Administration.
+
+WIP: figure out color printing option for an Interpress Local Printer
+
+### Keyboard
+
+I need to fix and figure out keyboard mappings, there are some dumb things happening right now. WIP
 
 ## Documentation
 
