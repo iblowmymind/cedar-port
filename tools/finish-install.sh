@@ -3,7 +3,7 @@
 #   needs: ROOT PREFIX BIN LICENSE (may be empty) YES OS, functions say and yesno;
 #   HOW: the command that installs a license later ("./install.sh --license FILE")
 
-# the license: GlobalView does not start without one
+# the license: without one, GlobalView has a 6-day grace period
 finish_license() {
     if [ -n "$LICENSE" ] && [ -s "$LICENSE" ]; then
         mkdir -p "$ROOT/opt/XSoft/License"
@@ -12,7 +12,7 @@ finish_license() {
     elif [ -s "$ROOT/opt/XSoft/License/license.dat" ]; then
         echo "license: $ROOT/opt/XSoft/License/license.dat"
     else
-        echo "no license installed: GlobalView will not start until you run $HOW"
+        echo "no license installed: GlobalView uses the 6-day grace period; install one later with $HOW"
     fi
 }
 

@@ -62,7 +62,7 @@ ask() {
     eval "cur=\${$1}"
     [ -n "$cur" ] && return
     if [ -n "$YES" ] || ! [ -t 0 ]; then eval "$1=\$3"; return; fi
-    printf '%s [%s]: ' "$2" "$3"
+    if [ -n "$3" ]; then printf '%s [%s]: ' "$2" "$3"; else printf '%s: ' "$2"; fi
     read ans </dev/tty || ans=
     eval "$1=\${ans:-\$3}"
 }
@@ -146,8 +146,7 @@ else
     ask SDS "Install Shared Document Services (Clearinghouse, mail, print, file services)? (yes/no)" no
     ask STANDALONE "Standalone workstation without an XNS network? (yes/no)" no
     SDS=$(yesno "$SDS"); STANDALONE=$(yesno "$STANDALONE")
-    [ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat)" ""
-    [ -n "$NOLIC" ] || [ -n "$LICENSE" ] || die "a GlobalView license file is required (--license FILE; --no-license to install without one)"
+    [ -n "$NOLIC" ] || ask LICENSE "GlobalView license file (license.dat) (leave blank for 6-day grace period)" ""
     if [ -n "$LICENSE" ]; then
         [ -f "$LICENSE" ] || die "no license file $LICENSE"
         LICENSE=$(cd "$(dirname "$LICENSE")" && pwd)/$(basename "$LICENSE")
