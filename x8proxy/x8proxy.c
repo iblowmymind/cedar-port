@@ -149,6 +149,7 @@ static const char *upstream;   /* real display */
 static conn_t *conns;
 static Display *wm_dpy;        /* independent upstream connection for quartz-wm compatibility raises */
 static int quartz_wm;
+static Atom a_wm_transient_for, a_net_wm_window_type, a_net_wm_window_type_utility;
 
 static uint64_t now_ms(void)
 {
@@ -251,7 +252,25 @@ static void init_quartz_compat(void)
         if (wm_dpy) XSetErrorHandler(ignore_xerror);
     }
     if (!wm_dpy) quartz_wm = 0;
+    if (quartz_wm) {
+        a_wm_transient_for = XInternAtom(wm_dpy, "WM_TRANSIENT_FOR", False);
+        a_net_wm_window_type = XInternAtom(wm_dpy, "_NET_WM_WINDOW_TYPE", False);
+        a_net_wm_window_type_utility = XInternAtom(wm_dpy, "_NET_WM_WINDOW_TYPE_UTILITY", False);
+    }
     logf_("quartz-wm replacement raise %s", quartz_wm ? "enabled" : "disabled");
+}
+
+/* quartz-wm swallows a click that activates an unfocused transient window.  Its
+   utility windows are always click-through, which is the behavior GlobalView's
+   small fixed-size transient dialogs need; marking them as utility also keeps
+   their frame small and non-resizable.  Set the type before quartz-wm first
+   manages the window (it does not reread _NET_WM_WINDOW_TYPE later). */
+static void quartz_mark_transient(uint32_t win)
+{
+    if (!quartz_wm || !wm_dpy || !a_net_wm_window_type || !a_net_wm_window_type_utility) return;
+    XChangeProperty(wm_dpy, win, a_net_wm_window_type, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char *)&a_net_wm_window_type_utility, 1);
+    XFlush(wm_dpy);
 }
 
 /* ------------------------------------------------------------------ colours */
@@ -591,6 +610,10 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     }
 
     switch (op) {
+    case 18:   /* ChangeProperty */
+        if (len >= 12 && r32(c, q + 8) == a_wm_transient_for)
+            quartz_mark_transient(r32(c, q + 4));
+        break;
     case 1: {   /* CreateWindow */
         if (q[1] == 8) q[1] = 0;
         static const int pb[] = {1, 3, 8};   /* background, border, backing pixel */
