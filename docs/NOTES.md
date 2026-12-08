@@ -127,7 +127,9 @@ cache must be (re)filled after newAppls install (tools/modport.py scan).
   black = 1) and cannot initialise 24-bit screens; the gvx wrapper nests an 8-bit Xephyr
   screen when the display does not match.  Test display: Xvfb -blackpixel 1 -whitepixel 0.
 - Keyboard: Star key names are layout positions; the PC file takes its typing block and
-  LayoutID 33 from SunType5Keyboard.data (tools/mkkeyboard.py).
+  LayoutID 33 from SunType5Keyboard.data (tools/mkkeyboard.py).  Non-typing keys use
+  gvx-port's modern layout: F1-F10 are the Type 5 soft keys, F11/F12 OPEN/PROPS,
+  Escape STOP, and the editing cluster is AGAIN/SAME/COPY over DELETE/FIND/MOVE.
 - Desktop reached: log on (Admin), Workspace created, Directory/Loader open; ~160 modules
   run, including printing (Imaging Basics needed libm's __rint/__huge_val, supplied by
   tools/mksunlib.py as Solaris archives PCR searches).

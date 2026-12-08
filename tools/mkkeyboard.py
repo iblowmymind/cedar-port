@@ -23,8 +23,10 @@ KeyboardType/LayoutID), not legends: with the Sun Type 4 layout (LayoutID 0) tha
 file declares, the logged-on user's keyboard has no colon on shift+semicolon and gives
 "[" on the backslash key.  The optional TYPING file supplies the main typing block and the
 LayoutID instead: the Sun Type 5 keyboard is a PC-style layout (LayoutID 33), so a PC key
-gets the station a Type 5 user had at the same position.  Function and editing keys keep
-the SRC assignments (the PC has no Sun left-hand function keys).
+gets the station a Type 5 user had at the same position.  Non-typing keys are then
+reassigned to gvx-port's modern layout (MODERN_LAYOUT_SLOTS): F1-F10 are the Type 5
+soft keys, F11/F12 are OPEN/PROPS, Escape is STOP, and the editing cluster is
+AGAIN/SAME/COPY over DELETE/FIND/MOVE.
 
 GVX selects the generated file through its XR_KEYBOARD environment variable.
 """
@@ -87,6 +89,76 @@ def load_keycodes(spec, seen=None):
 
 
 TYPING_BLOCK = re.compile(r'^(TLDE|BKSL|ESC|AE\d\d|AD\d\d|AC\d\d|AB\d\d|LSGT|SPCE)$')
+
+
+# Physical-slot names used by the modern layout tables below.  The slots are
+# positions on a contemporary PC/Mac keyboard; the values are XKB key names.
+SLOT_XKB = {
+    'esc': 'ESC', 'backquote': 'TLDE', 'backspace': 'BKSP', 'delete': 'BKSP',
+    'tab': 'TAB', 'backslash': 'BKSL', 'caps': 'CAPS', 'enter': 'RTRN',
+    'return': 'RTRN', 'lshift': 'LFSH', 'rshift': 'RTSH', 'lctrl': 'LCTL',
+    'control': 'LCTL', 'rctrl': 'RCTL', 'rcontrol': 'RCTL', 'lalt': 'LALT',
+    'loption': 'LALT', 'ralt': 'RALT', 'roption': 'RALT', 'lcommand': 'LWIN',
+    'rcommand': 'RWIN', 'space': 'SPCE',
+    'f1': 'FK01', 'f2': 'FK02', 'f3': 'FK03', 'f4': 'FK04', 'f5': 'FK05',
+    'f6': 'FK06', 'f7': 'FK07', 'f8': 'FK08', 'f9': 'FK09', 'f10': 'FK10',
+    'f11': 'FK11', 'f12': 'FK12', 'print': 'PRSC', 'scroll': 'SCLK', 'pause': 'PAUS',
+    'insert': 'INS', 'home': 'HOME', 'pageup': 'PGUP', 'deleteforward': 'DELE',
+    'end': 'END', 'pagedown': 'PGDN', 'up': 'UP', 'down': 'DOWN', 'left': 'LEFT',
+    'right': 'RGHT', 'numlock': 'NMLK', 'kpdivide': 'KPDV', 'kpmultiply': 'KPMU',
+    'kpminus': 'KPSU', 'kpplus': 'KPAD', 'kpenter': 'KPEN', 'kpdecimal': 'KPDL',
+    'kp0': 'KP0', 'kp1': 'KP1', 'kp2': 'KP2', 'kp3': 'KP3', 'kp4': 'KP4',
+    'kp5': 'KP5', 'kp6': 'KP6', 'kp7': 'KP7', 'kp8': 'KP8', 'kp9': 'KP9',
+}
+
+# gvx-port's modern layout.  F1-F10 are the Type 5 soft keys, F11/F12 are
+# OPEN/PROPS, Escape is STOP, and the editing cluster is AGAIN/SAME/COPY
+# over DELETE/FIND/MOVE.  Values are slots in SLOT_XKB.
+MODERN_LAYOUT_SLOTS = {
+    'evdev': {
+        'SYSTEMBIT': 'esc',
+        'TF1': 'f1', 'TF2': 'f2', 'TF3': 'f3', 'TF4': 'f4', 'TF5': 'f5',
+        'TF6': 'f6', 'TF7': 'f7', 'TF8': 'f8', 'TF9': 'f9', 'TF10': 'f10',
+        'LF7': 'f11', 'LF3': 'f12', 'LF4': 'print', 'ESC': 'pause',
+        'GRAVE': 'backquote', 'BACKSLASH': 'backslash', 'BACKSPACE': 'backspace',
+        'TAB': 'tab', 'CAPSLOCK': 'caps', 'RET': 'enter', 'LEFTSHIFT': 'lshift',
+        'RIGHTSHIFT': 'rshift', 'LEFTCTRL': 'lctrl', 'LEFTMETABIT': 'lalt',
+        'SPACE': 'space', 'RIGHTMETABIT': 'ralt', 'GRAPH': 'rctrl',
+        'LF2': 'insert', 'LF8': 'home', 'LF6': 'pageup', 'DELETE': 'deleteforward',
+        'LF9': 'end', 'LF10': 'pagedown',
+        'HOLE02': 'up', 'HOLE04': 'down', 'HOLE74': 'left', 'HOLE4B': 'right',
+        'BF16': 'numlock', 'RF5': 'kpdivide', 'RF6': 'kpmultiply', 'BF15': 'kpminus',
+        'RF7': 'kp7', 'UPARROW': 'kp8', 'RF9': 'kp9', 'BF14': 'kpplus',
+        'LEFTARROW': 'kp4', 'RF11': 'kp5', 'RIGHTARROW': 'kp6',
+        'RF13': 'kp1', 'DOWNARROW': 'kp2', 'RF15': 'kp3', 'BF11': 'kpenter',
+        'BF8': 'kp0', 'BF10': 'kpdecimal',
+    },
+    'xquartz': {
+        'SYSTEMBIT': 'esc',
+        'TF1': 'f1', 'TF2': 'f2', 'TF3': 'f3', 'TF4': 'f4', 'TF5': 'f5',
+        'TF6': 'f6', 'TF7': 'f7', 'TF8': 'f8', 'TF9': 'f9', 'TF10': 'f10',
+        'LF7': 'f11', 'LF3': 'f12', 'LF4': 'rcommand',
+        'GRAVE': 'backquote', 'BACKSLASH': 'backslash', 'BACKSPACE': 'delete',
+        'TAB': 'tab', 'CAPSLOCK': 'caps', 'RET': 'return', 'LEFTSHIFT': 'lshift',
+        'RIGHTSHIFT': 'rshift', 'LEFTCTRL': 'control', 'LEFTMETABIT': 'loption',
+        'SPACE': 'space', 'RIGHTMETABIT': 'roption', 'GRAPH': 'rcontrol',
+        'LF2': 'insert', 'LF8': 'home', 'LF6': 'pageup', 'DELETE': 'deleteforward',
+        'LF9': 'end', 'LF10': 'pagedown',
+        'HOLE02': 'up', 'HOLE04': 'down', 'HOLE74': 'left', 'HOLE4B': 'right',
+        'BF16': 'numlock', 'RF5': 'kpdivide', 'RF6': 'kpmultiply', 'BF15': 'kpminus',
+        'RF7': 'kp7', 'UPARROW': 'kp8', 'RF9': 'kp9', 'BF14': 'kpplus',
+        'LEFTARROW': 'kp4', 'RF11': 'kp5', 'RIGHTARROW': 'kp6',
+        'RF13': 'kp1', 'DOWNARROW': 'kp2', 'RF15': 'kp3', 'BF11': 'kpenter',
+        'BF8': 'kp0', 'BF10': 'kpdecimal',
+    },
+}
+
+# Positions present in the vendor descriptions but deliberately left unbound in
+# the modern layout.
+MODERN_UNASSIGNED = {
+    'LF5', 'LF16', 'ALT', 'TF11', 'TF12', 'RF1', 'RF2', 'RF3', 'RF4', 'BF13',
+    'HOLE34', 'HOLE4A', 'HOLE60', 'HOLE7B', 'LINEFEED', 'COMPOSE',
+}
 
 
 def typing_stations(path, spec):
@@ -179,11 +251,45 @@ def main():
                         res.append(f'{station}: {ecodes[n]}\t-- <{name}> (typing block from {os.path.basename(sys.argv[4])})')
                         done += 1
                         break
+    layout = MODERN_LAYOUT_SLOTS.get(target)
+    if layout:
+        controlled = (set(MODERN_LAYOUT_SLOTS['evdev']) |
+                      set(MODERN_LAYOUT_SLOTS['xquartz']) | MODERN_UNASSIGNED)
+        start = res.index('[Keyboard Mapping]')
+        filtered = []
+        for ln in res[start + 1:]:
+            m = re.match(r'^\s*(?:--\s*)?([A-Z0-9]+)\s*:', ln)
+            if m and m.group(1) in controlled:
+                continue
+            filtered.append(ln)
+        res = res[:start + 1] + filtered
+
+        owners = {}
+        for ln in filtered:
+            m = re.match(r'^\s*([A-Z0-9]+)\s*:\s*(\d+)\b', ln)
+            if m:
+                owners[int(m.group(2))] = m.group(1)
+        for logical, slot in layout.items():
+            xkb = SLOT_XKB[slot]
+            code = None
+            for n in (xkb, ealiases.get(xkb), galiases.get(xkb)):
+                if n and n in ecodes:
+                    code = ecodes[n]
+                    break
+            if code is None:
+                raise SystemExit(f'{target}: no keycode for modern layout slot {slot} <{xkb}>')
+            if code in owners:
+                raise SystemExit(f'{target}: modern layout key {logical} conflicts with {owners[code]} at keycode {code}')
+            owners[code] = logical
+            res.append(f'{logical}: {code}\t-- <{xkb}> (modern {target} layout)')
+        done = sum(1 for ln in res[start + 1:] if re.match(r'^\s*[A-Z0-9]+\s*:\s*\d+\b', ln))
+        missing = [k for k in missing if k not in layout]
+
     hdr = [f'-- Generated by gvx-port tools/mkkeyboard.py from {os.path.basename(src)}',
            f'-- (X keycodes {src_spec} -> {target}, via XKB key names) for '
            + ('XQuartz (macOS).' if target == 'xquartz' else 'modern X.Org servers.')]
     open(out, 'wb').write((nl.join(hdr + res)).encode('latin-1'))
-    print(f'{out}: {done} keys mapped, {len(missing)} without an evdev key: {" ".join(missing)}')
+    print(f'{out}: {done} keys mapped, {len(missing)} without a target key: {" ".join(missing)}')
 
 
 if __name__ == '__main__':
