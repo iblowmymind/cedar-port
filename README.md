@@ -13,6 +13,8 @@ it. A small runtime then provides the Solaris system calls, signals, STREAMS and
 * **macOS**: Xcode command line tools (`xcode-select --install`), Python 3 and
   [XQuartz](https://www.xquartz.org).
 
+* A GlobalView for X license.dat file, without it it will run in a 6-day grace period. After the grace period programs will no longer start.
+
 ## Installation
 
 ### Installing a prebuilt release
@@ -98,6 +100,8 @@ Startup switches are single letters given together without a dash, for example `
 
 Log on with a local workstation account, open the Network Initialization Utility from the desktop menu and initialize the first Clearinghouse.  This takes about 20 minutes; when the sheet turns read-only, quit and start GlobalView again.
 
+(TODO: correct installation of SDS based on "Do not select more than one local printing option. Also, local printing cannot be co-resident with a different Shared Document Services printer option")
+
 ### Networking
 
 `xnskernel` connects GlobalView's XNS stack to one of three networks, chosen in `xnskernel.cfg` under your GlobalView installation directory (`~/GlobalView` by default). The installer writes this file with the defaults and an upgrade keeps yours:
@@ -143,7 +147,38 @@ WIP: figure out color printing option for an Interpress Local Printer
 
 ### Keyboard
 
-I need to fix and figure out keyboard mappings, there are some dumb things happening right now. WIP
+The default keyboard mapping is for a US English keyboard.
+
+| PC key | GlobalView key |
+|---|---|
+| F1 | CENTER |
+| F2 | BOLD |
+| F3 | ITALIC |
+| F4 | CASE |
+| F5 | STRIKEOUT |
+| F6 | UNDERLINE |
+| F7 | SUPER/SUB |
+| F8 | LARGER/SMALLER |
+| F9 | MARGINS |
+| F10 | FONT |
+| F11 | OPEN |
+| F12 | PROPS |
+| Print Screen (Linux) / Right Cmd (Mac) | UNDO |
+| Esc | STOP |
+| Insert | AGAIN |
+| Home | SAME |
+| Page Up | COPY |
+| Delete | DELETE |
+| End | FIND |
+| Page Down | MOVE |
+| Right Ctrl | DEF/EXP |
+| Left&Right Alt | KEYBOARD |
+| Left | CURSOR LEFT |
+| Up | CURSOR UP |
+| Down | CURSOR DOWN |
+| Right | CURSOR RIGHT |
+| Keypad Enter | SKIP/NEXT |
+| Pause | ESC (for VT) |
 
 ## Documentation
 
