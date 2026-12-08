@@ -2031,7 +2031,7 @@ static void dbm_save(struct gdbm *d)
     fclose(f);
     rename(tmp, d->path);
     struct stat st;
-    if (!stat(d->path, &st)) { d->ino = st.st_ino; d->sz = st.st_size; d->mt = st.st_mtimespec; }
+    if (!stat(d->path, &st)) { d->ino = st.st_ino; d->sz = st.st_size; d->mt = st.st_mtim; }
 }
 static int dbm_find(struct gdbm *d, const uint8_t *k, uint32_t kl)
 {
@@ -2042,11 +2042,11 @@ static void dbm_load(struct gdbm *d)
 {
     struct stat st;
     if (stat(d->path, &st) < 0) return;
-    if (st.st_ino == d->ino && st.st_size == d->sz && st.st_mtimespec.tv_sec == d->mt.tv_sec && st.st_mtimespec.tv_nsec == d->mt.tv_nsec) return;
+    if (st.st_ino == d->ino && st.st_size == d->sz && st.st_mtim.tv_sec == d->mt.tv_sec && st.st_mtim.tv_nsec == d->mt.tv_nsec) return;
     FILE *f = fopen(d->path, "rb");
     if (!f) return;
     for (int i = 0; i < d->n; i++) { free(d->e[i].k); free(d->e[i].v); }
-    d->n = 0; d->ino = st.st_ino; d->sz = st.st_size; d->mt = st.st_mtimespec;
+    d->n = 0; d->ino = st.st_ino; d->sz = st.st_size; d->mt = st.st_mtim;
     uint8_t h[8];
     while (fread(h, 1, 8, f) == 8) {
         uint32_t kl = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3], vl = (uint32_t)h[4] << 24 | h[5] << 16 | h[6] << 8 | h[7];
