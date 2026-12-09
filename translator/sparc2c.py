@@ -1181,6 +1181,10 @@ OVERRIDES = {
     'l_date': ('flexlm_l_date', b'%d-%[^-]-%d'),
     # GVX license broker grace fallback: same behaviour, but logged
     'timeStamp': ('gvx_timeStamp', b'GVX_demo'),
+    # PCR shutdown retries retryable errors behind output-readiness.  A command-channel
+    # peer that stops draining can therefore suspend logout forever; shutdown is only a
+    # best-effort flush before close and must not become a rendezvous.
+    'XR_Shutdown': ('pcr_XR_Shutdown', b'Portable Common Runtime'),
 }
 
 

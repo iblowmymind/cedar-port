@@ -242,7 +242,12 @@ static uint32_t t_recvmsg(CPU *C)
     ST32(A(1) + 24, 0);
     RETURN(r);
 }
-static uint32_t t_shutdown(CPU *C) { CHKR(shutdown(SA(0), SA(1))); }
+static uint32_t t_shutdown(CPU *C)
+{
+    int r;
+    do r = shutdown(SA(0), SA(1)); while (r < 0 && errno == EINTR);
+    CHKR(r);
+}
 static uint32_t t_setsockopt(CPU *C)
 {
     int lvl = sol_level(SA(1)), on = sol_optname(SA(1), SA(2));

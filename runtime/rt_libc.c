@@ -1783,6 +1783,27 @@ static uint32_t t_gvx_timeStamp(CPU *C)
     RETURN(0);
 }
 
+/* shutdown(2) does not wait for output space, but PCR retries retryable shutdown
+ * errors behind its output-readiness order.  On command channels whose peer has stopped
+ * draining, that can suspend teardown indefinitely.  Use the original descriptor-transfer
+ * machinery and shutdown worker, but make the result final instead of turning shutdown
+ * into a peer-liveness rendezvous. */
+static uint32_t t_pcr_XR_Shutdown(CPU *C)
+{
+    static uint32_t dofd, worker;
+    if (!dofd) {
+        dofd = guest_sym("XR_UIODoWithFDEAndFDC");
+        worker = guest_sym("XR_ShutdownWorker");
+    }
+    if (!dofd || !worker) RETURN(-1);
+    uint32_t how = A(1);
+    A(1) = 0;          /* no output-readiness wait */
+    A(2) = worker;
+    A(3) = how;
+    A(4) = 0;
+    return dofd;       /* tail-call XR_UIODoWithFDEAndFDC with the caller's return address */
+}
+
 /* ------------------------------------------------------------------ registry */
 /* getopt(argc, argv, optstring) with the program's copy-relocated optarg/optind/opterr/optopt */
 static uint32_t optarg_addr, optind_addr, opterr_addr, optopt_addr;
@@ -2274,7 +2295,7 @@ static const struct lthunk lthunks[] = {
     T(XCreateBitmapFromData), T(XCreateGC), T(XFreeGC), T(XSetForeground), T(XSetFont), T(XSetLineAttributes),
     T(XSetDashes), T(XDrawString), T(XMapWindow), T(XMoveWindow), T(XSelectInput), T(XListFonts),
     T(XLoadQueryFont), T(XTextWidth), T(XUnloadFont), T(XStringListToTextProperty), T(XSetWMProperties),
-    T(XNextEvent), T(opendir), T(_xftw), T(readdir), T(closedir), T(flexlm_l_date), T(gvx_timeStamp),
+    T(XNextEvent), T(opendir), T(_xftw), T(readdir), T(closedir), T(flexlm_l_date), T(gvx_timeStamp), T(pcr_XR_Shutdown),
     T(getmsg), T(putmsg), T(pause), T(chown), T(setjmp), T(longjmp), T(sigemptyset), T(sigfillset), T(sigaddset),
     T(sigdelset), T(sigismember), T(rand), T(srand), T(setbuf), T(isupper), T(rewind), T(__flsbuf), T(ulimit),
     T(___errno), T(setlocale), T(vprintf), T(openlog), T(syslog), T(_thr_main), T(_thr_keycreate),
