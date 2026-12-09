@@ -161,12 +161,10 @@ MODERN_UNASSIGNED = {
 }
 
 
-# The soft-key strip is positional: Esc, then the F1-F4/F5-F8/F9-F12
-# groups.  Keep the original PC gap widths so the strip matches those groups.
-MODERN_SOFTKEY_TRIGGERS = (
-    ['SYSTEMBIT'] + [f'TF{i}' for i in range(1, 11)] + ['LF7', 'LF3']
-)
-MODERN_SOFTKEY_GAPS = [9, 59, 9, 9, 9, 17, 9, 9, 9, 17, 9, 9, 9]
+# The soft-key strip follows the Type 5 layout: F1-F4/F5-F8/F9-F12.
+# TF11/TF12 are unassigned, so the last two positions are OPEN/PROPS.
+MODERN_SOFTKEY_TRIGGERS = [f'TF{i}' for i in range(1, 11)] + ['LF7', 'LF3']
+MODERN_SOFTKEY_GAPS = [9, 9, 9, 9, 17, 9, 9, 9, 17, 9, 9, 9]
 
 
 def modern_softkey_section():
