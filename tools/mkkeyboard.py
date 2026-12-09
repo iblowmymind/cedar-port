@@ -161,6 +161,26 @@ MODERN_UNASSIGNED = {
 }
 
 
+# The soft-key strip is positional: Esc, then the F1-F4/F5-F8/F9-F12
+# groups.  Keep the original PC gap widths so the strip matches those groups.
+MODERN_SOFTKEY_TRIGGERS = (
+    ['SYSTEMBIT'] + [f'TF{i}' for i in range(1, 11)] + ['LF7', 'LF3']
+)
+MODERN_SOFTKEY_GAPS = [9, 59, 9, 9, 9, 17, 9, 9, 9, 17, 9, 9, 9]
+
+
+def modern_softkey_section():
+    lines = [
+        '[SoftKeys]',
+        'NumberOfKeys: 10',
+        f'NumberOfUnused: {len(MODERN_SOFTKEY_TRIGGERS) - 10}',
+    ]
+    for gap, trigger in zip(MODERN_SOFTKEY_GAPS, MODERN_SOFTKEY_TRIGGERS):
+        lines += [f'GapWidth: {gap}', 'KeyWidth: 59', f'Trigger: {trigger}']
+    lines.append('GapWidth: 9')
+    return lines
+
+
 def typing_stations(path, spec):
     """{xkb key name: station} for the typing block of another vendor file, and its LayoutID"""
     codes, _ = load_keycodes(spec)
@@ -255,6 +275,9 @@ def main():
     if layout:
         controlled = (set(MODERN_LAYOUT_SLOTS['evdev']) |
                       set(MODERN_LAYOUT_SLOTS['xquartz']) | MODERN_UNASSIGNED)
+        soft_start = res.index('[SoftKeys]')
+        soft_end = res.index('[Mouse Buttons]')
+        res = res[:soft_start] + modern_softkey_section() + [''] + res[soft_end:]
         start = res.index('[Keyboard Mapping]')
         filtered = []
         for ln in res[start + 1:]:
