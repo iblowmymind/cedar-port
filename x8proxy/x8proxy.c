@@ -120,6 +120,7 @@ typedef struct winstate {
     uint16_t width, height;
     uint8_t configure[32]; int have_configure;
     uint8_t *hints; size_t nhints;
+    uint8_t queue[8][32]; int nqueue;  /* delayed ConfigureNotify events */
     struct winstate *next;
 } winstate_t;
 
@@ -373,10 +374,15 @@ static void quartz_set_input_focus(conn_t *c, uint32_t win)
    selected on a corrected dialog, replay one expose for the whole window. */
 static void quartz_expose_dialog(conn_t *c, winstate_t *w)
 {
-    if (w->have_configure) {
-        w16(c, w->configure + 2, c->seq);
-        bput(&c->cout, w->configure, sizeof w->configure);
+    /* Deliver queued ConfigureNotify events first so the type-22 handler
+       can initialise the window tree before the Expose triggers repaint. */
+    for (int i = 0; i < w->nqueue; i++) {
+        w16(c, w->queue[i] + 2, c->seq);
+        bput(&c->cout, w->queue[i], 32);
     }
+    if (w->nqueue && trace_req)
+        fprintf(stderr, "x8proxy: delivered %d queued configures for dialog %#x\n", w->nqueue, w->id);
+    w->nqueue = 0;
     uint8_t e[32] = {12, 0};
     w16(c, e + 2, c->seq);
     w32(c, e + 4, w->id);
@@ -1083,29 +1089,27 @@ static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
         if ((r[0] & 0x7f) == 22 && len >= 32) {   /* ConfigureNotify */
             winstate_t *w = winstate_get(c, r32(c, r + 8), 0);
             if (!w || !w->focus_hints_sent) w = winstate_get(c, r32(c, r + 4), 0);
-            if (w && w->focus_hints_sent) {
+            if (w && w->focus_hints_sent && !w->expose_sent) {
+                /* quartz-wm reparenting generates multiple rounds of ConfigureNotify
+                   before the dialog's initialisation completes.  Queue them for
+                   ordered delivery after the burst, so window tree initialisation
+                   happens correctly but without interleaving Expose events that
+                   deadlock PCR's cross-process expose synchronisation. */
+                if (w->nqueue < 8) {
+                    memcpy(w->queue[w->nqueue], r, 32);
+                    w->nqueue++;
+                }
                 memcpy(w->configure, r, 32);
                 w->have_configure = 1;
-                /* quartz-wm's reparenting generates multiple rounds of ConfigureNotify
-                   and Expose before the dialog's event-mask selection is final.  The
-                   extra events confuse PCR's cross-process expose synchronisation,
-                   which then waits for the ~10s timeout.  Suppress them; one clean
-                   pair is replayed after the initialisation burst. */
-                if (!w->expose_sent) {
-                    if (trace_req) fprintf(stderr, "x8proxy: suppressed early configure for dialog %#x\n", w->id);
-                    return;
-                }
+                if (trace_req) fprintf(stderr, "x8proxy: queued configure %d for dialog %#x\n", w->nqueue, w->id);
+                return;
             }
         }
         if ((r[0] & 0x7f) == 12 && len >= 32) {   /* Expose */
             winstate_t *w = winstate_get(c, r32(c, r + 4), 0);
             if (w && w->focus_hints_sent && !w->expose_sent) {
-                /* quartz-wm's reparenting generates multiple rounds of Expose
-                   before the dialog's event-mask selection is final.  The extra
-                   events overwrite PCR's single shared-memory expose slot,
-                   deadlocking the synchronisation until the ~10s timeout.
-                   Suppress them; one clean expose is replayed after the
-                   initialisation burst. */
+                /* Suppress early Expose events; one clean expose is replayed
+                   after the queued ConfigureNotify events are delivered. */
                 if (trace_req) fprintf(stderr, "x8proxy: suppressed early expose for dialog %#x\n", w->id);
                 return;
             }
