@@ -92,8 +92,6 @@ Startup switches are single letters given together without a dash, for example `
 
 Log on with a local workstation account, open the Network Initialization Utility from the desktop menu and initialize the first Clearinghouse.  This takes about 20 minutes; when the sheet turns read-only, quit and start GlobalView again.
 
-*(TODO: correct installation of SDS based on "Do not select more than one local printing option. Also, local printing cannot be co-resident with a different Shared Document Services printer option")*
-
 ### Networking
 
 `xnskernel` connects GlobalView's XNS stack to one of three networks, chosen in `xnskernel.cfg` under your GlobalView installation directory (`~/GlobalView` by default). The installer writes this file with the defaults and an upgrade keeps yours:
@@ -101,8 +99,6 @@ Log on with a local workstation account, open the Network Initialization Utility
 - `pcap` (the default): raw Ethernet on a host interface through libpcap (Npcap is the same interface). XNS frames (Ethernet type 0x0600) are captured from and sent on the interface, so GlobalView talks to real XNS machines and to other GVX instances on the same Ethernet.
 - `nethub`: a [NetHub](https://github.com/devhawala/dodo) virtual Ethernet over TCP.
 - `local`: a directory-backed network between GVX instances on the same machine.
-
-*(TODO: NetHub by default, and host NetHub from this port (and connect to it at the same time) when [NetHub] server = true)*
 
 ```
 network_backend = pcap      ; or nethub, or local
@@ -136,8 +132,6 @@ To set it up:
 6. From the root of the folder and all the subfolders, copy all the files (except the YMTRANS.TBL's) into the FNT dir.
 7. Click "Save Directory" and wait for "Font processing completed." on the Printing System Administration window.
 8. You may now print documents to the emulated LJ3, they will be saved to the desktop as PDFs and the system printer dialog will open! You may also customize the paper size from Printer Media tab of Printing System Administration.
-
-(TODO: find a color printing option for an Interpress Local Printer, so far nothing...)
 
 ### Keyboard
 
