@@ -100,15 +100,17 @@ def build(img, out, name='module'):
         if r.returncode:
             raise RuntimeError(r.stdout + r.stderr)
         srcs = sorted(f for f in os.listdir(gen) if f.endswith('.c'))
-        objs = []
-        for c in srcs:
+        def compile_one(c):
             o = os.path.join(work, c[:-2] + '.o')
             r = subprocess.run(hostcc.launcher() + [CC, '-O2', '-g0', '-fPIC', '-fvisibility=hidden', '-fno-strict-aliasing', '-fwrapv',
                                 '-w', '-fno-stack-protector', '-fomit-frame-pointer', '-I', RT, '-I', gen,
                                 '-c', os.path.join(gen, c), '-o', o], capture_output=True, text=True)
             if r.returncode:
                 raise RuntimeError(r.stdout + r.stderr)
-            objs.append(o)
+            return o
+        jobs = int(os.environ.get('MODPORT_JOBS', str(min(4, os.cpu_count() or 1))))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+            objs = list(ex.map(compile_one, srcs))
         tmp = out + f'.tmp{os.getpid()}'
         r = subprocess.run([CC] + hostcc.module_ldflags() + ['-o', tmp] + objs, capture_output=True, text=True)
         if r.returncode:
