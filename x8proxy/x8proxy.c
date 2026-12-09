@@ -1063,6 +1063,9 @@ static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
     if (trace_req) {
         if (r[0] == 0) fprintf(stderr, "x8proxy: %9.3f error %u seq %u major %u value %#x\n", trace_now(), r[1], seq, r[10], r32(c, r + 4));
         else if (r[0] == 1) fprintf(stderr, "x8proxy: %9.3f reply seq %u len %zu\n", trace_now(), seq, len);
+        else if ((r[0] & 0x7f) == 4 || (r[0] & 0x7f) == 5)
+            fprintf(stderr, "x8proxy: %9.3f event %u%s seq %u time %#x root %#x evwin %#x child %#x\n", trace_now(), r[0] & 0x7f,
+                     (r[0] & 0x80) ? " (sent)" : "", seq, r32(c, r + 4), r32(c, r + 8), r32(c, r + 12), r32(c, r + 16));
         else fprintf(stderr, "x8proxy: %9.3f event %u%s seq %u win %#x %#x\n", trace_now(), r[0] & 0x7f,
                      (r[0] & 0x80) ? " (sent)" : "", seq, r32(c, r + 4), r32(c, r + 8));
     }
@@ -1097,6 +1100,12 @@ static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
         if ((r[0] & 0x7f) == 12 && len >= 32) {   /* Expose */
             winstate_t *w = winstate_get(c, r32(c, r + 4), 0);
             if (w && w->focus_hints_sent && !w->expose_sent) {
+                /* quartz-wm's reparenting generates multiple rounds of Expose
+                   before the dialog's event-mask selection is final.  The extra
+                   events overwrite PCR's single shared-memory expose slot,
+                   deadlocking the synchronisation until the ~10s timeout.
+                   Suppress them; one clean expose is replayed after the
+                   initialisation burst. */
                 if (trace_req) fprintf(stderr, "x8proxy: suppressed early expose for dialog %#x\n", w->id);
                 return;
             }
