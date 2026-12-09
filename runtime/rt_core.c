@@ -222,7 +222,7 @@ void rt_split_done(uint32_t ga)
  * file's bytes shifted to the position they have in the guest's host page, and map
  * that backing MAP_SHARED in every process.  Writes are written back to the original
  * file by msync, munmap and exit. */
-static struct { uint32_t a, len; int fd, bfd; off_t off; } emu_sh[64];
+static struct { uint32_t a, len; int fd, bfd; off_t off; unsigned long long dev, ino; } emu_sh[64];
 
 static int emu_shared_record(uint32_t a, uint32_t len, int fd, off_t off)
 {
@@ -238,8 +238,11 @@ static int emu_shared_record(uint32_t a, uint32_t len, int fd, off_t off)
             if (d < 0) { rt_log("shared file mapping at %08x: %s", a, strerror(errno)); return -1; }
             struct stat st;
             uint32_t n = len;
-            if (fstat(d, &st) == 0 && (off_t)st.st_size - off < (off_t)n) n = st.st_size > off ? (uint32_t)(st.st_size - off) : 0;
+            int have_st = fstat(d, &st) == 0;
+            if (have_st && (off_t)st.st_size - off < (off_t)n) n = st.st_size > off ? (uint32_t)(st.st_size - off) : 0;
             emu_sh[i].a = a; emu_sh[i].len = n; emu_sh[i].fd = d; emu_sh[i].bfd = -1; emu_sh[i].off = off;
+            emu_sh[i].dev = have_st ? (unsigned long long)st.st_dev : 0;
+            emu_sh[i].ino = have_st ? (unsigned long long)st.st_ino : 0;
             if (!n) { close(d); emu_sh[i].len = 0; }
             return i;
         }
@@ -328,11 +331,10 @@ static int emu_shared_add(uint32_t a, uint32_t len, int fd, off_t off)
     return 0;
 }
 
-static int emu_same_file(int fd, int i)
+static int emu_same_file(const struct stat *st, int i)
 {
-    struct stat a, b;
-    return fstat(fd, &a) == 0 && fstat(emu_sh[i].fd, &b) == 0 &&
-           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    return emu_sh[i].dev == (unsigned long long)st->st_dev &&
+           emu_sh[i].ino == (unsigned long long)st->st_ino;
 }
 
 /* The backing file is only a shifted copy of the real file, so ordinary reads
@@ -341,8 +343,10 @@ static int emu_same_file(int fd, int i)
  * force the overlapping backing store back before such reads. */
 void rt_shared_before_read(int fd)
 {
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return;
     for (int i = 0; i < 64; i++) {
-        if (!emu_sh[i].len || !emu_same_file(fd, i) || !rt_is_mapped(emu_sh[i].a, emu_sh[i].len)) continue;
+        if (!emu_sh[i].len || !emu_same_file(&st, i) || !rt_is_mapped(emu_sh[i].a, emu_sh[i].len)) continue;
         if (pwrite(emu_sh[i].fd, G2H(emu_sh[i].a), emu_sh[i].len, emu_sh[i].off) != (ssize_t)emu_sh[i].len)
             rt_log("shared file mapping at %08x: write-back failed: %s", emu_sh[i].a, strerror(errno));
     }
@@ -352,9 +356,10 @@ void rt_shared_before_read(int fd)
  * the mapping cannot observe the stale shifted copy. */
 void rt_shared_after_write(int fd, off_t pos, const void *buf, size_t len)
 {
-    if (pos < 0) return;
+    struct stat st;
+    if (pos < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return;
     for (int i = 0; i < 64; i++) {
-        if (!emu_sh[i].len || !emu_same_file(fd, i) || !rt_is_mapped(emu_sh[i].a, emu_sh[i].len)) continue;
+        if (!emu_sh[i].len || !emu_same_file(&st, i) || !rt_is_mapped(emu_sh[i].a, emu_sh[i].len)) continue;
         uint64_t lo = (uint64_t)pos, hi = lo + len;
         uint64_t mlo = (uint64_t)emu_sh[i].off, mhi = mlo + emu_sh[i].len;
         if (hi <= mlo || lo >= mhi) continue;
