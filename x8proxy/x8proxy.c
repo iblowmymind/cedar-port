@@ -15,8 +15,9 @@
  *   - colormaps live in the proxy (256 cells each): CreateColormap, AllocColor,
  *     AllocNamedColor, AllocColorCells, StoreColors, QueryColors... are answered here.
  *     A request handled locally is sent on as a harmless request with the same reply
- *     shape (NoOperation, or GetInputFocus when a reply is due), so sequence numbers stay
- *     aligned, and its reply is replaced by the proxy's;
+ *     shape (NoOperation, or GetInputFocus when a reply is due), so their sequence
+ *     numbers normally stay aligned, and its reply is replaced by the proxy's (the rare
+ *     extra upstream request of the quartz-wm workaround below is mapped back);
  *   - pixel values in window attributes and GCs become the TrueColor pixel of the cell's
  *     colour; GXxor is drawn as GXequiv (white being all ones on the server), so XOR
  *     carets, highlights and copies still swap black and white; plane masks become all-ones;
@@ -125,7 +126,9 @@ typedef struct conn {
     int msb;                 /* client byte order is MSB first */
     int setup_done_c, setup_done_s;
     buf_t cin, sin, cout, sout;
-    uint16_t seq;            /* sequence number of the last request forwarded */
+    uint16_t seq;            /* sequence number of the last client request */
+    uint16_t useq;           /* sequence number of the last request sent upstream */
+    uint16_t *seqmap;        /* upstream sequence number -> client sequence number */
     pend_t *pend, **pendtail;
     cmap_t *cmaps;
     gcst_t *gcs;
@@ -170,6 +173,17 @@ static void w32(conn_t *c, uint8_t *p, uint32_t v)
 {
     if (c->msb) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
     else { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+}
+
+/* Most client requests produce exactly one upstream request.  The quartz-wm
+   transient workaround below adds a rare extra one, so keep an upstream-to-client
+   sequence map for the replies, errors and events coming back.  Mapping an extra
+   request to the client request it follows is enough: it has no reply of its own,
+   and an event sequence number only names the most recently processed request. */
+static void note_upstream_request(conn_t *c)
+{
+    c->useq++;
+    if (c->seqmap) c->seqmap[c->useq] = c->seq;
 }
 
 /* ------------------------------------------------------------------ quartz-wm */
@@ -264,13 +278,22 @@ static void init_quartz_compat(void)
    utility windows are always click-through, which is the behavior GlobalView's
    small fixed-size transient dialogs need; marking them as utility also keeps
    their frame small and non-resizable.  Set the type before quartz-wm first
-   manages the window (it does not reread _NET_WM_WINDOW_TYPE later). */
-static void quartz_mark_transient(uint32_t win)
+   manages the window (it does not reread _NET_WM_WINDOW_TYPE later).  Insert the
+   property change into the proxied request stream itself: an independent upstream
+   connection races CreateWindow/MapWindow, making the marking unreliable. */
+static void quartz_mark_transient(conn_t *c, uint32_t win)
 {
-    if (!quartz_wm || !wm_dpy || !a_net_wm_window_type || !a_net_wm_window_type_utility) return;
-    XChangeProperty(wm_dpy, win, a_net_wm_window_type, XA_ATOM, 32, PropModeReplace,
-                    (unsigned char *)&a_net_wm_window_type_utility, 1);
-    XFlush(wm_dpy);
+    if (!quartz_wm || !a_net_wm_window_type || !a_net_wm_window_type_utility) return;
+    uint8_t r[28] = {18, PropModeReplace};
+    w16(c, r + 2, sizeof r / 4);
+    w32(c, r + 4, win);
+    w32(c, r + 8, a_net_wm_window_type);
+    w32(c, r + 12, XA_ATOM);
+    r[16] = 32;
+    w32(c, r + 20, 1);
+    w32(c, r + 24, a_net_wm_window_type_utility);
+    bput(&c->sout, r, sizeof r);
+    note_upstream_request(c);
 }
 
 /* ------------------------------------------------------------------ colours */
@@ -557,6 +580,7 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
 {
     uint8_t op = q[0];
     c->seq++;
+    note_upstream_request(c);
     if (trace_req) {
         /* drawing requests carry the GC at +8 (+12 for CopyArea/CopyPlane) */
         uint32_t gcid = (op >= 64 && op <= 77) ? r32(c, q + 8) : (op == 62 || op == 63) ? r32(c, q + 12) : 0;
@@ -611,8 +635,11 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
 
     switch (op) {
     case 18:   /* ChangeProperty */
-        if (len >= 12 && r32(c, q + 8) == a_wm_transient_for)
-            quartz_mark_transient(r32(c, q + 4));
+        if (len >= 12 && r32(c, q + 8) == a_wm_transient_for) {
+            bput(&c->sout, q, len);
+            quartz_mark_transient(c, r32(c, q + 4));
+            return;
+        }
         break;
     case 1: {   /* CreateWindow */
         if (q[1] == 8) q[1] = 0;
@@ -860,7 +887,9 @@ static void fix_getimage(conn_t *c, pend_t *p, uint8_t *r, size_t len, buf_t *ou
 
 static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
 {
-    uint16_t seq = r16(c, r + 2);
+    uint16_t useq = r16(c, r + 2);
+    uint16_t seq = c->seqmap ? c->seqmap[useq] : useq;
+    w16(c, r + 2, seq);
     if (trace_req) {
         if (r[0] == 0) fprintf(stderr, "x8proxy: %9.3f error %u seq %u major %u value %#x\n", trace_now(), r[1], seq, r[10], r32(c, r + 4));
         else if (r[0] == 1) fprintf(stderr, "x8proxy: %9.3f reply seq %u len %zu\n", trace_now(), seq, len);
@@ -1075,6 +1104,7 @@ static void conn_close(conn_t *c)
     while (c->gcs) { gcst_t *g = c->gcs; c->gcs = g->next; free(g); }
     while (c->pend) { pend_t *p = c->pend; c->pend = p->next; free(p->local); free(p); }
     free(c->cin.p); free(c->sin.p); free(c->cout.p); free(c->sout.p);
+    free(c->seqmap);
     free(c);
     logf_("client gone");
 }
@@ -1263,6 +1293,7 @@ int main(int argc, char **argv)
             int fd = accept(lfd, NULL, NULL);
             if (fd >= 0) {
                 conn_t *c = calloc(1, sizeof *c);
+                c->seqmap = calloc(65536, sizeof *c->seqmap);
                 c->cfd = fd; c->sfd = -1;
                 c->pendtail = &c->pend;
                 c->next = conns; conns = c;
