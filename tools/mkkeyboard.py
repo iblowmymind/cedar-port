@@ -161,10 +161,11 @@ MODERN_UNASSIGNED = {
 }
 
 
-# The soft-key strip follows the Type 5 layout: F1-F4/F5-F8/F9-F12.
-# TF11/TF12 are unassigned, so the last two positions are OPEN/PROPS.
-MODERN_SOFTKEY_TRIGGERS = [f'TF{i}' for i in range(1, 11)] + ['LF7', 'LF3']
-MODERN_SOFTKEY_GAPS = [9, 9, 9, 9, 17, 9, 9, 9, 17, 9, 9, 9]
+# GVX reserves the first NumberOfUnused soft-key slots for fixed keys and
+# starts application labels after them.  Put OPEN/PROPS in those fixed slots;
+# the ten TF slots then line up with their displayed labels and click triggers.
+MODERN_SOFTKEY_TRIGGERS = ['LF7', 'LF3'] + [f'TF{i}' for i in range(1, 11)]
+MODERN_SOFTKEY_GAPS = [9, 9, 17, 9, 9, 9, 17, 9, 9, 9, 17, 9]
 
 
 def modern_softkey_section():
