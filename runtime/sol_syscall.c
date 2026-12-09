@@ -630,6 +630,55 @@ static const char *case_alias(const char *hp, char *buf, size_t n)
     return hp;
 }
 
+/* Case-insensitive lookup for file-systems that are case-insensitive to their
+   clients (notably the Cedar CD's hsfs mount).  Enabled explicitly because the
+   File Service also knows genuinely case-sensitive Unix trees. */
+static const char *casefold_path(const char *hp, char *buf, size_t n)
+{
+    static int enabled = -1;
+    if (enabled < 0) enabled = getenv("GVX_CASEFOLD") != 0;
+    if (!enabled) return hp;
+    struct stat st;
+    if (lstat(hp, &st) == 0) return hp;
+    char cur[PATH_MAX] = "";
+    if (hp[0] == '/') strcpy(cur, "/");
+    const char *q = hp;
+    int any = 0;
+    while (*q) {
+        while (*q == '/') q++;
+        if (!*q) break;
+        const char *e = strchr(q, '/');
+        size_t l = e ? (size_t)(e - q) : strlen(q);
+        size_t cl = strlen(cur), base = cl;
+        if (cl + 1 + l >= sizeof cur) return hp;
+        if (cl && cur[cl - 1] != '/') cur[cl++] = '/';
+        memcpy(cur + cl, q, l);
+        cur[cl + l] = 0;
+        if (lstat(cur, &st) == 0) { q += l; continue; }
+        cur[base] = 0;
+        const char *dirn = cur[0] ? cur : ".";
+        DIR *d = opendir(dirn);
+        if (!d) return hp;
+        struct dirent *de;
+        const char *hit = 0;
+        while ((de = readdir(d)))
+            if (strlen(de->d_name) == l && !strncasecmp(de->d_name, q, l)) { hit = de->d_name; break; }
+        if (!hit) { closedir(d); return hp; }
+        char name[256];
+        snprintf(name, sizeof name, "%s", hit);
+        closedir(d);
+        cl = strlen(cur);
+        if (cl && cur[cl - 1] != '/') cur[cl++] = '/';
+        memcpy(cur + cl, name, l);
+        cur[cl + l] = 0;
+        any = 1;
+        q += l;
+    }
+    if (!any) return hp;
+    snprintf(buf, n, "%s", cur);
+    return buf;
+}
+
 /* a Solaris path (host string) -> the host path to use */
 const char *rt_hpath(const char *p, char *buf, size_t n)
 {
@@ -664,7 +713,7 @@ const char *rt_hpath(const char *p, char *buf, size_t n)
             }
         }
     }
-    return case_alias(overlay(p, buf, n), buf, n);
+    return casefold_path(case_alias(overlay(p, buf, n), buf, n), buf, n);
 }
 
 const char *rt_path(uint32_t gp, char *buf, size_t n) { return rt_hpath(gstr(gp), buf, n); }
@@ -2115,6 +2164,11 @@ restart:
         }
         case 0x8004667e: { int v = LD32(arg); CHK(ioctl(fd, FIONBIO, &v)); }
         case 0x8004667d: { int v = LD32(arg); CHK(ioctl(fd, FIOASYNC, &v)); }
+        case 0x40047307: {  /* SIOCATMARK */
+            int v;
+            if (ioctl(fd, SIOCATMARK, &v) < 0) goto err;
+            RET(v);
+        }
         case 0x8004667c: case 0x80047308: {  /* FIOSETOWN / SIOCSPGRP */
             int v = LD32(arg);
             CHK(fcntl(fd, F_SETOWN, v));

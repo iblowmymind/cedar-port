@@ -83,6 +83,17 @@ SYSW(setgid, 46) SYSW(alarm, 27) SYSW(sync, 36) SYSW(fcntl, 62) SYSW(getrlimit, 
 SYSW(sysinfo, 139) SYSW(getgroups, 92) SYSW(setgroups, 91) SYSW(profil, 44) SYSW(execve, 59)
 SYSW(lchown, 130) SYSW(sigaction, 98) SYSW(sigprocmask, 95)
 
+uint32_t sol_sigsuspend(CPU *C, uint32_t maskp, uint32_t *redirect);
+static uint32_t t_sigsuspend(CPU *C)
+{
+    uint32_t rd = 0, ret = C->w[7] + 8;
+    C->pc = C->w[7] + 4;
+    int e = sol_sigsuspend(C, A(0), &rd);
+    if (rd) return rd;
+    set_gerrno(e);
+    C->w[0] = (uint32_t)-1;
+    return ret;
+}
 static uint32_t t_getppid(CPU *C) { uint32_t r1, pc = C->w[7] + 8; sysc(C, 20, &r1); C->w[0] = r1; return pc; }
 static uint32_t t_geteuid(CPU *C) { uint32_t r1, pc = C->w[7] + 8; sysc(C, 24, &r1); C->w[0] = r1; return pc; }
 static uint32_t t_getegid(CPU *C) { uint32_t r1, pc = C->w[7] + 8; sysc(C, 47, &r1); C->w[0] = r1; return pc; }
@@ -278,7 +289,9 @@ uint32_t rt_gmalloc(uint32_t n)
     uint32_t sz = k < 32 ? 16u << k : ((n + 8 + 4095) & ~4095u);
     if (heap_cur + sz > heap_end) {
         uint32_t chunk = sz > (16u << 20) ? sz : (16u << 20);
-        uint32_t a = rt_find_free(chunk, 0xe0000000u, 1 << 16);
+        /* Solaris malloc memory is in the positive signed 32-bit range; PPCR checks
+           some pointers with signed branches and treats high memory as an error. */
+        uint32_t a = rt_find_free(chunk, 0x80000000u, 1 << 16);
         if (!a || rt_map_fixed(a, chunk, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == (void *)-1)
             return 0;
         heap_cur = a; heap_end = a + chunk;
@@ -750,6 +763,7 @@ static uint32_t t_tzset(CPU *C)
     RETURN(0);
 }
 static uint32_t t_mktime(CPU *C) { struct tm t; get_tm(A(0), &t); time_t r = mktime(&t); put_tm(A(0), &t); RETURN(r); }
+static uint32_t t_clock(CPU *C) { RETURN((uint32_t)clock()); }
 
 /* ------------------------------------------------------------------ users / hosts */
 static uint32_t pw_buf, gr_buf, he_buf;
@@ -1494,8 +1508,64 @@ static uint32_t t__write(CPU *C) { ssize_t r = write(SA(0), G2H(A(1)), A(2)); if
 static uint32_t t_memmove(CPU *C) { if (A(2)) memmove(G2H(A(0)), G2H(A(1)), A(2)); RETURN(A(0)); }
 static uint32_t t_authdes_create(CPU *C) { RETURN(0); }
 static uint32_t t_xdrmem_create(CPU *C) { memset(G2H(A(0)), 0, 24); RETURN(0); }
-static uint32_t t_dlopen(CPU *C) { RETURN(0); }
-static uint32_t t_dlsym(CPU *C) { RETURN(0); }
+static uint32_t t_dlopen(CPU *C)
+{
+    /* PPCR uses dlopen on already-loaded guest ELF objects as a handle for its
+       incremental-loader bookkeeping; the translated executable itself is already
+       resident, so a nonzero cookie is sufficient for the base export path. */
+    static uint32_t next_handle = 0x44000000;
+    RETURN(next_handle += 0x1000);
+}
+extern const uint32_t rt_nsym;
+extern const struct rt_sym rt_syms[];
+extern const uint32_t rt_nimp;
+extern const struct rt_imp { uint32_t pc; const char *name; } rt_imps[];
+rt_thunk_fn rt_find_libc_thunk(const char *name);
+
+static int symeq(const char *a, const char *b)
+{
+    if (!strcmp(a, b)) return 1;
+    /* SunOS a.out and ELF practice differ in the leading underscore. */
+    if (a[0] == '_' && !strcmp(a + 1, b)) return 1;
+    if (a[0] != '_' && !strcmp(b + (b[0] == '_'), a)) return 1;
+    return 0;
+}
+
+static uint32_t t_dlsym(CPU *C)
+{
+    const char *name = A(1) ? gstr(A(1)) : "";
+    for (uint32_t i = 0; i < rt_nsym; i++)
+        if (rt_syms[i].name && symeq(rt_syms[i].name, name)) RETURN(rt_syms[i].pc);
+    for (uint32_t i = 0; i < rt_nimp; i++)
+        if (rt_imps[i].name && symeq(rt_imps[i].name, name)) RETURN(rt_imps[i].pc);
+    /* PPCR asks dlsym for libc/compiler-support routines that its own executable
+       never imported.  Give those routines private synthetic PLT addresses. */
+    const char *tn = name;
+    rt_thunk_fn th = rt_find_libc_thunk(tn);
+    if (!th && name[0] == '_') {
+        if (!strncmp(name, "_f", 2)) {   /* a.out _ftou is libc __ftou */
+            char b[64]; snprintf(b, sizeof b, "_%s", name);
+            th = rt_find_libc_thunk(b);
+        }
+        if (!th) th = rt_find_libc_thunk(name + 1);
+    }
+    if (!th && name[0] != '_') {
+        char b[64]; snprintf(b, sizeof b, "_%s", name);
+        th = rt_find_libc_thunk(b);
+    }
+    if (th) {
+        static uint32_t next_syn;
+        if (!next_syn) next_syn = rt_nimp ? rt_imps[0].pc + 4 : 0x3000;
+        uint32_t pc = next_syn;
+        next_syn += 12;
+        rt_add_import(pc, th);
+        if (rt_trace & TR_THUNKS) rt_log("dlsym(%s) = synthetic %x", name, pc);
+        RETURN(pc);
+    }
+    if (rt_trace & TR_THUNKS) rt_log("dlsym(%s): not found", name);
+    RETURN(0);
+}
+static uint32_t t_dlclose(CPU *C) { RETURN(0); }
 static uint32_t t_dlerror(CPU *C)
 {
     static uint32_t msg;
@@ -2279,16 +2349,16 @@ static const struct lthunk lthunks[] = {
     T(open), T(poll), T(read), T(readlink), T(rename), T(rmdir), T(stat), T(statvfs), T(symlink), T(umask),
     T(unlink), T(utime), T(write), T(kill), T(getpid), T(getuid), T(getgid), T(setuid), T(setgid), T(alarm),
     T(sync), T(fcntl), T(getrlimit), T(setrlimit), T(sysinfo), T(getgroups), T(setgroups), T(profil), T(execve),
-    T(lchown), T(sigaction), T(sigprocmask), T(getppid), T(geteuid), T(getegid), T(fsync), T(pipe), T(fork),
+    T(lchown), T(sigaction), T(sigprocmask), T(sigsuspend), T(getppid), T(geteuid), T(getegid), T(fsync), T(pipe), T(fork),
     T(dup2), T(mmap), T(msync), T(setpgrp), T(getpgid), T(seteuid), T(setegid), T(truncate), T(ftruncate),
     T(lockf), T(getcwd), T(time), T(gettimeofday), T(settimeofday), T(adjtime), T(sleep), T(mount), T(umount),
     T(ttyname), T(sysconf), T(wait), T(waitpid), T(select), T(malloc), T(calloc), T(free), T(realloc),
     T(strlen), T(strcpy), T(strncpy), T(strcat), T(strncat), T(strcmp), T(strncmp), T(strcasecmp), T(strchr),
     T(strrchr), T(strpbrk), T(strstr), T(strdup), T(strtok), T(memcpy), T(memset), T(memcmp), T(bcopy), T(bzero),
-    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(dlopen), T(dlsym), T(dlerror), T(uname), T(tempnam), T(tmpnam), T(_cleanup), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
+    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(dlopen), T(dlsym), T(dlclose), T(dlerror), T(uname), T(tempnam), T(tmpnam), T(_cleanup), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
     T(fgets), T(fputs), T(puts), T(fputc), T(fgetc), T(fread), T(fwrite), T(fseek), T(ftell), T(fileno),
     T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime), T(tzset),
-    T(asctime), T(ctime), T(mktime), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),
+    T(asctime), T(ctime), T(mktime), T(clock), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),
     T(gethostbyaddr), T(getservbyname), T(execv), T(execl), T(system), T(signal), T(sigrelse), T(setitimer),
     T(abort), T(XOpenDisplay), T(XCloseDisplay), T(XrmInitialize), T(XrmGetFileDatabase), T(XrmMergeDatabases),
     T(XrmGetResource), T(XrmParseCommand), T(XDefaultScreenOfDisplay), T(XCreateSimpleWindow),

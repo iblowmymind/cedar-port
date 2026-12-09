@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# run-cedarcd.sh [CD-TREE]: translate and run the CSL-93-16 Cedar CD environment.
+# CD-TREE is the output of tools/fetch_cedarcd.py (default: build/.work/csl-93-16-cdrom).
+set -e
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+CD=${1:-$REPO/build/.work/csl-93-16-cdrom}
+[ $# -gt 0 ] && shift
+if [ -d "$CD/cedar" ]; then XC=$CD/cedar; else XC=$CD/Cedar; fi
+PKG=$XC/cdpackage/solaris2
+[ -x "$PKG/xrpcr" ] || [ -f "$PKG/xrpcr" ] || { echo "run-cedarcd: no Cedar tree at $CD" >&2; exit 2; }
+chmod +x "$PKG/xrpcr" "$PKG/x11v" "$PKG"/exec/* 2>/dev/null || true
+
+BUILD=$REPO/build/.work/cedar-build
+mkdir -p "$BUILD" "$REPO/build/.work/cedar-modcache"
+python3 "$REPO/translator/build.py" "$PKG/xrpcr" "$BUILD/xrpcr" --work "$BUILD/xrpcr.build" --jobs "${JOBS:-4}" --cc "${CC:-cc}"
+
+# Cedar speaks TCP X11 (port 6000+display) and expects Sun's MSBFirst bitmaps.
+# x8proxy presents an 8-bit PseudoColor, MSBFirst display on top of the real server;
+# xtcpproxy gives that Unix-socket display the TCP endpoint Cedar wants.  Set
+# CEDAR_DIRECT_X=1 to bypass x8proxy (useful only for debugging: modern servers are LSBFirst).
+REALDISPLAY=${CEDAR_REAL_DISPLAY:-${DISPLAY:-:0}}
+if [ -z "${CEDAR_DIRECT_X:-}" ]; then
+    X8N=${CEDAR_X8DISPLAY:-20}
+    X8P=$BUILD/x8proxy
+    if [ ! -x "$X8P" ] || [ "$REPO/x8proxy/x8proxy.c" -nt "$X8P" ]; then
+        XF="$(python3 "$REPO/tools/hostcc.py" x11) $(python3 "$REPO/tools/hostcc.py" xau)"
+        ${CC:-cc} -O2 -o "$X8P" "$REPO/x8proxy/x8proxy.c" $XF
+    fi
+    XSOCK=/tmp/.X11-unix/X$X8N
+    if ! python3 - "$XSOCK" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+sys.exit(0 if s.connect_ex(sys.argv[1]) == 0 else 1)
+PY
+    then
+        rm -f "$XSOCK"
+        "$X8P" -display "$REALDISPLAY" -n "$X8N" >/tmp/.cedar-x8proxy.$X8N.out 2>/tmp/.cedar-x8proxy.$X8N.log &
+        for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$XSOCK" ] && break; sleep 0.2; done
+    fi
+    XPORT=$((6000 + X8N))
+    if ! python3 - "$XPORT" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket()
+sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)
+PY
+    then
+        python3 "$REPO/tools/xtcpproxy.py" "$XPORT" "$XSOCK" >/dev/null 2>&1 &
+    fi
+    export DISPLAY=:$X8N
+fi
+
+# Cedar 10.1 has 512 icon slots.  Very large modern displays make rows*columns
+# exceed that fixed table and ViewerOps raises BoundsFault while opening icons.
+if command -v xrandr >/dev/null 2>&1; then
+    eval "$(xrandr -display "$REALDISPLAY" 2>/dev/null | awk '/^Screen 0:/ {for(i=1;i<=NF;i++) {if($i=="current"){print "CW="$(i+1)" CH="$(i+3); exit}}}')"
+    CW=${CW//[^0-9]/}; CH=${CH//[^0-9]/}
+    if [ -n "${CW:-}" ] && [ $(( ((CH-16)/68) * ((CW+4)/68) )) -gt 512 ]; then
+        echo "run-cedarcd: ${CW}x${CH} is too large for Cedar's 512 icon slots; use xrandr to choose 1024x768 (for example)" >&2
+        exit 1
+    fi
+fi
+
+cd "$PKG"
+export XeroxCedar=$XC
+export GVX_MODCACHE=${GVX_MODCACHE:-$REPO/build/.work/cedar-modcache}
+export GVX_MODPORT=${GVX_MODPORT:-$REPO/tools/modport.py}
+export GVX_CASEFOLD=1
+# argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
+exec -a ./xrpcr "$BUILD/xrpcr" -vp "${CEDAR_VP:-2}" -noexec -initial_command "@ ../common/x11v.pcr" "$@"

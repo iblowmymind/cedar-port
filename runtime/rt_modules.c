@@ -17,6 +17,7 @@
 #include "rt.h"
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -261,6 +262,73 @@ gfn rt_dyn_lookup(uint32_t pc)
     return f;
 }
 
+
+/* ------------------------------------------------------------------ PPCR SunOS a.out loader (Cedar) */
+extern const uint32_t rt_nsym;
+extern const struct rt_sym rt_syms[];
+extern const uint32_t rt_nimp;
+extern const struct rt_imp { uint32_t pc; const char *name; } rt_imps[];
+static char aout_load_path[4096];
+
+static uint32_t sym_addr(const char *name)
+{
+    for (uint32_t i = 0; i < rt_nsym; i++) if (!strcmp(rt_syms[i].name, name)) return rt_syms[i].pc;
+    return 0;
+}
+
+/* At PCR_ILRdrADotOutImpl_Load entry, o1 is the data-source object; +4 is its full pathname. */
+void rt_hook_aout_load_entry(CPU *C, uint32_t pc)
+{
+    (void)pc;
+    uint32_t ds = C->w[1];
+    aout_load_path[0] = 0;
+    if (!ds || !rt_is_mapped(ds, 8)) return;
+    uint32_t p = LD32(ds + 4);
+    if (!p || !rt_is_mapped(p, 1)) return;
+    snprintf(aout_load_path, sizeof aout_load_path, "%s", (const char *)G2H(p));
+}
+
+/* At the continuation of the ProcessRelocs call in PCR_ILRdrADotOutImpl_Load.
+   PCR_ILRdrADotOutImpl_dataPtr still names the reader's current a.out state:
+     +0x0c a.out header copy (text size +0x10, data +0x14, bss +0x18)
+     +0x34/+0x3c/+0x44 text/data/bss LoadedSegment objects, whose +0x1c is the base
+     (exactly the base ProcessReloc itself uses). */
+void rt_hook_aout_loaded(CPU *C, uint32_t pc)
+{
+    (void)C; (void)pc;
+    uint32_t dp = sym_addr("PCR_ILRdrADotOutImpl_dataPtr");
+    if (!dp || !rt_is_mapped(dp, 4)) return;
+    uint32_t aod = LD32(dp);
+    if (!aod || !rt_is_mapped(aod, 0x50) || LD32(aod + 0xc) != 0x01030107u) return;
+    uint32_t tsz = LD32(aod + 0x10), dsz = LD32(aod + 0x14), bsz = LD32(aod + 0x18);
+    uint32_t tseg = LD32(aod + 0x34), dseg = LD32(aod + 0x3c), bseg = LD32(aod + 0x44);
+    if (!tseg || !dseg || !rt_is_mapped(tseg, 0x20) || !rt_is_mapped(dseg, 0x20)) return;
+    uint32_t bases[256] = {0}, sizes[256] = {0};
+    uint8_t ex[256] = {0};
+    bases[1] = LD32(tseg + 0x1c); sizes[1] = tsz; ex[1] = 1;
+    bases[2] = LD32(dseg + 0x1c); sizes[2] = dsz;
+    if (bseg && rt_is_mapped(bseg, 0x20)) bases[3] = LD32(bseg + 0x1c);
+    sizes[3] = bsz;
+    if (!bases[1] || !bases[2]) return;
+    rt_log("aout module relocated: %s text %08x+%x data %08x+%x bss %08x+%x first %08x",
+           aout_load_path[0] ? aout_load_path : "?", bases[1], sizes[1], bases[2], sizes[2],
+           bases[3], sizes[3], rt_is_mapped(bases[1], 4) ? LD32(bases[1]) : 0);
+    if (!aout_load_path[0]) return;
+    char hp[PATH_MAX];
+    const char *hpath = rt_hpath(aout_load_path, hp, sizeof hp);
+    int fd = open(hpath, O_RDONLY);
+    if (fd < 0) { rt_log("aout module load: cannot open %s: %s", hpath, strerror(errno)); return; }
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0) { close(fd); return; }
+    uint8_t *d = malloc(st.st_size);
+    ssize_t got = d ? read(fd, d, st.st_size) : -1;
+    close(fd);
+    if (got != st.st_size) { free(d); return; }
+    const char *bn = strrchr(aout_load_path, '/');
+    rt_module_register_image(d, st.st_size, bases, sizes, ex, 4, bn ? bn + 1 : aout_load_path);
+    free(d);
+}
+
 /* ------------------------------------------------------------------ loader hook */
 /* translate a module that is not in the cache yet (ahead-of-time translation, done once) */
 static int translate_module(const char *elfpath, long off, size_t size, const char *key)
@@ -283,7 +351,7 @@ static int translate_module(const char *elfpath, long off, size_t size, const ch
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); }
         if (rt_logf) dup2(fileno(rt_logf), 2);   /* translator diagnostics go to the runtime log */
         extern char **environ;
-        char *const argv[] = {(char *)tool, (char *)elfpath, o, s, out, NULL};
+        char *const argv[] = {(char *)tool, (char *)"one", (char *)elfpath, o, s, out, NULL};
         execve(tool, argv, environ);
         _exit(127);
     }

@@ -64,6 +64,8 @@ int rt_module_register_image(const uint8_t *img, size_t n, const uint32_t *bases
 const char *rt_mod_symname(uint32_t pc, uint32_t *off, const char **mod);
 void rt_hook_il_loaded(CPU *C, uint32_t pc);
 void rt_hook_lm_checkout(CPU *C, uint32_t pc);
+void rt_hook_aout_load_entry(CPU *C, uint32_t pc);
+void rt_hook_aout_loaded(CPU *C, uint32_t pc);
 void rt_run_until(CPU *C, uint32_t pc, uint32_t stop);
 uint32_t rt_call_guest(CPU *C, uint32_t fn, int nargs, ...);
 void rt_init_cpu(CPU *C);

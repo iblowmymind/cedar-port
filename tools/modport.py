@@ -18,9 +18,11 @@ REPO = os.path.dirname(HERE)
 SPARC2C = os.path.join(REPO, 'translator', 'sparc2c.py')
 RT = os.path.join(REPO, 'runtime')
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(REPO, 'translator'))
 import hostcc
+import aout2elf
 DEFAULT_CACHE = '/opt/XSoft/GVX/native'
-CC = os.environ.get('CC', 'clang')
+CC = os.environ.get('CC') or shutil.which('clang') or 'gcc'
 
 
 def fnv64(b):
@@ -73,8 +75,14 @@ def key_of(img):
     return f'{fnv64(img):016x}-{len(img):x}'
 
 
+def translation_image(img):
+    """Image passed to sparc2c; SunOS a.out modules are first converted to ELF."""
+    return aout2elf.convert(img) if aout2elf.is_aout(img) else img
+
+
 def build(img, out, name='module'):
     """Translate one relocatable image and link OUT (atomically)."""
+    img = translation_image(img)
     # a work directory named after the image: the same compile commands every time (a
     # compiler cache keys on them); one already in use (the same module translated
     # concurrently, or left by a crash) gives way to a private one
@@ -136,7 +144,7 @@ def cmd_one(argv):
     with open(path, 'rb') as f:
         f.seek(off)
         d = f.read(size)
-    n = elf_extent(d)
+    n = len(d) if aout2elf.is_aout(d) else elf_extent(d)
     img = d[:n]
     os.makedirs(os.path.dirname(out), exist_ok=True)
     build(img, out, os.path.basename(path))

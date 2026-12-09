@@ -1116,7 +1116,7 @@ class Translator:
             for e, r in ents:
                 f.write(f'  {{{hx(e)}, F_{r:x}}},\n')
             f.write('};\n')
-            syms = sorted((v, n[0]) for v, n in self.img.names.items())
+            syms = sorted((v, x) for v, names0 in self.img.names.items() for x in names0)
             f.write('static const struct rt_sym mod_syms[] = {\n')
             for v, n in syms:
                 f.write(f'  {{{hx(v)}, {json.dumps(n)}}},\n')
@@ -1161,7 +1161,7 @@ class Translator:
                 f.write(f'  {{{hx(a)}, {sz}u, {json.dumps(n)}}},\n')
             f.write('  {0, 0, 0}};\n')
             # symbol names for diagnostics
-            syms = sorted((v, n[0]) for v, n in self.img.names.items())
+            syms = sorted((v, x) for v, names0 in self.img.names.items() for x in names0)
             f.write(f'const uint32_t rt_nsym = {len(syms)};\n')
             f.write('const struct rt_sym rt_syms[] = {\n')
             for v, n in syms:
@@ -1215,6 +1215,18 @@ def auto_hooks(img, t):
                     else 'rt_hook_lm_checkout_demo'
                 t.hooks[a + 8] = h
                 print(f'  hook {h} at {a + 8:#x}')
+    f, r = syms.get('PCR_ILRdrADotOutImpl_Load'), syms.get('PCR_ILRdrADotOutImpl_ProcessRelocs')
+    if f and r:
+        for a in range(f.value, f.value + f.size, 4):
+            x = t.insn(a)
+            if x is not None and x.kind == 'call' and x.target == r.value:
+                t.hooks[a + 8] = 'rt_hook_aout_loaded'
+                print(f'  hook rt_hook_aout_loaded at {a + 8:#x}')
+    f = syms.get('PCR_ILRdrADotOutImpl_Load')
+    if f:
+        t.hooks[f.value] = 'rt_hook_aout_load_entry'
+        print(f'  hook rt_hook_aout_load_entry at {f.value:#x}')
+
     f, r = syms.get('XR_IncrementalLoadELF'), syms.get('XR_ILElfRelocate')
     if not f or not r:
         return
