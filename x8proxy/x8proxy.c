@@ -113,6 +113,16 @@ typedef struct cmap { uint32_t id; cell_t c[256]; struct cmap *next; } cmap_t;
 typedef struct gcst { uint32_t id; uint32_t func, fg, bg; int mono; struct gcst *next; } gcst_t;
 /* (mono: made for a depth-1 drawable, a bitmap: its pixels are bits, not colours) */
 
+typedef struct winstate {
+    uint32_t id;
+    int transient, fixed, focus_hints_sent, expose_selected, expose_sent;
+    uint32_t return_focus;
+    uint16_t width, height;
+    uint8_t configure[32]; int have_configure;
+    uint8_t *hints; size_t nhints;
+    struct winstate *next;
+} winstate_t;
+
 enum { RP_NONE, RP_GEOMETRY, RP_GETIMAGE, RP_QUERYEXT, RP_LOCAL, RP_ALLOCNAMED, RP_STORENAMED, RP_WINATTR, RP_BITREV };
 typedef struct pend {
     uint16_t seq; int kind;
@@ -139,12 +149,16 @@ typedef struct conn {
     int img_msb;             /* server image byte order */
     int bits_lsb;            /* the server's bitmap bit order is LSBFirst (the client is shown MSBFirst) */
     int big_ok;
+    winstate_t *winstates;
+    uint32_t focus_win;        /* last top-level window seen in a FocusIn event */
     idset_t toplevel;          /* window id -> nonzero for a root child */
     idset_t mapped;            /* window id -> nonzero while mapped */
     uint32_t last_map_win;     /* most recently mapped top-level window */
     uint64_t last_map_ms;
     uint32_t raise_win;        /* replacement to raise once quartz-wm has finished unmapping its predecessor */
     uint64_t raise_due_ms;
+    uint32_t expose_win;       /* corrected dialog due a replayed expose */
+    uint64_t expose_due_ms;
     struct conn *next;
 } conn_t;
 
@@ -152,7 +166,8 @@ static const char *upstream;   /* real display */
 static conn_t *conns;
 static Display *wm_dpy;        /* independent upstream connection for quartz-wm compatibility raises */
 static int quartz_wm;
-static Atom a_wm_transient_for, a_net_wm_window_type, a_net_wm_window_type_utility;
+static Atom a_wm_transient_for;
+static int trace_req;   /* X8PROXY_TRACE: log the proxied protocol */
 
 static uint64_t now_ms(void)
 {
@@ -266,34 +281,124 @@ static void init_quartz_compat(void)
         if (wm_dpy) XSetErrorHandler(ignore_xerror);
     }
     if (!wm_dpy) quartz_wm = 0;
-    if (quartz_wm) {
-        a_wm_transient_for = XInternAtom(wm_dpy, "WM_TRANSIENT_FOR", False);
-        a_net_wm_window_type = XInternAtom(wm_dpy, "_NET_WM_WINDOW_TYPE", False);
-        a_net_wm_window_type_utility = XInternAtom(wm_dpy, "_NET_WM_WINDOW_TYPE_UTILITY", False);
-    }
+    if (quartz_wm) a_wm_transient_for = XInternAtom(wm_dpy, "WM_TRANSIENT_FOR", False);
     logf_("quartz-wm replacement raise %s", quartz_wm ? "enabled" : "disabled");
 }
 
-/* quartz-wm swallows a click that activates an unfocused transient window.  Its
-   utility windows are always click-through, which is the behavior GlobalView's
-   small fixed-size transient dialogs need; marking them as utility also keeps
-   their frame small and non-resizable.  Set the type before quartz-wm first
-   manages the window (it does not reread _NET_WM_WINDOW_TYPE later).  Insert the
-   property change into the proxied request stream itself: an independent upstream
-   connection races CreateWindow/MapWindow, making the marking unreliable. */
-static void quartz_mark_transient(conn_t *c, uint32_t win)
+/* quartz-wm swallows a click that activates an unfocused window.  GlobalView's
+   fixed-size transient dialogs are globally active (their WM_HINTS input flag is
+   False), so quartz-wm only sends WM_TAKE_FOCUS and waits for the client to move
+   the input focus; until that happens every click is another activation click.
+   Let quartz-wm set the input focus for those dialogs directly by inserting a
+   corrected WM_HINTS property before they are mapped.  The correction is inserted
+   into the proxied request stream: an independent upstream connection would race
+   CreateWindow/MapWindow.  Only fixed-size transients are changed, so popups and
+   ordinary document windows keep GlobalView's global-active focus model. */
+static winstate_t *winstate_get(conn_t *c, uint32_t win, int create)
 {
-    if (!quartz_wm || !a_net_wm_window_type || !a_net_wm_window_type_utility) return;
-    uint8_t r[28] = {18, PropModeReplace};
+    for (winstate_t *w = c->winstates; w; w = w->next) if (w->id == win) return w;
+    if (!create) return NULL;
+    winstate_t *w = calloc(1, sizeof *w);
+    w->id = win;
+    w->next = c->winstates; c->winstates = w;
+    return w;
+}
+static void winstate_free(conn_t *c, uint32_t win)
+{
+    for (winstate_t **pp = &c->winstates; *pp; pp = &(*pp)->next)
+        if ((*pp)->id == win) {
+            winstate_t *w = *pp; *pp = w->next;
+            free(w->hints); free(w);
+            return;
+        }
+}
+static void quartz_focus_transient(conn_t *c, uint32_t win)
+{
+    if (!quartz_wm) return;
+    winstate_t *w = winstate_get(c, win, 0);
+    if (!w || !w->transient || !w->fixed || w->focus_hints_sent || !w->hints || w->nhints < 8) return;
+    uint8_t *hints = malloc(w->nhints);
+    memcpy(hints, w->hints, w->nhints);
+    if (!(r32(c, hints) & 1) || r32(c, hints + 4) != 0) { free(hints); return; }
+    w32(c, hints + 4, 1);   /* InputHint: quartz-wm may set the input focus */
+
+    size_t n = 24 + w->nhints;
+    uint8_t *r = calloc(1, n);
+    r[0] = 18;   /* ChangeProperty */
+    r[1] = PropModeReplace;
+    w16(c, r + 2, n / 4);
+    w32(c, r + 4, win);
+    w32(c, r + 8, XA_WM_HINTS);
+    w32(c, r + 12, XA_WM_HINTS);
+    r[16] = 32;
+    w32(c, r + 20, w->nhints / 4);
+    memcpy(r + 24, hints, w->nhints);
+    bput(&c->sout, r, n);
+    note_upstream_request(c);
+    w->focus_hints_sent = 1;
+    if (trace_req) fprintf(stderr, "x8proxy: corrected focus hints for dialog %#x\n", win);
+    free(hints);
+    free(r);
+}
+
+/* quartz-wm sets the input focus with RevertToNone.  Without a replacement focus
+   request, closing a focused dialog therefore leaves the input focus as None and
+   the next click on the owner is another swallowed activation click.  Remember
+   the focus that a corrected dialog replaced and put it back when that dialog
+   goes away. */
+static void quartz_note_focus(conn_t *c, uint32_t win)
+{
+    if (!quartz_wm || !idget(&c->toplevel, win, 0) || c->focus_win == win) return;
+    winstate_t *w = winstate_get(c, win, 0);
+    if (w && w->focus_hints_sent && !w->return_focus && c->focus_win)
+        w->return_focus = c->focus_win;
+    c->focus_win = win;
+}
+
+static void quartz_set_input_focus(conn_t *c, uint32_t win)
+{
+    uint8_t r[12] = {42, 0};   /* SetInputFocus, RevertToNone */
     w16(c, r + 2, sizeof r / 4);
     w32(c, r + 4, win);
-    w32(c, r + 8, a_net_wm_window_type);
-    w32(c, r + 12, XA_ATOM);
-    r[16] = 32;
-    w32(c, r + 20, 1);
-    w32(c, r + 24, a_net_wm_window_type_utility);
+    w32(c, r + 8, 0);          /* CurrentTime */
     bput(&c->sout, r, sizeof r);
     note_upstream_request(c);
+    c->focus_win = win;
+}
+
+/* quartz-wm reparents and configures a transient while GlobalView is still
+   selecting input on it.  When the real Expose/ConfigureNotify pair arrives before
+   that final event-mask selection it is lost, and the confirmation code repaints
+   only when its long timeout runs.  Once exposure events have actually been
+   selected on a corrected dialog, replay one expose for the whole window. */
+static void quartz_expose_dialog(conn_t *c, winstate_t *w)
+{
+    if (w->have_configure) {
+        w16(c, w->configure + 2, c->seq);
+        bput(&c->cout, w->configure, sizeof w->configure);
+    }
+    uint8_t e[32] = {12, 0};
+    w16(c, e + 2, c->seq);
+    w32(c, e + 4, w->id);
+    w16(c, e + 8, 0);
+    w16(c, e + 10, 0);
+    w16(c, e + 12, w->width);
+    w16(c, e + 14, w->height);
+    w16(c, e + 16, 0);         /* count */
+    bput(&c->cout, e, sizeof e);
+    w->expose_sent = 1;
+    if (trace_req) fprintf(stderr, "x8proxy: replayed expose for dialog %#x\n", w->id);
+}
+
+static int change_event_mask(conn_t *c, const uint8_t *q, size_t len, uint32_t *events)
+{
+    if (len < 16) return 0;
+    uint32_t mask = r32(c, q + 8);
+    if (!(mask & (1u << 11))) return 0;   /* CWEventMask */
+    uint32_t n = __builtin_popcount(mask & ((1u << 11) - 1));
+    if (12 + n * 4 + 4 > len) return 0;
+    *events = r32(c, q + 12 + n * 4);
+    return 1;
 }
 
 /* ------------------------------------------------------------------ colours */
@@ -567,7 +672,6 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
     free(o);
 }
 
-static int trace_req;   /* X8PROXY_TRACE=1: each request (opcode, length, GC function), event, reply and error, timed */
 static double trace_t0;
 static double trace_now(void)
 {
@@ -590,6 +694,11 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         if (len >= 8 && ((op >= 2 && op <= 15) || op == 18 || op == 19 || op == 20 || op == 25 || op == 42))
             fprintf(stderr, " win %#x", r32(c, q + 4));
         if (len >= 12 && (op == 18 || op == 19 || op == 20)) fprintf(stderr, " atom %u", r32(c, q + 8));
+        if (op == 2 && len >= 12) {
+            uint32_t events = 0;
+            fprintf(stderr, " mask %#x", r32(c, q + 8));
+            if (change_event_mask(c, q, len, &events)) fprintf(stderr, " events %#x", events);
+        }
         if (op == 62 || op == 63) fprintf(stderr, " src %#x (depth %d) dst %#x", r32(c, q + 4), idget(&c->pixdepth, r32(c, q + 4), 8), r32(c, q + 8));
         if (g) fprintf(stderr, " gc %#x func %u fg %u bg %u", gcid, g->func, g->fg, g->bg);
         fputc('\n', stderr);
@@ -598,12 +707,32 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     /* Track root children for the quartz-wm compatibility raise.  GlobalView replaces
        directory windows rather than redrawing them: it maps the replacement and unmaps
        its predecessor a few milliseconds later. */
+    uint32_t refocus = 0;
     if (op == 1 && len >= 12) {   /* CreateWindow */
         uint32_t win = r32(c, q + 4), parent = r32(c, q + 8);
+        winstate_free(c, win);
+        winstate_t *w = winstate_get(c, win, 1);
+        if (len >= 20) {
+            w->width = r16(c, q + 16);
+            w->height = r16(c, q + 18);
+        }
+        if (len >= 36) {
+            uint32_t mask = r32(c, q + 28);
+            if (mask & (1u << 11)) {   /* CWEventMask */
+                uint32_t n = __builtin_popcount(mask & ((1u << 11) - 1));
+                if (32 + n * 4 + 4 <= len && (r32(c, q + 32 + n * 4) & (1u << 15)))
+                    w->expose_selected = 1;   /* ExposureMask */
+            }
+        }
         if (parent == c->rootwin) idput(&c->toplevel, win, 1);
         else { iddel(&c->toplevel, win); iddel(&c->mapped, win); }
     } else if (op == 4 && len >= 8) {   /* DestroyWindow */
         uint32_t win = r32(c, q + 4);
+        winstate_t *w = winstate_get(c, win, 0);
+        if (quartz_wm && w && w->focus_hints_sent && c->focus_win == win &&
+            w->return_focus && idget(&c->mapped, w->return_focus, 0))
+            refocus = w->return_focus;
+        winstate_free(c, win);
         iddel(&c->toplevel, win);
         iddel(&c->mapped, win);
         if (c->last_map_win == win) c->last_map_win = 0;
@@ -622,6 +751,10 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     } else if (op == 10 && len >= 8) {   /* UnmapWindow */
         uint32_t win = r32(c, q + 4);
         uint64_t now = now_ms();
+        winstate_t *w = winstate_get(c, win, 0);
+        if (quartz_wm && w && w->focus_hints_sent && c->focus_win == win &&
+            w->return_focus && idget(&c->mapped, w->return_focus, 0))
+            refocus = w->return_focus;
         if (idget(&c->toplevel, win, 0)) idput(&c->mapped, win, 0);
         if (quartz_wm && idget(&c->toplevel, win, 0) &&
             c->last_map_win && c->last_map_win != win &&
@@ -634,13 +767,35 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     }
 
     switch (op) {
-    case 18:   /* ChangeProperty */
-        if (len >= 12 && r32(c, q + 8) == a_wm_transient_for) {
-            bput(&c->sout, q, len);
-            quartz_mark_transient(c, r32(c, q + 4));
-            return;
+    case 18: {   /* ChangeProperty */
+        if (len >= 24) {
+            uint32_t win = r32(c, q + 4), prop = r32(c, q + 8);
+            uint32_t n32 = r32(c, q + 20);
+            const uint8_t *data = q + 24;
+            if (prop == XA_WM_HINTS && q[16] == 32 && n32 >= 2 && len >= 24 + n32 * 4) {
+                winstate_t *w = winstate_get(c, win, 1);
+                free(w->hints);
+                w->nhints = n32 * 4;
+                w->hints = malloc(w->nhints);
+                memcpy(w->hints, data, w->nhints);
+                w->focus_hints_sent = 0;
+            } else if (prop == XA_WM_NORMAL_HINTS && q[16] == 32 && n32 >= 9 && len >= 24 + n32 * 4) {
+                winstate_t *w = winstate_get(c, win, 1);
+                uint32_t fl = r32(c, data);
+                uint32_t minw = r32(c, data + 20), minh = r32(c, data + 24);
+                uint32_t maxw = r32(c, data + 28), maxh = r32(c, data + 32);
+                w->fixed = (fl & 0x30) == 0x30 && minw && minw == maxw && minh == maxh;
+            } else if (prop == a_wm_transient_for) {
+                winstate_get(c, win, 1)->transient = 1;
+            }
+            if (prop == XA_WM_HINTS || prop == XA_WM_NORMAL_HINTS || prop == a_wm_transient_for) {
+                bput(&c->sout, q, len);
+                quartz_focus_transient(c, win);
+                return;
+            }
         }
         break;
+    }
     case 1: {   /* CreateWindow */
         if (q[1] == 8) q[1] = 0;
         static const int pb[] = {1, 3, 8};   /* background, border, backing pixel */
@@ -650,8 +805,22 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     }
     case 2: {   /* ChangeWindowAttributes */
         static const int pb[] = {1, 3, 8};
-        map_values(c, q + 12, r32(c, q + 8), pb, 3, 13);
+        uint32_t win = len >= 8 ? r32(c, q + 4) : 0;
+        uint32_t mask = len >= 12 ? r32(c, q + 8) : 0;
+        uint32_t events = 0;
+        change_event_mask(c, q, len, &events);
+        winstate_t *w = winstate_get(c, win, 0);
+        if (w && (events & (1u << 15))) w->expose_selected = 1;   /* ExposureMask */
+        int expose = quartz_wm && w && w->focus_hints_sent && w->expose_selected &&
+                     !w->expose_sent && idget(&c->mapped, win, 0);
+        map_values(c, q + 12, mask, pb, 3, 13);
         bput(&c->sout, q, len);
+        if (expose && !c->expose_win) {
+            /* Let the short burst of post-map initialisation requests finish first. */
+            c->expose_win = win;
+            c->expose_due_ms = now_ms() + 30;
+            if (trace_req) fprintf(stderr, "x8proxy: scheduled expose replay for dialog %#x\n", win);
+        }
         return;
     }
     case 4: pend_add(c, RP_WINATTR); break;
@@ -834,6 +1003,7 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     }
     }
     bput(&c->sout, q, len);
+    if (refocus) quartz_set_input_focus(c, refocus);
 }
 
 /* ------------------------------------------------------------------ server packets */
@@ -906,6 +1076,31 @@ static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
         return;
     }
     if (r[0] != 1) {   /* event */
+        if ((r[0] & 0x7f) == 9 && len >= 8) quartz_note_focus(c, r32(c, r + 4));   /* FocusIn */
+        if ((r[0] & 0x7f) == 22 && len >= 32) {   /* ConfigureNotify */
+            winstate_t *w = winstate_get(c, r32(c, r + 8), 0);
+            if (!w || !w->focus_hints_sent) w = winstate_get(c, r32(c, r + 4), 0);
+            if (w && w->focus_hints_sent) {
+                memcpy(w->configure, r, 32);
+                w->have_configure = 1;
+                /* quartz-wm's reparenting generates multiple rounds of ConfigureNotify
+                   and Expose before the dialog's event-mask selection is final.  The
+                   extra events confuse PCR's cross-process expose synchronisation,
+                   which then waits for the ~10s timeout.  Suppress them; one clean
+                   pair is replayed after the initialisation burst. */
+                if (!w->expose_sent) {
+                    if (trace_req) fprintf(stderr, "x8proxy: suppressed early configure for dialog %#x\n", w->id);
+                    return;
+                }
+            }
+        }
+        if ((r[0] & 0x7f) == 12 && len >= 32) {   /* Expose */
+            winstate_t *w = winstate_get(c, r32(c, r + 4), 0);
+            if (w && w->focus_hints_sent && !w->expose_sent) {
+                if (trace_req) fprintf(stderr, "x8proxy: suppressed early expose for dialog %#x\n", w->id);
+                return;
+            }
+        }
         bput(&c->cout, r, len);
         return;
     }
@@ -1103,6 +1298,7 @@ static void conn_close(conn_t *c)
     while (c->cmaps) { cmap_t *m = c->cmaps; c->cmaps = m->next; free(m); }
     while (c->gcs) { gcst_t *g = c->gcs; c->gcs = g->next; free(g); }
     while (c->pend) { pend_t *p = c->pend; c->pend = p->next; free(p->local); free(p); }
+    while (c->winstates) { winstate_t *w = c->winstates; c->winstates = w->next; free(w->hints); free(w); }
     free(c->cin.p); free(c->sin.p); free(c->cout.p); free(c->sout.p);
     free(c->seqmap);
     free(c);
@@ -1190,6 +1386,12 @@ static void run_due_raises(void)
     if (!quartz_wm || !wm_dpy) return;
     uint64_t now = now_ms();
     for (conn_t *c = conns; c; c = c->next) {
+        if (c->expose_win && c->expose_due_ms <= now) {
+            uint32_t win = c->expose_win;
+            c->expose_win = 0;
+            winstate_t *w = winstate_get(c, win, 0);
+            if (w && !w->expose_sent && idget(&c->mapped, win, 0)) quartz_expose_dialog(c, w);
+        }
         if (!c->raise_win || c->raise_due_ms > now) continue;
         uint32_t win = c->raise_win;
         c->raise_win = 0;
@@ -1276,8 +1478,11 @@ int main(int argc, char **argv)
         int timeout = (served && !conns && idle_exit > 0) ? idle_exit * 1000 : -1;
         uint64_t now = now_ms();
         for (conn_t *c = conns; c; c = c->next) {
-            if (!c->raise_win) continue;
-            int wait = c->raise_due_ms <= now ? 0 : (int)(c->raise_due_ms - now);
+            uint64_t due = 0;
+            if (c->raise_win) due = c->raise_due_ms;
+            if (c->expose_win && (!due || c->expose_due_ms < due)) due = c->expose_due_ms;
+            if (!due) continue;
+            int wait = due <= now ? 0 : (int)(due - now);
             if (timeout < 0 || wait < timeout) timeout = wait;
         }
         int pr = poll(pf, n, timeout);
