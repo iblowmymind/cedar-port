@@ -349,6 +349,14 @@ class Translator:
                     break
                 if x.kind == 'jmpl':
                     if x.rd == 0 and not x.i and not x.is_ret():
+                        for t in self.pcrel_table_targets(a, x):
+                            if r <= t < end:
+                                labels.add(t)
+                                self.entries[r].add(t)
+                                if reach.get(t) != 's':
+                                    work.append(t)
+                            else:
+                                self.add_entry(t, 'pcrel-table')
                         for t in self.block_table_targets(a, x, r, end):
                             if r <= t < end:
                                 labels.add(t)
@@ -424,6 +432,113 @@ class Translator:
             if y.rd == reg and y.kind in ('alu', 'mem', 'sethi') and y.kind != 'nop':
                 return None
         return None
+
+    def pcrel_table_targets(self, a, x):
+        """SPARC PIC jump tables whose entries are offsets from a `call .+8` anchor:
+             cmp rI,n ; bgu default ; sll rI,2,rI ; call L ; sethi %hi(0),rT
+           L: or rT,disp,rT ; add rI,rT,rI ; ld [o7+rI],rI ; jmp o7+rI
+           table: .word case0-L, case1-L, ...
+        The same anchor form is used for perfect-hash tables of (key, jump offset)
+        pairs, where the jump load is `[slot + 4]`."""
+        if 15 not in (x.rs1, x.rs2):
+            return []
+        jr = x.rs2 if x.rs1 == 15 else x.rs1
+        ld = None
+        for k in range(1, 10):
+            y = self.insn(a - 4 * k)
+            if y is None:
+                break
+            if y.kind == 'mem' and y.name == 'ld' and y.rd == jr:
+                ld = y
+                break
+        if ld is None:
+            return []
+        anchor = None
+        for k in range(1, 45):
+            y = self.insn(a - 4 * k)
+            if y is None:
+                break
+            if y.kind == 'call':
+                if y.target == (y.pc + 8) & 0xffffffff:
+                    anchor = y.pc
+                break
+        if anchor is None:
+            return []
+
+        # The displacement after the anchor names the table.  In practice these
+        # tables are immediately after the jump's delay slot; use the computed
+        # displacement when it agrees with the text, with the inline position as fallback.
+        table = a + 8
+        d = self.insn(anchor + 4)
+        if d is not None and d.kind == 'sethi':
+            for k in range(2, 7):
+                y = self.insn(anchor + 4 * k)
+                if y is None:
+                    break
+                if y.kind == 'alu' and y.name in ('or', 'add') and y.i and y.rd == d.rd and y.rs1 == d.rd:
+                    disp = (d.imm + y.imm) & 0xffffffff if y.name == 'add' else d.imm | (y.imm & 0x3ff)
+                    cand = (anchor + disp) & 0xffffffff
+                    if self.img.in_text(cand):
+                        table = cand
+                    break
+
+        positions = []
+        if ld.i and ld.imm == 4:
+            # Perfect-hash table: fixed-size slots of (key, offset).  Collision-table
+            # versions mask byte offsets by 0x78/0xf8/...; single-probe versions mask
+            # slot numbers by 0xf/0x1f/... before shifting them by three.
+            mask = None
+            for k in range(1, 45):
+                y = self.insn(ld.pc - 4 * k)
+                if y is None:
+                    break
+                if y.kind == 'alu' and y.name == 'and' and y.i and 0 < y.imm < 4096:
+                    mask = y.imm
+                    break
+            slots = 16
+            if mask is not None:
+                power2 = lambda v: v > 0 and not (v & (v - 1))
+                if power2(mask + 1):
+                    slots = mask + 1
+                elif power2(mask + 8):
+                    slots = (mask + 8) // 8
+            positions = [table + 4 + 8 * n for n in range(slots)]
+        elif not ld.i and 15 in (ld.rs1, ld.rs2):
+            # Dense switch table: the range check immediately before the PIC anchor
+            # gives the number of entries (`cmp index,n` accepts 0..n).
+            count = None
+            for b in range(anchor - 4, anchor - 140, -4):
+                y = self.insn(b)
+                if y is None:
+                    continue
+                if y.kind == 'alu' and y.name == 'subcc' and y.rd == 0 and y.i and 0 < y.imm < 4096:
+                    z = self.insn(b + 4)
+                    if z is not None and z.kind == 'bicc' and z.cond in (4, 12):   # bleu / bgu
+                        count = y.imm + 1
+                        break
+            if count is None:
+                return []
+            positions = [table + 4 * n for n in range(count)]
+        else:
+            return []
+
+        out = []
+        seen = set()
+        for p in positions:
+            w = self.img.word(p)
+            if w is None:
+                continue
+            off = w if w < 0x80000000 else w - 0x100000000
+            t = (anchor + off) & 0xffffffff
+            if t in seen or t & 3 or not self.img.in_text(t):
+                continue
+            xx = self.insn(t)
+            if xx is not None and xx.valid and xx.kind != 'unimp':
+                seen.add(t)
+                out.append(t)
+        if out:
+            self.warnings['pcrel-table'] += 1
+        return out
 
     def block_table_targets(self, a, x, r, end):
         """Computed jump into equally sized code blocks (Sun cc, libm):

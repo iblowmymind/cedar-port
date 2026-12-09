@@ -1527,6 +1527,21 @@ static uint32_t t_tempnam(CPU *C)
     strcpy((char *)G2H(g), buf);
     RETURN(g);
 }
+static uint32_t t_tmpnam(CPU *C)
+{
+    static uint32_t buf;
+    static unsigned seq;
+    char name[64];
+    snprintf(name, sizeof name, "/tmp/gvx%x%x", (unsigned)getpid() & 0xffff, ++seq);
+    uint32_t dst = A(0);
+    if (!dst) {
+        if (!buf) buf = rt_gmalloc(64);
+        dst = buf;
+    }
+    strcpy((char *)G2H(dst), name);
+    RETURN(dst);
+}
+static uint32_t t__cleanup(CPU *C) { fflush(NULL); RETURN(0); }
 static uint32_t t_iov(CPU *C, int wr)
 {
     struct iovec v[64];
@@ -2249,7 +2264,7 @@ static const struct lthunk lthunks[] = {
     T(ttyname), T(sysconf), T(wait), T(waitpid), T(select), T(malloc), T(calloc), T(free), T(realloc),
     T(strlen), T(strcpy), T(strncpy), T(strcat), T(strncat), T(strcmp), T(strncmp), T(strcasecmp), T(strchr),
     T(strrchr), T(strpbrk), T(strstr), T(strdup), T(strtok), T(memcpy), T(memset), T(memcmp), T(bcopy), T(bzero),
-    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(dlopen), T(dlsym), T(dlerror), T(uname), T(tempnam), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
+    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(dlopen), T(dlsym), T(dlerror), T(uname), T(tempnam), T(tmpnam), T(_cleanup), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
     T(fgets), T(fputs), T(puts), T(fputc), T(fgetc), T(fread), T(fwrite), T(fseek), T(ftell), T(fileno),
     T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime), T(tzset),
     T(asctime), T(ctime), T(mktime), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),

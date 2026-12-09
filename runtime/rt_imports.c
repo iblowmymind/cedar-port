@@ -282,6 +282,10 @@ static uint32_t atexit_fns[MAXATEXIT];
 static int natexit;
 static uint32_t t_atexit(CPU *C)
 {
+    /* crt1 also registers the dynamic linker's finalizer, passed in %g1 on Solaris.
+       These binaries are linked statically by the translator, so there is no rtld
+       finalizer and that registration is null. */
+    if (!A(0)) RETURN(0);
     if (natexit >= MAXATEXIT) RETURN(-1);
     atexit_fns[natexit++] = A(0);
     RETURN(0);
