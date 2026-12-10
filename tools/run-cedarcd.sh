@@ -6,6 +6,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 CD=${1:-$REPO/build/.work/csl-93-16-cdrom}
 [ $# -gt 0 ] && shift
 if [ -d "$CD/cedar" ]; then XC=$CD/cedar; else XC=$CD/Cedar; fi
+XC=$(cd "$XC" 2>/dev/null && pwd)
 PKG=$XC/cdpackage/solaris2
 [ -x "$PKG/xrpcr" ] || [ -f "$PKG/xrpcr" ] || { echo "run-cedarcd: no Cedar tree at $CD" >&2; exit 2; }
 chmod +x "$PKG/xrpcr" "$PKG/x11v" "$PKG"/exec/* 2>/dev/null || true
