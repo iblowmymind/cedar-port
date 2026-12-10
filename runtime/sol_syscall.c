@@ -2303,6 +2303,8 @@ restart:
         case 3: { int r = fcntl(fd, F_GETFL); if (r < 0) goto err; RET(linux2sol_oflags(r)); }
         case 4: {
             int lf = sol2linux_oflags(A(2));
+            int old = fcntl(fd, F_GETFL);
+            if (old >= 0 && (old & O_ASYNC)) lf |= O_ASYNC;
             if (lf & O_ASYNC) fcntl(fd, F_SETOWN, getpid());
             CHK(fcntl(fd, F_SETFL, lf));
         }

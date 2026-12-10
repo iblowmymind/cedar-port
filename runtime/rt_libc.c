@@ -19,7 +19,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ctype.h>
+#include <math.h>
 #include <time.h>
+#include <sys/times.h>
 #include <pwd.h>
 #include <grp.h>
 #include <netdb.h>
@@ -379,6 +381,7 @@ static uint32_t t_strncat(CPU *C)
     RETURN(A(0));
 }
 static uint32_t t_strcmp(CPU *C) { RETURN(strcmp(gstr(A(0)), gstr(A(1)))); }
+static uint32_t t_strerror(CPU *C) { RETURN(gstrdup(strerror(SA(0)))); }
 static uint32_t t_strncmp(CPU *C) { RETURN(strncmp(gstr(A(0)), gstr(A(1)), A(2))); }
 static uint32_t t_strcasecmp(CPU *C) { RETURN(strcasecmp(gstr(A(0)), gstr(A(1)))); }
 static uint32_t t_strchr(CPU *C) { const char *s = gstr(A(0)), *r = strchr(s, (int)(A(1) & 0xff)); RETURN(r ? A(0) + (r - s) : 0); }
@@ -770,6 +773,26 @@ static uint32_t t_tzset(CPU *C)
 }
 static uint32_t t_mktime(CPU *C) { struct tm t; get_tm(A(0), &t); time_t r = mktime(&t); put_tm(A(0), &t); RETURN(r); }
 static uint32_t t_clock(CPU *C) { RETURN((uint32_t)clock()); }
+static uint32_t t_strftime(CPU *C)
+{
+    struct tm t;
+    char b[1024];
+    get_tm(A(3), &t);
+    size_t n = strftime(b, sizeof b, gstr(A(2)), &t);
+    if (n >= A(1)) n = A(1) ? A(1) - 1 : 0;
+    memcpy(G2H(A(0)), b, n + 1);
+    RETURN(n);
+}
+static uint32_t t_times(CPU *C)
+{
+    struct tms t;
+    clock_t r = times(&t);
+    if (A(0)) {
+        ST32(A(0), (uint32_t)t.tms_utime); ST32(A(0) + 4, (uint32_t)t.tms_stime);
+        ST32(A(0) + 8, (uint32_t)t.tms_cutime); ST32(A(0) + 12, (uint32_t)t.tms_cstime);
+    }
+    RETURN((uint32_t)r);
+}
 
 /* ------------------------------------------------------------------ users / hosts */
 static uint32_t pw_buf, gr_buf, he_buf;
@@ -837,6 +860,19 @@ static uint32_t t_getgrgid(CPU *C)
     ST32(gr_buf, gstrdup(f[0])); ST32(gr_buf + 4, gstrdup("")); ST32(gr_buf + 8, (uint32_t)strtoul(f[2], NULL, 10)); ST32(gr_buf + 12, mem);
     RETURN(gr_buf);
 }
+static uint32_t t_getgrnam(CPU *C)
+{
+    char f[7][256];
+    if (!acct_find(1, 0, gstr(A(0)), f)) RETURN(0);
+    if (!gr_buf) gr_buf = rt_gmalloc(16);
+    char *mems[64]; int n = 0;
+    for (char *t = strtok(f[3], ","); t && n < 63; t = strtok(NULL, ",")) mems[n++] = t;
+    uint32_t mem = rt_gmalloc(4 * (n + 1));
+    for (int i = 0; i < n; i++) ST32(mem + 4 * i, gstrdup(mems[i]));
+    ST32(mem + 4 * n, 0);
+    ST32(gr_buf, gstrdup(f[0])); ST32(gr_buf + 4, gstrdup("")); ST32(gr_buf + 8, (uint32_t)strtoul(f[2], NULL, 10)); ST32(gr_buf + 12, mem);
+    RETURN(gr_buf);
+}
 static uint32_t t_gethostname(CPU *C)
 {
     char b[256]; gethostname(b, sizeof b);
@@ -869,6 +905,52 @@ static uint32_t t_getservbyname(CPU *C)
     ST32(b, gstrdup(s->s_name)); ST32(b + 4, al); ST32(b + 8, ntohs(s->s_port)); ST32(b + 12, gstrdup(s->s_proto));
     RETURN(b);
 }
+static uint32_t t_getprotobyname(CPU *C)
+{
+    struct protoent *p = getprotobyname(gstr(A(0)));
+    if (!p) RETURN(0);
+    int na = 0;
+    while (p->p_aliases && p->p_aliases[na]) na++;
+    uint32_t b = rt_gmalloc(12), al = rt_gmalloc(4 * (na + 1));
+    for (int i = 0; i < na; i++) ST32(al + 4 * i, gstrdup(p->p_aliases[i]));
+    ST32(al + 4 * na, 0);
+    ST32(b, gstrdup(p->p_name)); ST32(b + 4, al); ST32(b + 8, (uint32_t)p->p_proto);
+    RETURN(b);
+}
+static uint32_t t_inet_netof(CPU *C)
+{
+    uint32_t h = ntohl(A(0));
+    if (!(h & 0x80000000)) RETURN((h & 0xff000000) >> 24);
+    if ((h & 0xc0000000) == 0x80000000) RETURN((h & 0xffff0000) >> 16);
+    RETURN((h & 0xffffff00) >> 8);
+}
+static uint32_t t_inet_makeaddr(CPU *C)
+{
+    uint32_t net = A(0), host = A(1), a;
+    if (net < 256) a = (net << 24) | (host & 0xffffff);
+    else if (net < 65536) a = (net << 16) | (host & 0xffff);
+    else a = (net << 8) | (host & 0xff);
+    RETURN(htonl(a));
+}
+
+/* ------------------------------------------------------------------ process and terminal odds and ends */
+static uint32_t t_getlogin(CPU *C)
+{
+    const char *u = getlogin();
+    if (!u) u = getenv("USER");
+    RETURN(gstrdup(u ? u : ""));
+}
+static uint32_t t_getpgrp(CPU *C) { RETURN((uint32_t)getpgrp()); }
+static uint32_t t_mkfifo(CPU *C)
+{
+    char b[4096];
+    if (mkfifo(rt_path(A(0), b, sizeof b), A(1)) < 0) return fail_errno(C, errno);
+    RETURN(0);
+}
+static uint32_t t_cfgetispeed(CPU *C) { RETURN(LD32(A(0) + 8) & 017); }
+static uint32_t t_cfgetospeed(CPU *C) { RETURN(LD32(A(0) + 8) & 017); }
+static uint32_t t_cfsetispeed(CPU *C) { ST32(A(0) + 8, (LD32(A(0) + 8) & ~017u) | (A(1) & 017)); RETURN(0); }
+static uint32_t t_cfsetospeed(CPU *C) { ST32(A(0) + 8, (LD32(A(0) + 8) & ~017u) | (A(1) & 017)); RETURN(0); }
 
 /* ------------------------------------------------------------------ processes */
 const char *rt_sol_exec_path(const char *p);
@@ -1469,6 +1551,7 @@ static uint32_t t_yp_get_default_domain(CPU *C) { RETURN(12); }   /* YPERR_NODOM
 static uint32_t t_yp_all(CPU *C) { RETURN(12); }
 static uint32_t t_yperr_string(CPU *C) { static uint32_t s; if (!s) s = gstrdup("NIS (YP) is not in use"); RETURN(s); }
 static uint32_t t_ypprot_err(CPU *C) { RETURN(A(0) == 1 ? 0 : 12); }
+static uint32_t t_yp_match(CPU *C) { RETURN(12); }   /* YPERR_NODOM */
 static uint32_t t_strtod(CPU *C)
 {
     const char *s = gstr(A(0));
@@ -1489,6 +1572,76 @@ static uint32_t t_atof(CPU *C)
     uint64_t u; memcpy(&u, &d, 8);
     C->f[0] = (uint32_t)(u >> 32); C->f[1] = (uint32_t)u;
     RETURN(0);
+}
+
+/* ------------------------------------------------------------------ libm */
+/* SPARC arguments are word pairs in the integer argument registers (hi,lo); doubles
+   come back in %f0/%f1. */
+static double math_arg(CPU *C, int k)
+{
+    uint64_t u = ((uint64_t)garg(C, k) << 32) | garg(C, k + 1);
+    double d;
+    memcpy(&d, &u, 8);
+    return d;
+}
+static void math_ret(CPU *C, double d)
+{
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    C->f[0] = (uint32_t)(u >> 32);
+    C->f[1] = (uint32_t)u;
+}
+#define MATH1(n) static uint32_t t_##n(CPU *C) { math_ret(C, n(math_arg(C, 0))); RETURN(0); }
+#define MATH2(n) static uint32_t t_##n(CPU *C) { math_ret(C, n(math_arg(C, 0), math_arg(C, 2))); RETURN(0); }
+MATH1(acos) MATH1(asin) MATH1(atan) MATH1(cos) MATH1(sin) MATH1(tan)
+MATH1(cosh) MATH1(sinh) MATH1(tanh) MATH1(exp) MATH1(log) MATH1(log10)
+MATH1(sqrt) MATH1(ceil) MATH1(fabs) MATH1(floor) MATH1(erf) MATH1(erfc)
+MATH1(j0) MATH1(j1) MATH1(y0) MATH1(y1) MATH1(lgamma) MATH1(acosh) MATH1(asinh) MATH1(atanh)
+MATH2(atan2) MATH2(pow) MATH2(fmod) MATH2(hypot)
+static uint32_t t_gamma(CPU *C) { math_ret(C, lgamma(math_arg(C, 0))); RETURN(0); }
+static uint32_t t_ldexp(CPU *C) { math_ret(C, ldexp(math_arg(C, 0), SA(2))); RETURN(0); }
+static uint32_t t_frexp(CPU *C)
+{
+    int e = 0;
+    double r = frexp(math_arg(C, 0), &e);
+    if (A(2)) ST32(A(2), (uint32_t)e);
+    math_ret(C, r);
+    RETURN(0);
+}
+static uint32_t t_modf(CPU *C)
+{
+    double ip = 0;
+    double r = modf(math_arg(C, 0), &ip);
+    if (A(2)) {
+        uint64_t u;
+        memcpy(&u, &ip, 8);
+        ST32(A(2), (uint32_t)(u >> 32));
+        ST32(A(2) + 4, (uint32_t)u);
+    }
+    math_ret(C, r);
+    RETURN(0);
+}
+static uint32_t t_jn(CPU *C)
+{
+    /* The double second argument is eight-byte aligned in the parameter area, so an
+       initial int occupies word 0 and the double is in words 2:3. */
+    math_ret(C, jn(SA(0), math_arg(C, 2)));
+    RETURN(0);
+}
+static uint32_t t_yn(CPU *C) { math_ret(C, yn(SA(0), math_arg(C, 2))); RETURN(0); }
+static uint32_t t_finite(CPU *C) { RETURN(isfinite(math_arg(C, 0))); }
+static uint32_t t_isnand(CPU *C) { RETURN(isnan(math_arg(C, 0))); }
+static uint32_t t_fpclass(CPU *C)
+{
+    double d = math_arg(C, 0);
+    int sign = signbit(d) != 0;
+    switch (fpclassify(d)) {
+    case FP_NAN: RETURN(1);       /* FP_QNAN */
+    case FP_INFINITE: RETURN(sign ? 3 : 2);   /* FP_NEGINF/POSINF */
+    case FP_ZERO: RETURN(sign ? 5 : 4);       /* FP_NZERO/PZERO */
+    case FP_SUBNORMAL: RETURN(sign ? 9 : 8);  /* FP_NDENORM/PDENORM */
+    default: RETURN(sign ? 7 : 6);            /* FP_NNORM/PNORM */
+    }
 }
 /* __dtou(double in %o0:%o1) / __ftou(float in %o0): to unsigned */
 static uint32_t t___dtou(CPU *C)
@@ -2319,6 +2472,16 @@ static uint32_t t_pathconf(CPU *C)
     if (r < 0 && errno) return fail_errno(C, errno);
     RETURN((uint32_t)r);
 }
+static uint32_t t_fpathconf(CPU *C)
+{
+    static const int map[] = {0, _PC_LINK_MAX, _PC_MAX_CANON, _PC_MAX_INPUT, _PC_NAME_MAX, _PC_PATH_MAX,
+                              _PC_PIPE_BUF, _PC_CHOWN_RESTRICTED, _PC_NO_TRUNC, _PC_VDISABLE};
+    int n = SA(1);
+    if (n < 1 || n > 9) return fail_errno(C, EINVAL);
+    long r = fpathconf(SA(0), map[n]);
+    if (r < 0 && errno) return fail_errno(C, errno);
+    RETURN((uint32_t)r);
+}
 /* realpath: the Solaris path (the install root left out) */
 static uint32_t t_realpath(CPU *C)
 {
@@ -2377,6 +2540,12 @@ static const struct lthunk lthunks[] = {
     T(___errno), T(setlocale), T(vprintf), T(openlog), T(syslog), T(_thr_main), T(_thr_keycreate),
     T(_thr_setspecific), T(_thr_getspecific), T(_thr_sigsetmask), T(ether_hostton), T(yp_get_default_domain),
     T(yp_all), T(yperr_string), T(ypprot_err), T(strtod), T(wait3),
+    T(acos), T(asin), T(atan), T(atan2), T(cos), T(sin), T(tan), T(cosh), T(sinh), T(tanh),
+    T(exp), T(frexp), T(ldexp), T(log), T(log10), T(modf), T(pow), T(sqrt), T(ceil), T(fabs),
+    T(floor), T(fmod), T(finite), T(isnand), T(erf), T(erfc), T(gamma), T(hypot), T(j0), T(j1),
+    T(jn), T(lgamma), T(y0), T(y1), T(yn), T(acosh), T(asinh), T(atanh), T(fpclass),
+    T(strerror), T(strftime), T(getgrnam), T(cfgetispeed), T(cfgetospeed), T(cfsetispeed), T(cfsetospeed),
+    T(times), T(getlogin), T(getpgrp), T(mkfifo), T(fpathconf), T(getprotobyname), T(inet_netof), T(inet_makeaddr), T(yp_match),
     {"getopt", t_getopt}, {"sigset", t_sigset}, {"shmat", t_shmat}, {"shmctl", t_shmctl}, {"shmdt", t_shmdt},
     {"shmget", t_shmget}, {"semctl", t_semctl}, {"semget", t_semget}, {"semop", t_semop}, {"waitid", t_waitid}, {".stret1", t_stret}, {".stret2", t_stret}, {".stret4", t_stret}, {".stret8", t_stret},
     {"_mutex_init", t__mutex_op}, {"_mutex_lock", t__mutex_op}, {"_mutex_unlock", t__mutex_op},

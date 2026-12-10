@@ -50,6 +50,11 @@ int linux2sol_sig(int l)
 struct gaction { uint32_t flags, handler, mask[4]; };
 static struct gaction acts[NSOLSIG];
 static uint32_t gmask[4];               /* guest blocked set */
+/* The host signal handler returns before the emulated guest handler has finished
+   running (PCR may even switch threads inside it).  Re-entering the same handler
+   re-enters PCR's scheduler while that first frame is live, so defer it until the
+   emulated handler completes. */
+static uint32_t handling[2];
 static volatile uint32_t pending[2];    /* guest signals pending (bit s-1) */
 static siginfo_t pinfo[NSOLSIG];
 static uint32_t altstack_sp, altstack_size, altstack_flags;   /* guest sigaltstack */
@@ -689,12 +694,16 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
     }
     for (int s = 1; s < NSOLSIG; s++) {
         uint32_t bit = 1u << ((s - 1) % 32);
-        volatile uint32_t *pw = &pending[(s - 1) / 32];
+        int wi = (s - 1) / 32;
+        volatile uint32_t *pw = &pending[wi];
         if (!(*pw & bit) || blocked(s)) continue;
+        if (handling[wi] & bit) { C->sigpending = 1; continue; }
         __atomic_and_fetch(pw, ~bit, __ATOMIC_SEQ_CST);
         if (acts[s].handler <= 1) continue;
         rt_sig_restart = (acts[s].flags & SOL_SA_RESTART) != 0;
+        handling[wi] |= bit;
         uint32_t r = deliver(C, s, &pinfo[s], resume_pc, 0, 0);
+        handling[wi] &= ~bit;
         if (r != resume_pc) return r;
     }
     if (pending[0] & ~gmask[0] || pending[1] & ~gmask[1] || nbrk || nwatch) C->sigpending = 1;

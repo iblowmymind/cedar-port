@@ -449,6 +449,11 @@ static uint32_t spix(conn_t *c, uint32_t p)
     cell_t *e = &m->c[p & 255];
     return rgb_pixel(c, e->r, e->g, e->b);
 }
+static void pixel_lut(conn_t *c, uint32_t lut[256])
+{
+    cmap_t *m = cmap_find(c, c->defcmap);
+    for (int i = 0; i < 256; i++) lut[i] = rgb_pixel(c, m->c[i].r, m->c[i].g, m->c[i].b);
+}
 static int alloc_ro(cmap_t *m, uint16_t r, uint16_t g, uint16_t b)
 {
     for (int i = 0; i < 256; i++)
@@ -643,6 +648,8 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
     memcpy(o, req, 24);
     o[1] = 2; o[20] = 0; o[21] = c->sdepth;
     const uint8_t *src = req + 24;
+    uint32_t lut[256];
+    pixel_lut(c, lut);
     for (uint32_t y = 0; y < h; y++) {
         uint8_t *d = o + 24 + (size_t)y * sline;
         for (uint32_t x = 0; x < w; x++) {
@@ -658,13 +665,14 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
                     px |= bit << (7 - pl);
                 }
             }
-            uint32_t sp = spix(c, px);
+            uint32_t sp = lut[px];
             if (bpp == 32) {
-                if (c->img_msb) { d[0] = sp >> 24; d[1] = sp >> 16; d[2] = sp >> 8; d[3] = sp; }
-                else { d[0] = sp; d[1] = sp >> 8; d[2] = sp >> 16; d[3] = sp >> 24; }
+                uint32_t v = c->img_msb ? __builtin_bswap32(sp) : sp;
+                memcpy(d, &v, 4);
                 d += 4;
             } else if (bpp == 16) {
-                if (c->img_msb) { d[0] = sp >> 8; d[1] = sp; } else { d[0] = sp; d[1] = sp >> 8; }
+                uint16_t v = c->img_msb ? __builtin_bswap16((uint16_t)sp) : (uint16_t)sp;
+                memcpy(d, &v, 2);
                 d += 2;
             } else if (bpp == 24) {
                 if (c->img_msb) { d[0] = sp >> 16; d[1] = sp >> 8; d[2] = sp; } else { d[0] = sp; d[1] = sp >> 8; d[2] = sp >> 16; }
