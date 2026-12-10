@@ -184,7 +184,8 @@ def cmd_scan(argv):
             return f'  {k} {os.path.basename(path)}@{off:#x} ({len(img)} bytes) {time.time() - t:.1f}s'
         except Exception as e:
             return f'!! {k} {path}@{off:#x}: {str(e)[:2000]}'
-    with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as ex:
+    scan_jobs = int(os.environ.get('MODPORT_SCAN_JOBS', str(max(1, (os.cpu_count() or 2) // 2))))
+    with concurrent.futures.ThreadPoolExecutor(max(1, scan_jobs)) as ex:
         for line in ex.map(one, sorted(need.items(), key=lambda kv: -len(kv[1][2]))):
             print(line, flush=True)
             fails += line.startswith('!!')
