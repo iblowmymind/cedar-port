@@ -169,6 +169,14 @@ class ISO:
         return self.d[entry.extent * SECTOR:entry.extent * SECTOR + entry.size]
 
 
+def _exact_exists(path):
+    parent = os.path.dirname(path) or '.'
+    try:
+        return os.path.basename(path) in os.listdir(parent)
+    except OSError:
+        return False
+
+
 def extract(iso_path, out):
     iso = ISO(iso_path)
     entries = list(iso.walk())
@@ -186,14 +194,15 @@ def extract(iso_path, out):
             os.makedirs(dst, exist_ok=True)
             dirs.append((dst, perm, e.mtime))
         elif e.is_symlink:
-            try:
-                if os.path.lexists(dst):
-                    os.unlink(dst)
-                os.symlink(e.target, dst)
-            except FileExistsError:
+            if _exact_exists(dst):
+                os.unlink(dst)
+            elif os.path.lexists(dst):
                 # Case-insensitive host filesystems already make the lowercase
-                # command aliases unnecessary.
-                pass
+                # command aliases unnecessary; do not unlink the differing-case
+                # command file they appear to name.
+                count += 1
+                continue
+            os.symlink(e.target, dst)
         else:
             if os.path.lexists(dst):
                 os.unlink(dst)
