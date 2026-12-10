@@ -51,9 +51,9 @@ struct gaction { uint32_t flags, handler, mask[4]; };
 static struct gaction acts[NSOLSIG];
 static uint32_t gmask[4];               /* guest blocked set */
 /* The host signal handler returns before the emulated guest handler has finished
-   running (PCR may even switch threads inside it).  Re-entering the same handler
-   re-enters PCR's scheduler while that first frame is live, so defer it until the
-   emulated handler completes. */
+   running (PCR may even switch threads inside it).  Re-entering the asynchronous
+   handler path re-enters PCR's scheduler while that first frame is live, so defer
+   asynchronous signals until the emulated handler completes. */
 static uint32_t handling[2];
 static volatile uint32_t pending[2];    /* guest signals pending (bit s-1) */
 static siginfo_t pinfo[NSOLSIG];
@@ -697,7 +697,7 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
         int wi = (s - 1) / 32;
         volatile uint32_t *pw = &pending[wi];
         if (!(*pw & bit) || blocked(s)) continue;
-        if (handling[wi] & bit) { C->sigpending = 1; continue; }
+        if (handling[0] || handling[1]) { C->sigpending = 1; continue; }
         __atomic_and_fetch(pw, ~bit, __ATOMIC_SEQ_CST);
         if (acts[s].handler <= 1) continue;
         rt_sig_restart = (acts[s].flags & SOL_SA_RESTART) != 0;
