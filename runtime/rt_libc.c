@@ -287,7 +287,13 @@ uint32_t rt_gmalloc(uint32_t n)
         return b + 8;
     }
     uint32_t sz = k < 32 ? 16u << k : ((n + 8 + 4095) & ~4095u);
-    if (heap_cur + sz > heap_end) {
+    for (;;) {
+        /* Solaris malloc returns large blocks page-aligned.  PPCR's dirty-bit
+           implementation requires its heap sections to be aligned to the physical
+           page size it reads with sysconf(), not merely to its 4 KB logical pages. */
+        uint32_t b0 = heap_cur;
+        if (sz >= rt_gps) b0 = ((b0 + 8 + rt_gps - 1) & ~(rt_gps - 1)) - 8;
+        if (b0 + sz <= heap_end) { heap_cur = b0; break; }
         uint32_t chunk = sz > (16u << 20) ? sz : (16u << 20);
         /* Solaris malloc memory is in the positive signed 32-bit range; PPCR checks
            some pointers with signed branches and treats high memory as an error. */
