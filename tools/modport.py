@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-modport.py - ahead-of-time translation of PCR loadable modules (SPARC ELF relocatables)
-into native shared objects that the runtime registers when GlobalView loads them.
+modport.py - ahead-of-time translation of PCR loadable modules (SPARC ELF or
+SunOS a.out relocatables) into native shared objects that the runtime registers when GlobalView loads them.
 
   modport.py one ELF-FILE OFFSET SIZE OUT.so      translate one image (used by the runtime)
   modport.py scan [--cache DIR] PATH...            translate every relocatable found in the
@@ -124,6 +124,9 @@ def build(img, out, name='module'):
 def find_images(path):
     """Yield (path, offset, bytes) for every SPARC relocatable in a file."""
     d = open(path, 'rb').read()
+    if aout2elf.is_aout(d):
+        yield path, 0, d
+        return
     i = 0
     while True:
         i = d.find(b'\x7fELF\x01\x02\x01', i)
