@@ -1751,6 +1751,9 @@ uint32_t sol_syscall(CPU *C, uint32_t pc)
     uint32_t n = C->g[1], r0 = 0, r1 = C->w[1];
     char pbuf0[4096], pbuf1[4096];
     int e = 0, split_retry = 0;
+    off_t rw_pos = -2;
+    if (rt_hps > 4096 && (n == 3 || n == 4))
+        rw_pos = lseek((int)SA(0), 0, SEEK_CUR);
 restart:
     if (rt_trace & TR_SYSCALLS)
         rt_log("syscall %u %s(%#x, %#x, %#x, %#x, %#x) pc=%08x", n, scname(n), A(0), A(1), A(2), A(3), A(4), pc);
@@ -2789,7 +2792,14 @@ errno_e:
             if (p < 0x10000 || !rt_is_mapped(p, 1)) continue;
             k += rt_resolve_split(C, p, (l && l < (16u << 20)) ? l : 1, pc);
         }
-        if (k) { split_retry = 1; errno = 0; goto restart; }
+        if (k) {
+            split_retry = 1;
+            /* A read or write whose copyin/copyout fails partway through may already
+             * have advanced a seekable descriptor even though it returns EFAULT. */
+            if (rw_pos >= 0) lseek((int)SA(0), rw_pos, SEEK_SET);
+            errno = 0;
+            goto restart;
+        }
     }
     if (e == EFAULT) rt_log("syscall %u (%s) -> EFAULT (args %#x %#x %#x) at pc %08x", n, scname(n), A(0), A(1), A(2), pc);
     C->w[0] = linux2sol_errno(e);
