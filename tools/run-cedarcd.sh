@@ -13,12 +13,23 @@ chmod +x "$PKG/xrpcr" "$PKG/x11v" "$PKG"/exec/* 2>/dev/null || true
 
 BUILD=$REPO/build/.work/cedar-build
 mkdir -p "$BUILD" "$REPO/build/.work/cedar-modcache"
-python3 "$REPO/translator/build.py" "$PKG/xrpcr" "$BUILD/xrpcr" --work "$BUILD/xrpcr.build" --jobs "${JOBS:-4}" --cc "${CC:-cc}"
+if [ -z "${CEDAR_SKIP_BUILD:-}" ]; then
+    python3 "$REPO/translator/build.py" "$PKG/xrpcr" "$BUILD/xrpcr" --work "$BUILD/xrpcr.build" --jobs "${JOBS:-4}" --cc "${CC:-cc}"
+fi
 
 # Cedar speaks TCP X11 (port 6000+display) and expects Sun's MSBFirst bitmaps.
 # x8proxy presents an 8-bit PseudoColor, MSBFirst display on top of the real server;
 # xtcpproxy gives that Unix-socket display the TCP endpoint Cedar wants.  Set
 # CEDAR_DIRECT_X=1 to bypass x8proxy (useful only for debugging: modern servers are LSBFirst).
+if [ "$(uname -s)" = Darwin ]; then
+    PATH="/opt/X11/bin:$PATH"
+    if [ -z "${CEDAR_REAL_DISPLAY:-}" ] && { [ -z "${DISPLAY:-}" ] || ! xdpyinfo >/dev/null 2>&1; }; then
+        open -a XQuartz 2>/dev/null || true
+        DISPLAY=:0
+        export DISPLAY
+        i=0; while ! xdpyinfo >/dev/null 2>&1 && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+    fi
+fi
 REALDISPLAY=${CEDAR_REAL_DISPLAY:-${DISPLAY:-:0}}
 if [ -z "${CEDAR_DIRECT_X:-}" ]; then
     X8N=${CEDAR_X8DISPLAY:-20}

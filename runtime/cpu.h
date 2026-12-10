@@ -25,9 +25,8 @@
 #endif
 
 /* SPARC quad floats (IEEE binary128): native where the compiler has the type (__float128
-   on x86-64 Linux, long double on arm64 Linux); elsewhere (macOS) computed in double and
-   converted to and from the binary128 register image.  Quad arithmetic is rare (Solaris
-   compilers emit _Q_* library calls for long double). */
+   on x86-64 Linux, long double on arm64 Linux).  macOS's long double is only binary64,
+   so there QUAD is the raw binary128 register image and arithmetic is done in software. */
 #if defined(__x86_64__) && defined(__linux__)
 typedef __float128 QUAD;
 #define QUAD_NATIVE 1
@@ -35,7 +34,7 @@ typedef __float128 QUAD;
 typedef long double QUAD;
 #define QUAD_NATIVE 1
 #else
-typedef double QUAD;
+typedef struct { uint64_t hi, lo; } QUAD;
 #define QUAD_NATIVE 0
 #endif
 
@@ -227,32 +226,14 @@ static inline void FSQ(CPU *C, int r, QUAD v) {
 }
 #else
 static inline QUAD FGQ(const CPU *C, int r) {
-    uint64_t hi = ((uint64_t)C->f[r] << 32) | C->f[r + 1], lo = ((uint64_t)C->f[r + 2] << 32) | C->f[r + 3];
-    uint64_t sign = hi >> 63, e = (hi >> 48) & 0x7fff, m = ((hi & 0xffffffffffffull) << 4) | (lo >> 60), d;
-    if (e == 0x7fff) d = sign << 63 | 0x7ffull << 52 | (m ? (m | 1ull << 51) : 0);
-    else if (e == 0) d = sign << 63;                                   /* zero (and denormals) */
-    else {
-        int64_t de = (int64_t)e - 16383 + 1023;
-        if (de >= 0x7ff) d = sign << 63 | 0x7ffull << 52;            /* overflow: infinity */
-        else if (de <= 0) d = sign << 63 | (de > -53 ? ((1ull << 52 | m) >> (1 - de)) : 0);   /* subnormal */
-        else d = sign << 63 | (uint64_t)de << 52 | m;
-    }
-    double q; memcpy(&q, &d, 8); return q;
+    QUAD q;
+    q.hi = ((uint64_t)C->f[r] << 32) | C->f[r + 1];
+    q.lo = ((uint64_t)C->f[r + 2] << 32) | C->f[r + 3];
+    return q;
 }
 static inline void FSQ(CPU *C, int r, QUAD v) {
-    uint64_t d; memcpy(&d, &v, 8);
-    uint64_t sign = d >> 63, de = (d >> 52) & 0x7ff, m = d & 0xfffffffffffffull, e, hi, lo;
-    if (de == 0x7ff) e = 0x7fff;
-    else if (de == 0 && m == 0) e = 0;
-    else if (de == 0) {                                                /* double denormal: normalise */
-        int sh = 0;
-        while (!(m & (1ull << 52))) { m <<= 1; sh++; }
-        m &= 0xfffffffffffffull;
-        e = (uint64_t)(16383 - 1022 - sh);
-    } else e = de - 1023 + 16383;
-    hi = sign << 63 | e << 48 | m >> 4;
-    lo = m << 60;
-    C->f[r] = (uint32_t)(hi >> 32); C->f[r + 1] = (uint32_t)hi; C->f[r + 2] = (uint32_t)(lo >> 32); C->f[r + 3] = (uint32_t)lo;
+    C->f[r] = (uint32_t)(v.hi >> 32); C->f[r + 1] = (uint32_t)v.hi;
+    C->f[r + 2] = (uint32_t)(v.lo >> 32); C->f[r + 3] = (uint32_t)v.lo;
 }
 #endif
 static inline uint32_t f2i_(double d) {
@@ -261,7 +242,54 @@ static inline uint32_t f2i_(double d) {
     if (d <= -2147483648.0) return 0x80000000u;
     return (uint32_t)(int32_t)d;
 }
+
+/* Quad operations/conversions used by generated code.  On Linux they are the native
+   type's operations; elsewhere the runtime implements exact binary128 arithmetic. */
+#if QUAD_NATIVE
+static inline QUAD qadd_(QUAD a, QUAD b) { return a + b; }
+static inline QUAD qsub_(QUAD a, QUAD b) { return a - b; }
+static inline QUAD qmul_(QUAD a, QUAD b) { return a * b; }
+static inline QUAD qdiv_(QUAD a, QUAD b) { return a / b; }
+static inline QUAD qfromi_(int32_t v) { return (QUAD)v; }
+static inline QUAD qfroms_(float v) { return (QUAD)v; }
+static inline QUAD qfromd_(double v) { return (QUAD)v; }
+static inline float qtos_(QUAD v) { return (float)v; }
+static inline double qtod_(QUAD v) { return (double)v; }
+static inline uint32_t qtoi_(QUAD v) { return f2i_((double)v); }
+#define QADD qadd_
+#define QSUB qsub_
+#define QMUL qmul_
+#define QDIV qdiv_
+#define QFROMI qfromi_
+#define QFROMS qfroms_
+#define QFROMD qfromd_
+#define QTOS qtos_
+#define QTOD qtod_
+#define QTOI qtoi_
+#else
+QUAD rt_qadd(QUAD a, QUAD b);
+QUAD rt_qsub(QUAD a, QUAD b);
+QUAD rt_qmul(QUAD a, QUAD b);
+QUAD rt_qdiv(QUAD a, QUAD b);
+QUAD rt_qfromi(int32_t v);
+QUAD rt_qfroms(float v);
+QUAD rt_qfromd(double v);
+float rt_qtos(QUAD v);
+double rt_qtod(QUAD v);
+uint32_t rt_qtoi(QUAD v);
+#define QADD rt_qadd
+#define QSUB rt_qsub
+#define QMUL rt_qmul
+#define QDIV rt_qdiv
+#define QFROMI rt_qfromi
+#define QFROMS rt_qfroms
+#define QFROMD rt_qfromd
+#define QTOS rt_qtos
+#define QTOD rt_qtod
+#define QTOI rt_qtoi
+#endif
 QUAD sqrtq_(QUAD q);
+void rt_qcmp(CPU *C, QUAD a, QUAD b, int signal_nan);
 void rt_fcmp(CPU *C, double a, double b, int signal_nan);
 void rt_set_fsr(CPU *C, uint32_t v);
 

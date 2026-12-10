@@ -848,12 +848,6 @@ uint32_t rt_taddcctv(CPU *C, uint32_t a, uint32_t b, uint32_t pc) { return tagge
 uint32_t rt_tsubcctv(CPU *C, uint32_t a, uint32_t b, uint32_t pc) { return tagged(C, a, b, 1, 1, pc); }
 
 /* ------------------------------------------------------------------ FPU */
-#if QUAD_NATIVE
-QUAD sqrtq_(QUAD q) { return (QUAD)sqrtl((long double)q); }
-#else
-QUAD sqrtq_(QUAD q) { return sqrt(q); }
-#endif
-
 void rt_fcmp(CPU *C, double a, double b, int sig)
 {
     uint32_t fcc = (a != a || b != b) ? 3 : a < b ? 1 : a > b ? 2 : 0;

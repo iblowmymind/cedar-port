@@ -60,9 +60,30 @@ def xau_flags():
     return ['-lXau']
 
 
+def mpfr_paths():
+    """(include prefix, static libraries) for MPFR/GMP, needed for exact binary128 on macOS."""
+    if not MACOS:
+        return None, []
+    for d in ('/opt/homebrew', '/usr/local'):
+        mp = os.path.join(d, 'lib/libmpfr.a')
+        gm = os.path.join(d, 'lib/libgmp.a')
+        if os.path.exists(os.path.join(d, 'include/mpfr.h')) and os.path.exists(mp) and os.path.exists(gm):
+            return d, [mp, gm]
+    return None, []
+
+
+def mpfr_cflags():
+    d, libs = mpfr_paths()
+    return ['-DGVX_MPFR', '-I', os.path.join(d, 'include')] if d else []
+
+
+def mpfr_libs():
+    return mpfr_paths()[1]
+
+
 def exe_ldflags():
     """Link flags for a translated executable (modules resolve runtime symbols from it)."""
-    libs = ['-lm'] + x11_libs()
+    libs = ['-lm'] + x11_libs() + mpfr_libs()
     if MACOS:
         return ['-Wl,-export_dynamic'] + libs
     q = []

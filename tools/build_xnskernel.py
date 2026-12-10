@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 RT = os.path.join(REPO, 'runtime')
 XK = os.path.join(REPO, 'xnskernel')
-RT_SRC = ['rt_core.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c', 'rt_modules.c', 'rt_debug.c', 'rt_xnsdev.c', 'rt_tli.c']
+RT_SRC = ['rt_core.c', 'rt_quad.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c', 'rt_modules.c', 'rt_debug.c', 'rt_xnsdev.c', 'rt_tli.c']
 DRIVERS = ['courmux', 'xr', 'pexti', 'pextim_xpe', 'xpe_xr', 'xs_xr', 'xecho_xr', 'nulls']
 
 
@@ -41,7 +41,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     srcs = [os.path.join(RT, f) for f in RT_SRC] + [os.path.join(XK, f) for f in sorted(os.listdir(XK)) if f.endswith('.c')]
-    flags = ['-O2', '-g', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', XK, '-fno-stack-protector'] + hostcc.x11_cflags() + os.environ.get('GVX_CFLAGS', '').split()
+    flags = ['-O2', '-g', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', XK, '-fno-stack-protector'] + hostcc.x11_cflags() + hostcc.mpfr_cflags() + os.environ.get('GVX_CFLAGS', '').split()
 
     def comp(src):
         o = os.path.join(work, os.path.basename(src) + '.o')

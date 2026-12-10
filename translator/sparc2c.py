@@ -837,31 +837,32 @@ class Translator:
         if n == 'fabsd':
             return f'C->f[{rd & ~1}] = C->f[{b & ~1}] & 0x7fffffffu; C->f[{(rd & ~1) + 1}] = C->f[{(b & ~1) + 1}];'
         ops = {'add': '+', 'sub': '-', 'mul': '*', 'div': '/'}
+        qops = {'add': 'QADD', 'sub': 'QSUB', 'mul': 'QMUL', 'div': 'QDIV'}
         for k, sym in ops.items():
             if n == f'f{k}s':
                 return f'FSS(C,{rd}, {S(a)} {sym} {S(b)});'
             if n == f'f{k}d':
                 return f'FSD(C,{rd & ~1}, {D(a)} {sym} {D(b)});'
             if n == f'f{k}q':
-                return f'FSQ(C,{rd & ~3}, {Q(a)} {sym} {Q(b)});'
+                return f'FSQ(C,{rd & ~3}, {qops[k]}({Q(a)}, {Q(b)}));'
         m = {'fsqrts': f'FSS(C,{rd}, sqrtf({S(b)}));', 'fsqrtd': f'FSD(C,{rd & ~1}, sqrt({D(b)}));',
              'fsqrtq': f'FSQ(C,{rd & ~3}, sqrtq_({Q(b)}));',
              'fsmuld': f'FSD(C,{rd & ~1}, (double){S(a)} * (double){S(b)});',
-             'fdmulq': f'FSQ(C,{rd & ~3}, (QUAD){D(a)} * (QUAD){D(b)});',
+             'fdmulq': f'FSQ(C,{rd & ~3}, QMUL(QFROMD({D(a)}), QFROMD({D(b)})));',
              'fitos': f'FSS(C,{rd}, (float)(int32_t)C->f[{b}]);',
              'fitod': f'FSD(C,{rd & ~1}, (double)(int32_t)C->f[{b}]);',
-             'fitoq': f'FSQ(C,{rd & ~3}, (QUAD)(int32_t)C->f[{b}]);',
+             'fitoq': f'FSQ(C,{rd & ~3}, QFROMI((int32_t)C->f[{b}]));',
              'fdtos': f'FSS(C,{rd}, (float){D(b)});', 'fstod': f'FSD(C,{rd & ~1}, (double){S(b)});',
-             'fqtos': f'FSS(C,{rd}, (float){Q(b)});', 'fqtod': f'FSD(C,{rd & ~1}, (double){Q(b)});',
-             'fstoq': f'FSQ(C,{rd & ~3}, (QUAD){S(b)});', 'fdtoq': f'FSQ(C,{rd & ~3}, (QUAD){D(b)});',
+             'fqtos': f'FSS(C,{rd}, QTOS({Q(b)}));', 'fqtod': f'FSD(C,{rd & ~1}, QTOD({Q(b)}));',
+             'fstoq': f'FSQ(C,{rd & ~3}, QFROMS({S(b)}));', 'fdtoq': f'FSQ(C,{rd & ~3}, QFROMD({D(b)}));',
              'fstoi': f'C->f[{rd}] = f2i_((double){S(b)});', 'fdtoi': f'C->f[{rd}] = f2i_({D(b)});',
-             'fqtoi': f'C->f[{rd}] = f2i_((double){Q(b)});',
+             'fqtoi': f'C->f[{rd}] = QTOI({Q(b)});',
              'fcmps': f'rt_fcmp(C, (double){S(a)}, (double){S(b)}, 0);',
              'fcmpd': f'rt_fcmp(C, {D(a)}, {D(b)}, 0);',
-             'fcmpq': f'rt_fcmp(C, (double){Q(a)}, (double){Q(b)}, 0);',
+             'fcmpq': f'rt_qcmp(C, {Q(a)}, {Q(b)}, 0);',
              'fcmpes': f'rt_fcmp(C, (double){S(a)}, (double){S(b)}, 1);',
              'fcmped': f'rt_fcmp(C, {D(a)}, {D(b)}, 1);',
-             'fcmpeq': f'rt_fcmp(C, (double){Q(a)}, (double){Q(b)}, 1);'}
+             'fcmpeq': f'rt_qcmp(C, {Q(a)}, {Q(b)}, 1);'}
         return m[n]
 
     def cond_expr(self, x, cc):
