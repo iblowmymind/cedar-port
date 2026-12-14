@@ -2,11 +2,11 @@
  * x8proxy - give an X client an 8-bit PseudoColor screen with Sun's colormap on any
  * TrueColor X server.
  *
- * GlobalView 2.x draws for 8-bit PseudoColor framebuffers whose default colormap has
+ * Cedar draws for 8-bit PseudoColor framebuffers whose default colormap has
  * Sun's pixel assignment (white 0, black 1): its raster code stores ink bits as pixel
  * values and it cannot initialise a 24-bit screen.  Rather than a nested X server, this
- * proxy sits between GlobalView and the real display and rewrites the protocol, so that
- * GlobalView's windows are ordinary top-level windows on the user's desktop:
+ * proxy sits between Cedar and the real display and rewrites the protocol, so that
+ * Cedar's windows are ordinary top-level windows on the user's desktop:
  *
  *   - connection setup: the screen is presented as depth 8 with one PseudoColor visual
  *     (it keeps the id of the server's TrueColor root visual, so ids need no rewriting),
@@ -32,7 +32,7 @@
  *
  *   x8proxy [-display host:N] [-n N] [-v]
  * listens on display :N (default: the first free one from 20) and prints ":N" on stdout
- * once it is ready.  It runs until killed (the gvx wrapper starts and owns it).
+ * once it is ready.  It runs until killed (run-cedarcd.sh starts it when needed).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -286,7 +286,7 @@ static void init_quartz_compat(void)
     logf_("quartz-wm replacement raise %s", quartz_wm ? "enabled" : "disabled");
 }
 
-/* quartz-wm swallows a click that activates an unfocused window.  GlobalView's
+/* quartz-wm swallows a click that activates an unfocused window.  Cedar's
    fixed-size transient dialogs are globally active (their WM_HINTS input flag is
    False), so quartz-wm only sends WM_TAKE_FOCUS and waits for the client to move
    the input focus; until that happens every click is another activation click.
@@ -294,7 +294,7 @@ static void init_quartz_compat(void)
    corrected WM_HINTS property before they are mapped.  The correction is inserted
    into the proxied request stream: an independent upstream connection would race
    CreateWindow/MapWindow.  Only fixed-size transients are changed, so popups and
-   ordinary document windows keep GlobalView's global-active focus model. */
+   ordinary document windows keep Cedar's global-active focus model. */
 static winstate_t *winstate_get(conn_t *c, uint32_t win, int create)
 {
     for (winstate_t *w = c->winstates; w; w = w->next) if (w->id == win) return w;
@@ -367,7 +367,7 @@ static void quartz_set_input_focus(conn_t *c, uint32_t win)
     c->focus_win = win;
 }
 
-/* quartz-wm reparents and configures a transient while GlobalView is still
+/* quartz-wm reparents and configures a transient while Cedar is still
    selecting input on it.  When the real Expose/ConfigureNotify pair arrives before
    that final event-mask selection it is lost, and the confirmation code repaints
    only when its long timeout runs.  Once exposure events have actually been
@@ -441,7 +441,7 @@ static uint32_t rgb_pixel(conn_t *c, uint16_t r, uint16_t g, uint16_t b)
 {
     return scale(r, c->rmask) | scale(g, c->gmask) | scale(b, c->bmask);
 }
-/* server pixel for a client pixel (looked up in the default colormap: GlobalView draws
+/* server pixel for a client pixel (looked up in the default colormap: Cedar draws
    in windows that use it, or in colormaps whose cells it fills the same way) */
 static uint32_t spix(conn_t *c, uint32_t p)
 {
@@ -514,7 +514,7 @@ static void gc_del(conn_t *c, uint32_t id)
    server's all-ones pixel and black as zero, and under that mapping XOR becomes its
    complement: T(a ^ b) = ~(T(a) ^ T(b)).  So GXxor is sent as GXequiv (and GXequiv as
    GXxor) with the ordinary colour translation: fills, stipples, CopyPlane, text and also
-   CopyArea from pixmaps (whose pixels were translated when they were drawn: GlobalView's
+   CopyArea from pixmaps (whose pixels were translated when they were drawn: Cedar's
    caret is such a copy) come out as on the 8-bit screen. */
 static uint32_t gc_pix(conn_t *c, gcst_t *g, uint32_t p) { return g->mono ? p : spix(c, p); }
 static uint32_t server_func(uint32_t f) { return f == 6 ? 9 : f == 9 ? 6 : f; }
@@ -718,7 +718,7 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         fputc('\n', stderr);
     }
 
-    /* Track root children for the quartz-wm compatibility raise.  GlobalView replaces
+    /* Track root children for the quartz-wm compatibility raise.  Cedar replaces
        directory windows rather than redrawing them: it maps the replacement and unmaps
        its predecessor a few milliseconds later. */
     uint32_t refocus = 0;
@@ -848,7 +848,7 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         uint32_t id = r32(c, q + 4);
         gc_del(c, id);
         /* a GC for a bitmap (cursor shapes, stipples, clip masks) draws bits: its pixels
-           and function are not translated (GlobalView draws its cursors this way) */
+           and function are not translated (Cedar draws its cursors this way) */
         gc_get(c, id)->mono = idget(&c->pixdepth, r32(c, q + 8), 8) == 1;
         gc_values(c, id, q, len, 12, &c->sout, 1);
         return;
@@ -1185,12 +1185,12 @@ static void rewrite_setup(conn_t *c, uint8_t *s, size_t len)
     uint16_t maxreq = r16(c, s + 26);
     int nscreens = s[28], nformats = s[29];
     c->img_msb = s[30] == 1;
-    /* Bitmaps: GlobalView builds its 1-bit images (cursors, icons, stipples) in Sun's
+    /* Bitmaps: Cedar builds its 1-bit images (cursors, icons, stipples) in Sun's
        bit order, most significant bit first, whatever the server says.  Present
        MSBFirst and reverse the bits of 1-bit image data for an LSBFirst server. */
     c->bits_lsb = s[31] == 0;
     s[31] = 1;
-    /* ...and the image byte order MSBFirst too: GlobalView's own X library swaps the
+    /* ...and the image byte order MSBFirst too: Cedar's X library swaps the
        16-bit words of some bitmaps (the text caret) to the byte order it is shown, and
        with MSBFirst bit and byte order 1-bit data is one plain stream of bytes, which
        per-byte bit reversal turns into the LSBFirst/LSBFirst stream the server wants.
@@ -1494,7 +1494,7 @@ int main(int argc, char **argv)
             pf[n++] = (struct pollfd){c->cfd, POLLIN | (c->cout.n ? POLLOUT : 0), 0};
             pf[n++] = (struct pollfd){c->sfd, (c->sfd >= 0 ? POLLIN : 0) | (c->sout.n ? POLLOUT : 0), 0};
         }
-        /* GlobalView has quit: once it has been connected and no client is left for
+        /* Cedar has quit: once it has been connected and no client is left for
            idle_exit seconds (default 300; 0 = never), the proxy goes too */
         int timeout = (served && !conns && idle_exit > 0) ? idle_exit * 1000 : -1;
         uint64_t now = now_ms();

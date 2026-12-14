@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
 modport.py - ahead-of-time translation of PCR loadable modules (SPARC ELF or
-SunOS a.out relocatables) into native shared objects that the runtime registers when GlobalView loads them.
+SunOS a.out relocatables) into native shared objects that the runtime registers when Cedar loads them.
 
   modport.py one ELF-FILE OFFSET SIZE OUT.so      translate one image (used by the runtime)
   modport.py scan [--cache DIR] PATH...            translate every relocatable found in the
-                                                   files/directories (newAppls containers, the
-                                                   NS volume's loader files, ...)
+                                                   files/directories
 
 Cache key (also computed by runtime/rt_modules.c): FNV-1a 64 of the ELF image bytes and
 their length, "<16 hex>-<hex length>.so".
@@ -21,7 +20,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO, 'translator'))
 import hostcc
 import aout2elf
-DEFAULT_CACHE = '/opt/XSoft/GVX/native'
+DEFAULT_CACHE = os.path.join(tempfile.gettempdir(), f'.cedar-modcache.{os.getuid()}')
 CC = os.environ.get('CC') or shutil.which('clang') or 'gcc'
 
 

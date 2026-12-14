@@ -2,9 +2,8 @@
  * rt_imports.c - native implementations of the shared-library functions that
  * dynamically linked Solaris binaries import through their PLT.
  *
- *  - libxnet (XPG4.2 sockets) for GVXPackage
- *  - a subset of libc for the small dynamically linked tools (gvx initiator,
- *    XIST helpers, license tools)
+ *  - libxnet (XPG4.2 sockets) used by Cedar's X11 runtime
+ *  - the libc surface xrpcr and Cedar's loadable modules import
  *
  * A thunk receives the guest CPU with its arguments in %o0..%o5 (and the stack for
  * more), and returns the address to continue at (normally %o7 + 8, like a leaf
@@ -88,8 +87,8 @@ static socklen_t sa_in(uint32_t ga, socklen_t len, struct sockaddr_storage *h)
     h->ss_family = LDU16(ga);
     if (h->ss_family == AF_UNIX) {
         struct sockaddr_un *u = (struct sockaddr_un *)h;
-        /* the socket's file through the install overlay (GlobalView's command channels live
-           in /opt/XSoft/GVX/misc); a path too long for sun_path gets a short alias in /tmp */
+        /* Solaris socket paths are host paths here; a path too long for sun_path gets a
+           short alias in /tmp */
         char gp[sizeof u->sun_path + 1], hb[4096];
         size_t gl = len > 2 ? len - 2 : 0;
         if (gl > sizeof gp - 1) gl = sizeof gp - 1;
@@ -100,7 +99,7 @@ static socklen_t sa_in(uint32_t ga, socklen_t len, struct sockaddr_storage *h)
                 uint32_t hsh = 2166136261u;
                 for (const char *c = hp; *c; c++) hsh = (hsh ^ (uint8_t)*c) * 16777619u;
                 char d[64];
-                snprintf(d, sizeof d, "/tmp/.gvx-sock-%u", (unsigned)getuid());
+                snprintf(d, sizeof d, "/tmp/.cedar-sock-%u", (unsigned)getuid());
                 mkdir(d, 0700);
                 snprintf(u->sun_path, sizeof u->sun_path, "%s/%08x", d, hsh);
             } else
@@ -442,8 +441,7 @@ rt_thunk_fn rt_find_thunk(const char *name)
     return t_missing;
 }
 
-/* host functions callable from guest code at chosen addresses (native hosts such as
-   xnskernel use them for kernel entry points) */
+/* host functions callable from guest code at chosen synthetic addresses */
 static struct { uint32_t pc; rt_thunk_fn fn; } *dimp;
 static uint32_t ndimp, adimp;
 void rt_add_import(uint32_t pc, rt_thunk_fn fn)

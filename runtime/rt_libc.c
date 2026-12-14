@@ -1,6 +1,6 @@
 /*
- * rt_libc.c - Solaris 2.6 libc (and a little libX11) for dynamically linked SPARC
- * programs (gvx initiator, backstop_window, XIST/FlexLM helpers, filters...).
+ * rt_libc.c - Solaris 2.6 libc for dynamically linked SPARC
+ * programs such as Cedar's xrpcr.
  *
  * Functions that are thin system-call wrappers in Solaris libc are implemented by
  * re-entering the Solaris system call layer (sol_syscall), so struct layouts, flag
@@ -32,9 +32,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <arpa/inet.h>
-#include <X11/Xlib.h>
-#include <X11/Xresource.h>
-#include <X11/Xutil.h>
 
 #define A(i) (C->w[i])
 #define SA(i) ((int32_t)C->w[i])
@@ -52,7 +49,7 @@ static uint32_t src_mem(CPU *C, uintptr_t ap, int k) { return LD32((uint32_t)ap 
 static uint32_t errno_addr;
 uint32_t rt_gmalloc(uint32_t n);
 /* the guest's errno: its libc's (copy-relocated) variable, or, in a program that only
-   reaches it through ___errno() (xnstime), a word of its own */
+   reaches it through ___errno(), a word of its own */
 static uint32_t gerrno(void)
 {
     if (!errno_addr) { errno_addr = rt_gmalloc(4); if (errno_addr) ST32(errno_addr, 0); }
@@ -132,8 +129,8 @@ static uint32_t t_mmap(CPU *C)
 static uint32_t t_msync(CPU *C) { rt_sync_shared(A(0), A(1), 0); RETURN(msync(G2H(A(0) & ~(rt_hps - 1)), A(1) + (A(0) & (rt_hps - 1)), MS_SYNC) < 0 ? -1 : 0); }
 static uint32_t t_setpgrp(CPU *C) { uint32_t pc = C->w[7] + 8; C->w[0] = 1; sysc(C, 39, NULL); return pc; }
 static uint32_t t_getpgid(CPU *C) { uint32_t pc = C->w[7] + 8; C->w[1] = C->w[0]; C->w[0] = 4; if (sysc(C, 39, NULL) < 0) C->w[0] = -1; return pc; }
-static uint32_t t_seteuid(CPU *C) { if (rt_seteuid(A(0)) < 0) return fail_errno(C, errno); RETURN(0); }
-static uint32_t t_setegid(CPU *C) { if (rt_setegid(A(0)) < 0) return fail_errno(C, errno); RETURN(0); }
+static uint32_t t_seteuid(CPU *C) { if (seteuid(A(0)) < 0) return fail_errno(C, errno); RETURN(0); }
+static uint32_t t_setegid(CPU *C) { if (setegid(A(0)) < 0) return fail_errno(C, errno); RETURN(0); }
 static uint32_t t_truncate(CPU *C) { char b[4096]; if (truncate(rt_path(A(0), b, sizeof b), A(1)) < 0) return fail_errno(C, errno); RETURN(0); }
 static uint32_t t_ftruncate(CPU *C) { if (ftruncate(SA(0), A(1)) < 0) return fail_errno(C, errno); RETURN(0); }
 static uint32_t t_lockf(CPU *C) { if (lockf(SA(0), SA(1), SA(2)) < 0) return fail_errno(C, errno); RETURN(0); }
@@ -141,14 +138,7 @@ static uint32_t t_getcwd(CPU *C)
 {
     char b[4096];
     if (!getcwd(b, sizeof b)) return fail_null(C, errno);
-    /* in a relocatable install, the Solaris view: inside the install root, the path below
-       it (the File Service's VCS names files in its verifiers from the working directory) */
-    const char *r = b, *root = getenv("GVX_ROOT");
-    char rr[4096];
-    if (root && *root && realpath(root, rr)) {
-        size_t l = strlen(rr);
-        if (!strncmp(b, rr, l) && (b[l] == '/' || !b[l])) r = b[l] ? b + l : "/";
-    }
+    const char *r = b;
     if (strlen(r) + 1 > A(1)) return fail_null(C, ERANGE);
     strcpy((char *)G2H(A(0)), r);
     RETURN(A(0));
@@ -495,7 +485,7 @@ static int fslot(uint32_t gfp)
     if (extra_files && gfp >= extra_files && gfp < extra_files + 16 * MAXF) return 20 + (gfp - extra_files) / 16;
     return -1;
 }
-/* Solaris programs (FLEXlm's l_lfseek, for one) reposition a stream behind stdio's back:
+/* Solaris programs sometimes reposition a stream behind stdio's back:
  * lseek(fp->_file, ...) and then clear _IOEOF|_IOERR (0x10|0x20) in fp->_flag.  The host
  * FILE mirrors those bits into the guest FILE; when the guest has cleared them, the host
  * stream drops its EOF/error state and buffer and continues at the descriptor's offset. */
@@ -526,8 +516,6 @@ static uint32_t t_fopen(CPU *C)
 {
     char b[4096];
     const char *p = rt_path(A(0), b, sizeof b);
-    char ob[4096];
-    p = rt_original_for_read(p, ob, sizeof ob);
     extern int rt_open_special(const char *p);
     int sfd = rt_open_special(p);
     FILE *f = sfd >= 0 ? fdopen(sfd, "r") : fopen(p, gstr(A(1)));
@@ -1080,316 +1068,6 @@ static uint32_t t_sigrelse(CPU *C)
 static uint32_t t_setitimer(CPU *C) { uint32_t pc = C->w[7] + 8; if (sysc(C, 158, NULL) < 0) C->w[0] = -1; return pc; }
 static uint32_t t_abort(CPU *C) { rt_fatal(C, "guest abort()"); }
 
-/* ------------------------------------------------------------------ X11 (display checks, resources) */
-static Display *xdpy[16];
-static void fill_guest_display(uint32_t g, Display *d, int idx);
-static uint32_t gstrdup(const char *s);
-static XrmDatabase xdb[256];
-static int nxdb = 1;
-static uint32_t t_XOpenDisplay(CPU *C)
-{
-    /* "unix:N" (the Solaris form of the local display, which GlobalView's initiator asks
-       for) is ":N" to the host's Xlib: XQuartz's libxcb takes "unix" for a host name */
-    const char *name = A(0) ? gstr(A(0)) : getenv("DISPLAY");
-    char nb[256];
-    if (name && !strncmp(name, "unix:", 5)) { snprintf(nb, sizeof nb, "%s", name + 4); name = nb; }
-    Display *d = XOpenDisplay(name);
-    if (rt_trace & TR_THUNKS) rt_log("XOpenDisplay(%s) = %p", A(0) ? gstr(A(0)) : "(null)", (void *)d);
-    if (!d) RETURN(0);
-    for (int i = 1; i < 16; i++) if (!xdpy[i]) {
-        xdpy[i] = d;
-        uint32_t g = rt_gmalloc(1024);   /* guest Display: Solaris ILP32 public fields */
-        memset(G2H(g), 0, 1024);
-        fill_guest_display(g, d, i);
-        RETURN(g);
-    }
-    XCloseDisplay(d);
-    RETURN(0);
-}
-static Display *gdpy(uint32_t g) { uint32_t i = g ? LD32(g) : 0; return i < 16 ? xdpy[i] : NULL; }
-static uint32_t t_XCloseDisplay(CPU *C) { uint32_t i = A(0) ? LD32(A(0)) : 0; if (i < 16 && xdpy[i]) { XCloseDisplay(xdpy[i]); xdpy[i] = 0; } RETURN(0); }
-static uint32_t t_XrmInitialize(CPU *C) { XrmInitialize(); RETURN(0); }
-static uint32_t newdb(XrmDatabase d) { if (!d) return 0; if (nxdb < 256) { xdb[nxdb] = d; return nxdb++; } return 0; }
-static uint32_t t_XrmGetFileDatabase(CPU *C)
-{
-    char b[4096];
-    RETURN(newdb(XrmGetFileDatabase(rt_path(A(0), b, sizeof b))));
-}
-static uint32_t t_XrmMergeDatabases(CPU *C)
-{
-    uint32_t src = A(0), dstp = A(1);
-    uint32_t dst = LD32(dstp);
-    if (src >= 256) RETURN(0);
-    if (!dst) { ST32(dstp, src); RETURN(0); }
-    XrmMergeDatabases(xdb[src], &xdb[dst]);
-    xdb[src] = 0;
-    RETURN(0);
-}
-static uint32_t t_XrmGetResource(CPU *C)
-{
-    uint32_t db = A(0);
-    if (!db || db >= 256 || !xdb[db]) RETURN(0);
-    char *type = NULL;
-    XrmValue v;
-    if (!XrmGetResource(xdb[db], gstr(A(1)), gstr(A(2)), &type, &v)) RETURN(0);
-    if (A(3)) ST32(A(3), gstrdup(type ? type : "String"));
-    uint32_t s = rt_gmalloc(v.size + 1);
-    memcpy(G2H(s), v.addr, v.size); ST8(s + v.size, 0);
-    ST32(A(4), v.size); ST32(A(4) + 4, s);
-    RETURN(1);
-}
-static uint32_t t_XrmParseCommand(CPU *C)
-{
-    /* (XrmDatabase *db, XrmOptionDescList table, int n, char *name, int *argc, char **argv) */
-    uint32_t dbp = A(0), tab = A(1), n = A(2), argcp = A(4), argvp = A(5);
-    XrmOptionDescRec *opts = calloc(n, sizeof *opts);
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t r = tab + 16 * i;
-        opts[i].option = (char *)gstr(LD32(r));
-        opts[i].specifier = (char *)gstr(LD32(r + 4));
-        opts[i].argKind = LD32(r + 8);
-        opts[i].value = LD32(r + 12) ? (XPointer)gstr(LD32(r + 12)) : NULL;
-    }
-    int argc = LD32(argcp);
-    char **argv = calloc(argc + 1, sizeof *argv);
-    uint32_t *gargv = calloc(argc + 1, 4);
-    for (int i = 0; i < argc; i++) { gargv[i] = LD32(argvp + 4 * i); argv[i] = (char *)gstr(gargv[i]); }
-    uint32_t dbi = LD32(dbp);
-    XrmDatabase d = dbi && dbi < 256 ? xdb[dbi] : NULL;
-    XrmParseCommand(&d, opts, n, gstr(A(3)), &argc, argv);
-    if (!dbi) { dbi = newdb(d); ST32(dbp, dbi); } else xdb[dbi] = d;
-    for (int i = 0; i < argc; i++) {
-        uint32_t g = 0;
-        for (int j = 0; j < LD32(argcp) || j == 0; j++) if (argv[i] == gstr(gargv[j])) { g = gargv[j]; break; }
-        ST32(argvp + 4 * i, g ? g : gstrdup(argv[i]));
-    }
-    ST32(argvp + 4 * argc, 0);
-    ST32(argcp, argc);
-    free(opts); free(argv); free(gargv);
-    RETURN(0);
-}
-
-/* ------------------------------------------------------------------ X11 drawing (backstop_window)
- * The guest sees ILP32 Solaris Xlib structures.  Display/Screen are mirrored into guest
- * memory at the Solaris offsets; GCs and fonts are small handles; XEvents are converted. */
-#define GDPY_SIZE 0x100
-#define GSCR_SIZE 80
-static GC xgc[256];
-static int nxgc = 1;
-static uint32_t gc_handle(GC g) { for (int i = 1; i < nxgc; i++) if (xgc[i] == g) return i; if (nxgc < 256) { xgc[nxgc] = g; return nxgc++; } return 0; }
-static GC hgc(uint32_t h) { return h && h < 256 ? xgc[h] : NULL; }
-static void fill_guest_display(uint32_t g, Display *d, int idx)
-{
-    ST32(g, idx);
-    ST32(g + 8, ConnectionNumber(d));
-    ST32(g + 16, ProtocolVersion(d)); ST32(g + 20, ProtocolRevision(d));
-    ST32(g + 24, gstrdup(ServerVendor(d)));
-    ST32(g + 48, ImageByteOrder(d)); ST32(g + 52, BitmapUnit(d)); ST32(g + 56, BitmapPad(d));
-    ST32(g + 60, BitmapBitOrder(d)); ST32(g + 76, VendorRelease(d));
-    ST32(g + 116, XMaxRequestSize(d));
-    ST32(g + 128, gstrdup(DisplayString(d)));
-    int ns = ScreenCount(d);
-    ST32(g + 132, DefaultScreen(d)); ST32(g + 136, ns);
-    uint32_t scr = rt_gmalloc(GSCR_SIZE * ns);
-    memset(G2H(scr), 0, GSCR_SIZE * ns);
-    ST32(g + 140, scr);
-    for (int i = 0; i < ns; i++) {
-        Screen *s = ScreenOfDisplay(d, i);
-        uint32_t o = scr + GSCR_SIZE * i;
-        ST32(o + 4, g); ST32(o + 8, RootWindowOfScreen(s));
-        ST32(o + 12, WidthOfScreen(s)); ST32(o + 16, HeightOfScreen(s));
-        ST32(o + 20, WidthMMOfScreen(s)); ST32(o + 24, HeightMMOfScreen(s));
-        ST32(o + 36, DefaultDepthOfScreen(s));
-        ST32(o + 40, 0);   /* root_visual: opaque, unused by guests here */
-        ST32(o + 44, gc_handle(DefaultGCOfScreen(s)));
-        ST32(o + 48, DefaultColormapOfScreen(s));
-        ST32(o + 52, WhitePixelOfScreen(s)); ST32(o + 56, BlackPixelOfScreen(s));
-        ST32(o + 60, MaxCmapsOfScreen(s)); ST32(o + 64, MinCmapsOfScreen(s));
-        ST32(o + 68, DoesBackingStore(s)); ST32(o + 72, DoesSaveUnders(s));
-        ST32(o + 76, EventMaskOfScreen(s));
-    }
-}
-static uint32_t t_XDefaultScreenOfDisplay(CPU *C) { uint32_t g = A(0); RETURN(LD32(g + 140) + GSCR_SIZE * LD32(g + 132)); }
-static uint32_t t_XCreateSimpleWindow(CPU *C)
-{
-    /* (dpy, parent, x, y, w, h, border_width, border, background) */
-    uint32_t sp = C->w[6];
-    Window w = XCreateSimpleWindow(gdpy(A(0)), A(1), (int)A(2), (int)A(3), A(4), A(5),
-                                   LD32(sp + 92), LD32(sp + 96), LD32(sp + 100));
-    if (rt_trace & TR_THUNKS) rt_log("XCreateSimpleWindow(%d,%d %ux%u) = 0x%lx", (int)A(2), (int)A(3), A(4), A(5), w);
-    RETURN(w);
-}
-static uint32_t t_XCreateBitmapFromData(CPU *C) { RETURN(XCreateBitmapFromData(gdpy(A(0)), A(1), (const char *)G2H(A(2)), A(3), A(4))); }
-static uint32_t t_XCreateGC(CPU *C)
-{
-    /* XGCValues (ILP32): function, plane_mask, foreground, background, line_width, line_style,
-       cap_style, join_style, fill_style, fill_rule, arc_mode, tile, stipple, ts_x, ts_y, font,
-       subwindow_mode, graphics_exposures, clip_x, clip_y, clip_mask, dash_offset, dashes(char) */
-    XGCValues v; memset(&v, 0, sizeof v);
-    uint32_t m = A(2), p = A(3);
-    if (p) {
-        v.function = LD32(p); v.plane_mask = LD32(p + 4); v.foreground = LD32(p + 8); v.background = LD32(p + 12);
-        v.line_width = LD32(p + 16); v.line_style = LD32(p + 20); v.cap_style = LD32(p + 24); v.join_style = LD32(p + 28);
-        v.fill_style = LD32(p + 32); v.fill_rule = LD32(p + 36); v.arc_mode = LD32(p + 40); v.tile = LD32(p + 44);
-        v.stipple = LD32(p + 48); v.ts_x_origin = LD32(p + 52); v.ts_y_origin = LD32(p + 56); v.font = LD32(p + 60);
-        v.subwindow_mode = LD32(p + 64); v.graphics_exposures = LD32(p + 68); v.clip_x_origin = LD32(p + 72);
-        v.clip_y_origin = LD32(p + 76); v.clip_mask = LD32(p + 80); v.dash_offset = LD32(p + 84); v.dashes = *G2H(p + 88);
-    } else m = 0;
-    RETURN(gc_handle(XCreateGC(gdpy(A(0)), A(1), m, &v)));
-}
-static uint32_t t_XFreeGC(CPU *C) { GC g = hgc(A(1)); if (g) { XFreeGC(gdpy(A(0)), g); xgc[A(1)] = 0; } RETURN(0); }
-static uint32_t t_XSetForeground(CPU *C) { RETURN(XSetForeground(gdpy(A(0)), hgc(A(1)), A(2))); }
-static uint32_t t_XSetFont(CPU *C) { RETURN(XSetFont(gdpy(A(0)), hgc(A(1)), A(2))); }
-static uint32_t t_XSetLineAttributes(CPU *C) { RETURN(XSetLineAttributes(gdpy(A(0)), hgc(A(1)), A(2), A(3), A(4), A(5))); }
-static uint32_t t_XSetDashes(CPU *C) { RETURN(XSetDashes(gdpy(A(0)), hgc(A(1)), A(2), (const char *)G2H(A(3)), A(4))); }
-static uint32_t t_XDrawString(CPU *C)
-{
-    uint32_t sp = C->w[6];
-    RETURN(XDrawString(gdpy(A(0)), A(1), hgc(A(2)), (int)A(3), (int)A(4), (const char *)G2H(A(5)), (int)LD32(sp + 92)));
-}
-static uint32_t t_XMapWindow(CPU *C) { RETURN(XMapWindow(gdpy(A(0)), A(1))); }
-static uint32_t t_XMoveWindow(CPU *C) { RETURN(XMoveWindow(gdpy(A(0)), A(1), (int)A(2), (int)A(3))); }
-static uint32_t t_XSelectInput(CPU *C) { RETURN(XSelectInput(gdpy(A(0)), A(1), A(2))); }
-static uint32_t t_XListFonts(CPU *C)
-{
-    int n = 0;
-    char **l = XListFonts(gdpy(A(0)), gstr(A(1)), (int)A(2), &n);
-    ST32(A(3), n);
-    if (!l) RETURN(0);
-    uint32_t g = rt_gmalloc(4 * (n + 1));
-    for (int i = 0; i < n; i++) ST32(g + 4 * i, gstrdup(l[i]));
-    ST32(g + 4 * n, 0);
-    XFreeFontNames(l);
-    RETURN(g);
-}
-static void put_charstruct(uint32_t g, const XCharStruct *c)
-{
-    ST16(g, c->lbearing); ST16(g + 2, c->rbearing); ST16(g + 4, c->width);
-    ST16(g + 6, c->ascent); ST16(g + 8, c->descent); ST16(g + 10, c->attributes);
-}
-static XFontStruct *xfont[256];
-static uint32_t gfont[256];
-static uint32_t t_XLoadQueryFont(CPU *C)
-{
-    XFontStruct *f = XLoadQueryFont(gdpy(A(0)), gstr(A(1)));
-    if (rt_trace & TR_THUNKS) rt_log("XLoadQueryFont(%s) = %p", gstr(A(1)), (void *)f);
-    if (!f) RETURN(0);
-    /* XFontStruct (ILP32): ext_data, fid, direction, min_char_or_byte2, max_char_or_byte2,
-       min_byte1, max_byte1, all_chars_exist, default_char, n_properties, properties,
-       min_bounds@44, max_bounds@56, per_char@68, ascent@72, descent@76 */
-    uint32_t g = rt_gmalloc(80);
-    memset(G2H(g), 0, 80);
-    ST32(g + 4, f->fid); ST32(g + 8, f->direction); ST32(g + 12, f->min_char_or_byte2); ST32(g + 16, f->max_char_or_byte2);
-    ST32(g + 20, f->min_byte1); ST32(g + 24, f->max_byte1); ST32(g + 28, f->all_chars_exist); ST32(g + 32, f->default_char);
-    put_charstruct(g + 44, &f->min_bounds); put_charstruct(g + 56, &f->max_bounds);
-    if (f->per_char) {
-        int n = (f->max_char_or_byte2 - f->min_char_or_byte2 + 1) * (f->max_byte1 - f->min_byte1 + 1);
-        uint32_t pc = rt_gmalloc(12 * n);
-        for (int i = 0; i < n; i++) put_charstruct(pc + 12 * i, &f->per_char[i]);
-        ST32(g + 68, pc);
-    }
-    ST32(g + 72, f->ascent); ST32(g + 76, f->descent);
-    for (int i = 0; i < 256; i++) if (!xfont[i]) { xfont[i] = f; gfont[i] = g; break; }
-    RETURN(g);
-}
-static XFontStruct *hfont(uint32_t g) { for (int i = 0; i < 256; i++) if (gfont[i] == g && xfont[i]) return xfont[i]; return NULL; }
-static uint32_t t_XTextWidth(CPU *C) { XFontStruct *f = hfont(A(0)); RETURN(f ? XTextWidth(f, gstr(A(1)), (int)A(2)) : 0); }
-static uint32_t t_XUnloadFont(CPU *C) { RETURN(XUnloadFont(gdpy(A(0)), A(1))); }
-static uint32_t t_XStringListToTextProperty(CPU *C)
-{
-    int n = (int)A(1);
-    char **l = calloc(n + 1, sizeof *l);
-    for (int i = 0; i < n; i++) l[i] = (char *)gstr(LD32(A(0) + 4 * i));
-    XTextProperty tp;
-    Status s = XStringListToTextProperty(l, n, &tp);
-    free(l);
-    if (!s) RETURN(0);
-    /* XTextProperty (ILP32): value, encoding, format, nitems */
-    uint32_t v = rt_gmalloc(tp.nitems + 1);
-    memcpy(G2H(v), tp.value, tp.nitems); ST8(v + tp.nitems, 0);
-    ST32(A(2), v); ST32(A(2) + 4, tp.encoding); ST32(A(2) + 8, tp.format); ST32(A(2) + 12, tp.nitems);
-    XFree(tp.value);
-    RETURN(1);
-}
-static int get_textprop(uint32_t g, XTextProperty *tp)
-{
-    if (!g) return 0;
-    tp->value = (unsigned char *)G2H(LD32(g)); tp->encoding = LD32(g + 4); tp->format = LD32(g + 8); tp->nitems = LD32(g + 12);
-    return 1;
-}
-static uint32_t t_XSetWMProperties(CPU *C)
-{
-    /* (dpy, w, window_name, icon_name, argv, argc, normal_hints, wm_hints, class_hints) */
-    uint32_t sp = C->w[6];
-    uint32_t nh = LD32(sp + 92), wh = LD32(sp + 96), ch = LD32(sp + 100);
-    XTextProperty wn, in;
-    int hw = get_textprop(A(2), &wn), hi = get_textprop(A(3), &in);
-    int argc = A(5);
-    char **argv = argc > 0 ? calloc(argc + 1, sizeof *argv) : NULL;
-    for (int i = 0; i < argc; i++) argv[i] = (char *)gstr(LD32(A(4) + 4 * i));
-    XSizeHints sh, *psh = NULL;
-    if (nh) {
-        psh = &sh; memset(&sh, 0, sizeof sh);
-        sh.flags = LD32(nh); sh.x = LD32(nh + 4); sh.y = LD32(nh + 8); sh.width = LD32(nh + 12); sh.height = LD32(nh + 16);
-        sh.min_width = LD32(nh + 20); sh.min_height = LD32(nh + 24); sh.max_width = LD32(nh + 28); sh.max_height = LD32(nh + 32);
-        sh.width_inc = LD32(nh + 36); sh.height_inc = LD32(nh + 40);
-        sh.min_aspect.x = LD32(nh + 44); sh.min_aspect.y = LD32(nh + 48); sh.max_aspect.x = LD32(nh + 52); sh.max_aspect.y = LD32(nh + 56);
-        sh.base_width = LD32(nh + 60); sh.base_height = LD32(nh + 64); sh.win_gravity = LD32(nh + 68);
-    }
-    XWMHints wm, *pwm = NULL;
-    if (wh) {
-        pwm = &wm; memset(&wm, 0, sizeof wm);
-        wm.flags = LD32(wh); wm.input = LD32(wh + 4); wm.initial_state = LD32(wh + 8); wm.icon_pixmap = LD32(wh + 12);
-        wm.icon_window = LD32(wh + 16); wm.icon_x = LD32(wh + 20); wm.icon_y = LD32(wh + 24); wm.icon_mask = LD32(wh + 28);
-        wm.window_group = LD32(wh + 32);
-    }
-    XClassHint cl, *pcl = NULL;
-    if (ch) { pcl = &cl; cl.res_name = (char *)gstr(LD32(ch)); cl.res_class = (char *)gstr(LD32(ch + 4)); }
-    XSetWMProperties(gdpy(A(0)), A(1), hw ? &wn : NULL, hi ? &in : NULL, argv, argc, psh, pwm, pcl);
-    free(argv);
-    RETURN(0);
-}
-static uint32_t t_XNextEvent(CPU *C)
-{
-    /* XEvent (ILP32, 96 bytes): type, serial, send_event, display, window, ... */
-    uint32_t gd = A(0), g = A(1);
-    XEvent e;
-    XNextEvent(gdpy(gd), &e);
-    memset(G2H(g), 0, 96);
-    ST32(g, e.type); ST32(g + 4, e.xany.serial); ST32(g + 8, e.xany.send_event); ST32(g + 12, gd); ST32(g + 16, e.xany.window);
-    switch (e.type) {
-    case KeyPress: case KeyRelease: case ButtonPress: case ButtonRelease: case MotionNotify:
-    case EnterNotify: case LeaveNotify: {
-        XKeyEvent *k = &e.xkey;
-        ST32(g + 20, k->root); ST32(g + 24, k->subwindow); ST32(g + 28, k->time); ST32(g + 32, k->x); ST32(g + 36, k->y);
-        ST32(g + 40, k->x_root); ST32(g + 44, k->y_root); ST32(g + 48, k->state);
-        if (e.type == EnterNotify || e.type == LeaveNotify) {
-            ST32(g + 52, e.xcrossing.mode); ST32(g + 56, e.xcrossing.detail);
-            ST32(g + 60, e.xcrossing.same_screen); ST32(g + 64, e.xcrossing.focus); ST32(g + 68, e.xcrossing.state);
-        } else if (e.type == MotionNotify) { ST8(g + 52, e.xmotion.is_hint); ST32(g + 56, e.xmotion.same_screen); }
-        else { ST32(g + 52, k->keycode); ST32(g + 56, k->same_screen); }
-        break;
-    }
-    case Expose:
-        ST32(g + 20, e.xexpose.x); ST32(g + 24, e.xexpose.y); ST32(g + 28, e.xexpose.width);
-        ST32(g + 32, e.xexpose.height); ST32(g + 36, e.xexpose.count);
-        break;
-    case ConfigureNotify:
-        ST32(g + 20, e.xconfigure.window); ST32(g + 24, e.xconfigure.x); ST32(g + 28, e.xconfigure.y);
-        ST32(g + 32, e.xconfigure.width); ST32(g + 36, e.xconfigure.height); ST32(g + 40, e.xconfigure.border_width);
-        ST32(g + 44, e.xconfigure.above); ST32(g + 48, e.xconfigure.override_redirect);
-        break;
-    case MapNotify: case UnmapNotify: case DestroyNotify:
-        ST32(g + 20, e.xmap.window); ST32(g + 24, e.xmap.override_redirect);
-        break;
-    case ClientMessage:
-        ST32(g + 20, e.xclient.message_type); ST32(g + 24, e.xclient.format);
-        for (int i = 0; i < 5; i++) ST32(g + 28 + 4 * i, e.xclient.data.l[i]);
-        break;
-    }
-    RETURN(0);
-}
-
 /* ------------------------------------------------------------------ directories */
 /* DIR is a guest handle: { int dd_fd; int dd_loc; int dd_size; char *dd_buf } with the host DIR*
    kept here; readdir returns a Solaris struct dirent (d_ino, d_off, d_reclen, d_name[]). */
@@ -1435,22 +1113,8 @@ static uint32_t t_closedir(CPU *C)
     RETURN(0);
 }
 
-/* ------------------------------------------------------------------ more libc (XNS / SDS tools) */
-/* getmsg: a handler installed with SA_RESTART that interrupts the wait restarts it (setty
-   reads the Services Executive's output in its SIGUSR1 handler while it waits for the reply) */
-static uint32_t t_getmsg(CPU *C)
-{
-    uint32_t pc = C->w[7] + 8, a[4];
-    memcpy(a, C->w, sizeof a);
-    for (;;) {
-        rt_sig_restart = 0;
-        if (sysc(C, 85, NULL) >= 0) break;
-        if (C->w[0] != 4 || !rt_sig_restart) { C->w[0] = (uint32_t)-1; break; }
-        memcpy(C->w, a, sizeof a);
-    }
-    return pc;
-}
-SYSW(putmsg, 86) SYSW(pause, 29) SYSW(chown, 16)
+/* ------------------------------------------------------------------ more libc */
+SYSW(getmsg, 85) SYSW(putmsg, 86) SYSW(pause, 29) SYSW(chown, 16)
 
 /* setjmp/longjmp: jmp_buf {flag, sp, pc(o7 of the setjmp call), ...}.  longjmp makes the
    setjmp caller's frame current again exactly as setcontext does: outs from the buffer,
@@ -1562,7 +1226,7 @@ static uint32_t t_strtod(CPU *C)
     C->f[0] = (uint32_t)(u >> 32); C->f[1] = (uint32_t)u;   /* doubles return in %f0/%f1 */
     RETURN(0);
 }
-/* ---- imports of the online help reader (KnowledgeSet krsm) and other programs ---- */
+/* ---- small libc routines used through dlsym by PCR-loaded code ---- */
 static uint32_t t_abs(CPU *C) { RETURN((uint32_t)abs((int32_t)A(0))); }
 static uint32_t t_isascii(CPU *C) { RETURN(A(0) < 128); }
 static uint32_t t_isspace(CPU *C) { RETURN(A(0) < 256 && isspace((int)A(0))); }
@@ -1761,7 +1425,7 @@ static uint32_t t_tmpnam(CPU *C)
     static uint32_t buf;
     static unsigned seq;
     char name[64];
-    snprintf(name, sizeof name, "/tmp/gvx%x%x", (unsigned)getpid() & 0xffff, ++seq);
+    snprintf(name, sizeof name, "/tmp/cedar%x%x", (unsigned)getpid() & 0xffff, ++seq);
     uint32_t dst = A(0);
     if (!dst) {
         if (!buf) buf = rt_gmalloc(64);
@@ -1915,101 +1579,12 @@ static uint32_t t_waitid(CPU *C)
     RETURN(0);
 }
 
-/* ------------------------------------------------------------------ FLEXlm Y2K fix */
-/* FLEXlm 2.x l_date(char *expdate) checks a FEATURE expiration date "d-mon-y".  The
- * original takes a 2-digit year literally (05 -> 1905), so every expiring license written
- * with a 2-digit year after 1999 is reported expired (LM_LONGGONE).  This replacement keeps
- * its semantics (year 0 = permanent, 4-digit years, LM_BADDATE/LM_LONGGONE in
- * lm_cur_job->lm_errno) and windows 2-digit years: 00-69 -> 20xx, 70-99 -> 19xx.
- * sparc2c substitutes it for the guest l_date (see OVERRIDES in sparc2c.py). */
 static uint32_t guest_sym(const char *n)
 {
     extern const uint32_t rt_nsym;
     extern const struct rt_sym rt_syms[];
     for (uint32_t i = 0; i < rt_nsym; i++) if (!strcmp(rt_syms[i].name, n)) return rt_syms[i].pc;
     return 0;
-}
-static uint32_t flexlm_err(int e)
-{
-    static uint32_t cur_job;
-    if (!cur_job) cur_job = guest_sym("lm_cur_job");
-    uint32_t job = cur_job ? LD32(cur_job) : 0;
-    if (job) { ST32(job + 0xc, (uint32_t)e); ST32(job + 0x10, 0); }
-    return (uint32_t)e;
-}
-static uint32_t t_flexlm_l_date(CPU *C)
-{
-    static const char *mons[] = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"};
-    const char *s = gstr(A(0));
-    int day = 0, year = 0, m = -1;
-    char mon[64] = "";
-    int n = sscanf(s, "%d-%63[^-]-%d", &day, mon, &year);
-    if (n == 3 && year == 0) RETURN(0);                  /* permanent */
-    if (n != 3) RETURN(flexlm_err(-11));                 /* LM_BADDATE */
-    if (year >= 1900) year -= 1900;
-    else if (year < 70) year += 100;                     /* Y2K: 2-digit years 00-69 are 20xx */
-    for (char *q = mon; *q; q++) *q = tolower((unsigned char)*q);
-    for (int i = 0; i < 12; i++) if (!strcmp(mon, mons[i])) m = i;
-    if (m < 0) RETURN(flexlm_err(-11));
-    time_t now = time(NULL);
-    struct tm tmv;
-    localtime_r(&now, &tmv);
-    long today = tmv.tm_year * 372L + tmv.tm_mon * 31L + tmv.tm_mday;
-    long exp = year * 372L + m * 31L + day;
-    if (rt_trace & TR_THUNKS) rt_log("l_date(\"%s\"): expires %04d-%02d-%02d -> %s", s, year + 1900, m + 1, day, today <= exp ? "valid" : "expired");
-    if (today <= exp) RETURN(0);
-    RETURN(flexlm_err(-10));                              /* LM_LONGGONE */
-}
-
-/* GVX license broker (gvx.initiator) visibility: every checkout it performs for
- * GlobalView is logged with its FLEXlm result, and the broker's grace fallback (a failed
- * checkout is accepted for 6 days after installation) is logged loudly when used. */
-static const char *flexlm_errname(int e)
-{
-    switch (e) {
-    case 0: return "ok";
-    case -1: return "LM_NOCONFFILE (no license file)";
-    case -2: return "LM_BADFILE (bad license file)";
-    case -3: return "LM_NOSERVER (cannot reach license server)";
-    case -4: return "LM_MAXUSERS (all licenses in use)";
-    case -5: return "LM_NOFEATURE (no such feature)";
-    case -8: return "LM_BADCODE (license key invalid)";
-    case -9: return "LM_NOTTHISHOST (wrong hostid)";
-    case -10: return "LM_LONGGONE (license expired)";
-    case -11: return "LM_BADDATE (bad date in license)";
-    case -21: return "LM_OLDVER (version too old)";
-    case -31: return "LM_NOTSTARTED (start date in the future)";
-    default: return "FLEXlm error";
-    }
-}
-void rt_hook_lm_checkout_demo(CPU *C, uint32_t pc)
-{
-    (void)pc;
-    int r = (int32_t)C->w[0];
-    if (r == -5) rt_log("license: no GVX_demo feature in the license file -> full (non-demo) product");
-    else rt_log("license: checkout GVX_demo -> %d %s", r, flexlm_errname(r));
-}
-void rt_hook_lm_checkout(CPU *C, uint32_t pc)
-{
-    (void)pc;
-    int r = (int32_t)C->w[0];
-    rt_log("license: checkout %s -> %d %s", gstr(C->w[16]), r, flexlm_errname(r));
-}
-static uint32_t t_gvx_timeStamp(CPU *C)
-{
-    /* original: if time() < installationTime + 6 days, *status = 0 (accept failed checkout) */
-    static uint32_t inst_sym;
-    if (!inst_sym) inst_sym = guest_sym("installationTime");
-    uint32_t inst = inst_sym ? LD32(inst_sym) : 0;
-    uint32_t now = (uint32_t)time(NULL);
-    int st = (int32_t)LD32(A(0));
-    if ((int32_t)now < (int32_t)(inst + 0x7e900)) {
-        rt_log("license: WARNING checkout failed (%d %s) - accepted under the 6-day post-install GRACE PERIOD "
-               "(ends %u, now %u)", st, flexlm_errname(st), inst + 0x7e900, now);
-        ST32(A(0), 0);
-    } else
-        rt_log("license: checkout failed (%d %s); grace period over - feature refused", st, flexlm_errname(st));
-    RETURN(0);
 }
 
 /* shutdown(2) does not wait for output space, but PCR retries retryable shutdown
@@ -2083,96 +1658,7 @@ static uint32_t t_getopt(CPU *C)
 }
 
 
-/* ------------------------------------------------------------------ for the XNS File Service */
-/* (the SDS File Service: the Siemens BS5800 Courier server and its tools) */
-
-/* message catalogs: the Solaris gencat format (magic 0xff88ff89; set headers {set, nmsgs,
-   first message header}, message headers {msg, len, offset}).  catopen(name): a name with
-   a '/' is the file, else $NLSPATH (%N the name, %L/%l the language: C) */
-#include <sys/ipc.h>
-#include <sys/msg.h>
-#include <limits.h>
-static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
-struct gcat { uint8_t *d; size_t n; uint32_t strs[64][128]; };
-static struct gcat *gcats[16];
-static uint32_t t_catopen(CPU *C)
-{
-    const char *name = gstr(A(0));
-    char cand[8][1024]; int nc = 0;
-    if (strchr(name, '/')) snprintf(cand[nc++], 1024, "%s", name);
-    else {
-        const char *np = getenv("NLSPATH");
-        char spec[2048];
-        snprintf(spec, sizeof spec, "%s:/usr/lib/locale/C/LC_MESSAGES/%%N", np && *np ? np : "");
-        for (char *t = strtok(spec, ":"); t && nc < 8; t = strtok(NULL, ":")) {
-            char *o = cand[nc]; size_t k = 0;
-            for (const char *p = t; *p && k < 1000; p++) {
-                if (*p == '%' && p[1]) {
-                    p++;
-                    const char *r = *p == 'N' ? name : (*p == 'L' || *p == 'l') ? "C" : *p == '%' ? "%" : "";
-                    while (*r && k < 1000) o[k++] = *r++;
-                } else o[k++] = *p;
-            }
-            o[k] = 0;
-            if (k) nc++;
-        }
-        /* the BS5800 tools look up their catalogs by name beside them ($NLSPATH is a directory) */
-        if (np && *np && nc < 8 && !strchr(np, '%')) snprintf(cand[nc++], 1024, "%s/%s", np, name);
-    }
-    for (int i = 0; i < nc; i++) {
-        char hb[4096];
-        const char *hp = cand[i][0] == '/' ? rt_hpath(cand[i], hb, sizeof hb) : cand[i];
-        FILE *f = fopen(hp, "rb");
-        if (!f) continue;
-        struct gcat *c = calloc(1, sizeof *c);
-        fseek(f, 0, SEEK_END); c->n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
-        c->d = malloc(c->n + 1);
-        if (fread(c->d, 1, c->n, f) != c->n) c->n = 0;
-        fclose(f);
-        if (c->n < 20 || be32(c->d) != 0xff88ff89u) { free(c->d); free(c); continue; }
-        for (int h = 0; h < 16; h++) if (!gcats[h]) { gcats[h] = c; RETURN(h + 1); }
-        free(c->d); free(c);
-        break;
-    }
-    set_gerrno(2);
-    RETURN(-1);
-}
-static uint32_t t_catgets(CPU *C)
-{
-    int h = SA(0) - 1, set = SA(1), num = SA(2);
-    uint32_t dflt = A(3);
-    if (h < 0 || h >= 16 || !gcats[h]) RETURN(dflt);
-    struct gcat *c = gcats[h];
-    if (set > 0 && set < 64 && num > 0 && num < 128 && c->strs[set][num]) RETURN(c->strs[set][num]);
-    /* (both offsets count from the end of the 20-byte file header) */
-    uint32_t nsets = be32(c->d + 4), off_mh = 20 + be32(c->d + 12), off_msg = 20 + be32(c->d + 16);
-    for (uint32_t s = 0; s < nsets && 20 + 12 * (s + 1) <= c->n; s++) {
-        const uint8_t *sh = c->d + 20 + 12 * s;
-        if ((int)be32(sh) != set) continue;
-        uint32_t nm = be32(sh + 4), first = be32(sh + 8);
-        for (uint32_t m = 0; m < nm; m++) {
-            size_t o = off_mh + 12 * (first + m);
-            if (o + 12 > c->n) break;
-            const uint8_t *mh = c->d + o;
-            if ((int)be32(mh) != num) continue;
-            uint32_t len = be32(mh + 4), mo = off_msg + be32(mh + 8);
-            if (mo + len > c->n) break;
-            char *s2 = malloc(len + 1);
-            memcpy(s2, c->d + mo, len); s2[len] = 0;
-            uint32_t g = gstrdup(s2);
-            free(s2);
-            if (set > 0 && set < 64 && num > 0 && num < 128) c->strs[set][num] = g;
-            RETURN(g);
-        }
-    }
-    RETURN(dflt);
-}
-static uint32_t t_catclose(CPU *C)
-{
-    int h = SA(0) - 1;
-    if (h >= 0 && h < 16 && gcats[h]) { free(gcats[h]->d); free(gcats[h]); gcats[h] = 0; }
-    RETURN(0);
-}
+/* ------------------------------------------------------------------ Solaris databases and IPC */
 
 /* popen/pclose: the command runs as system() runs it (sh -c, through rt_host_exec) */
 static pid_t popen_pid[MAXF];
@@ -2272,194 +1758,6 @@ static uint32_t t_seekdir(CPU *C)
     RETURN(0);
 }
 
-/* ndbm: a key/value file of its own (<file>.db: records of key length, value length, key,
-   value), read whole and rewritten by every change.  The File Service keeps small tables in
-   it.  datum results are returned like a struct (caller's [%sp+64]).  The handle is a guest
-   DBM whose first words are dbm_dirf and dbm_pagf, as the File Service locks the database
-   with fcntl on dbm_pagf: the descriptor of <file>.pag, an empty file that is never replaced.
-   Another process may have rewritten the file, so it is read again when it has changed. */
-struct dbent { uint8_t *k, *v; uint32_t kl, vl; };
-struct gdbm { char path[2048]; struct dbent *e; int n, cap, it, ro, fd; uint32_t g; struct timespec mt; off_t sz; ino_t ino; };
-static struct gdbm *gdbms[32];
-static void dbm_save(struct gdbm *d)
-{
-    if (d->ro) return;
-    char tmp[2100];
-    snprintf(tmp, sizeof tmp, "%s.%d", d->path, (int)getpid());
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return;
-    for (int i = 0; i < d->n; i++) {
-        uint8_t h[8] = {d->e[i].kl >> 24, d->e[i].kl >> 16, d->e[i].kl >> 8, d->e[i].kl,
-                        d->e[i].vl >> 24, d->e[i].vl >> 16, d->e[i].vl >> 8, d->e[i].vl};
-        fwrite(h, 1, 8, f); fwrite(d->e[i].k, 1, d->e[i].kl, f); fwrite(d->e[i].v, 1, d->e[i].vl, f);
-    }
-    fclose(f);
-    rename(tmp, d->path);
-    struct stat st;
-    if (!stat(d->path, &st)) { d->ino = st.st_ino; d->sz = st.st_size; d->mt = st.st_mtim; }
-}
-static int dbm_find(struct gdbm *d, const uint8_t *k, uint32_t kl)
-{
-    for (int i = 0; i < d->n; i++) if (d->e[i].kl == kl && !memcmp(d->e[i].k, k, kl)) return i;
-    return -1;
-}
-static void dbm_load(struct gdbm *d)
-{
-    struct stat st;
-    if (stat(d->path, &st) < 0) return;
-    if (st.st_ino == d->ino && st.st_size == d->sz && st.st_mtim.tv_sec == d->mt.tv_sec && st.st_mtim.tv_nsec == d->mt.tv_nsec) return;
-    FILE *f = fopen(d->path, "rb");
-    if (!f) return;
-    for (int i = 0; i < d->n; i++) { free(d->e[i].k); free(d->e[i].v); }
-    d->n = 0; d->ino = st.st_ino; d->sz = st.st_size; d->mt = st.st_mtim;
-    uint8_t h[8];
-    while (fread(h, 1, 8, f) == 8) {
-        uint32_t kl = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3], vl = (uint32_t)h[4] << 24 | h[5] << 16 | h[6] << 8 | h[7];
-        if (d->n == d->cap) { d->cap = d->cap ? 2 * d->cap : 64; d->e = realloc(d->e, d->cap * sizeof *d->e); }
-        struct dbent *e = &d->e[d->n];
-        e->k = malloc(kl + 1); e->v = malloc(vl + 1); e->kl = kl; e->vl = vl;
-        if (fread(e->k, 1, kl, f) != kl || fread(e->v, 1, vl, f) != vl) { free(e->k); free(e->v); break; }
-        d->n++;
-    }
-    fclose(f);
-}
-static struct gdbm *dbm_of(uint32_t h)
-{
-    for (int i = 0; h && i < 32; i++) if (gdbms[i] && gdbms[i]->g == h) { dbm_load(gdbms[i]); return gdbms[i]; }
-    return NULL;
-}
-static uint32_t datum_ret(CPU *C, const uint8_t *p, uint32_t n)
-{
-    uint32_t dest = LD32(C->w[6] + 64), gp = 0;
-    if (p) { gp = rt_gmalloc(n + 1); memcpy(G2H(gp), p, n); ST8(gp + n, 0); }
-    if (dest) { ST32(dest, gp); ST32(dest + 4, p ? n : 0); }
-    C->w[0] = dest;
-    return C->w[7] + 12;
-}
-static uint32_t t_dbm_open(CPU *C)
-{
-    char gp[2048], hb[4096];
-    snprintf(gp, sizeof gp, "%s.db", gstr(A(0)));
-    int fl = SA(1);
-    const char *hp = rt_hpath(gp, hb, sizeof hb);
-    char pag[4100];
-    if (access(hp, F_OK) < 0) {
-        if (!(fl & 0x100 /* O_CREAT */)) return fail_null(C, ENOENT);
-        int fd = open(hp, O_WRONLY | O_CREAT, SA(2) & 0777);
-        if (fd < 0) return fail_null(C, errno);
-        close(fd);
-    }
-    snprintf(pag, sizeof pag, "%.*s.pag", (int)strlen(hp) - 3, hp);
-    int fd = open(pag, O_RDWR | O_CREAT, 0666);
-    if (fd < 0) fd = open(pag, O_RDONLY);
-    if (fd < 0) return fail_null(C, errno);
-    struct gdbm *d = calloc(1, sizeof *d);
-    snprintf(d->path, sizeof d->path, "%s", hp);
-    d->ro = (fl & 3) == 0; d->fd = fd;
-    for (int i = 0; i < 32; i++) if (!gdbms[i]) {
-        gdbms[i] = d; d->g = rt_gmalloc(64);
-        memset(G2H(d->g), 0, 64); ST32(d->g, (uint32_t)fd); ST32(d->g + 4, (uint32_t)fd);
-        dbm_load(d);
-        RETURN(d->g);
-    }
-    close(fd); free(d);
-    return fail_null(C, EMFILE);
-}
-static uint32_t t_dbm_close(CPU *C)
-{
-    struct gdbm *d = dbm_of(A(0));
-    if (!d) RETURN(0);
-    for (int i = 0; i < d->n; i++) { free(d->e[i].k); free(d->e[i].v); }
-    for (int i = 0; i < 32; i++) if (gdbms[i] == d) gdbms[i] = 0;
-    close(d->fd); rt_gfree(d->g); free(d->e); free(d);
-    RETURN(0);
-}
-static uint32_t t_dbm_fetch(CPU *C)
-{
-    struct gdbm *d = dbm_of(A(0));
-    int i = d ? dbm_find(d, G2H(LD32(A(1))), LD32(A(1) + 4)) : -1;
-    return i < 0 ? datum_ret(C, NULL, 0) : datum_ret(C, d->e[i].v, d->e[i].vl);
-}
-static uint32_t t_dbm_store(CPU *C)
-{
-    struct gdbm *d = dbm_of(A(0));
-    if (!d || d->ro) RETURN(-1);
-    uint32_t kl = LD32(A(1) + 4), vl = LD32(A(2) + 4);
-    const uint8_t *k = G2H(LD32(A(1))), *v = G2H(LD32(A(2)));
-    int i = dbm_find(d, k, kl);
-    if (i >= 0 && A(3) == 0 /* DBM_INSERT */) RETURN(1);
-    if (i < 0) {
-        if (d->n == d->cap) { d->cap = d->cap ? 2 * d->cap : 64; d->e = realloc(d->e, d->cap * sizeof *d->e); }
-        i = d->n++;
-        d->e[i].k = malloc(kl + 1); memcpy(d->e[i].k, k, kl); d->e[i].kl = kl;
-    } else free(d->e[i].v);
-    d->e[i].v = malloc(vl + 1); memcpy(d->e[i].v, v, vl); d->e[i].vl = vl;
-    dbm_save(d);
-    RETURN(0);
-}
-static uint32_t t_dbm_delete(CPU *C)
-{
-    struct gdbm *d = dbm_of(A(0));
-    int i = d ? dbm_find(d, G2H(LD32(A(1))), LD32(A(1) + 4)) : -1;
-    if (i < 0) RETURN(-1);
-    free(d->e[i].k); free(d->e[i].v);
-    d->e[i] = d->e[--d->n];
-    dbm_save(d);
-    RETURN(0);
-}
-static uint32_t t_dbm_firstkey(CPU *C)
-{
-    struct gdbm *d = dbm_of(A(0));
-    if (!d || !d->n) return datum_ret(C, NULL, 0);
-    d->it = 1;
-    return datum_ret(C, d->e[0].k, d->e[0].kl);
-}
-static uint32_t t_dbm_nextkey(CPU *C)
-{
-    struct gdbm *d = dbm_of(A(0));
-    if (!d || d->it >= d->n) return datum_ret(C, NULL, 0);
-    int i = d->it++;
-    return datum_ret(C, d->e[i].k, d->e[i].kl);
-}
-
-/* msgsnd: a Solaris message (4-byte mtype) to the host's queue (a long mtype) */
-static uint32_t t_msgsnd(CPU *C)
-{
-    uint32_t sz = A(2);
-    struct { long mtype; char mtext[8192]; } m;
-    if (sz > sizeof m.mtext) return fail_errno(C, EINVAL);
-    m.mtype = (int32_t)LD32(A(1));
-    memcpy(m.mtext, G2H(A(1) + 4), sz);
-    int fl = (SA(3) & 04000) ? IPC_NOWAIT : 0;
-    if (msgsnd(SA(0), &m, sz, fl) < 0) return fail_errno(C, errno);
-    RETURN(0);
-}
-/* msgget, msgrcv, msgctl (setty, the Services Executive's terminal interface): the host's
-   queues; the IPC_CREAT/IPC_EXCL/IPC_NOWAIT/MSG_NOERROR bits are the same on Solaris */
-static uint32_t t_msgget(CPU *C)
-{
-    int r = msgget((key_t)SA(0), SA(1) & 07777);
-    if (r < 0) return fail_errno(C, errno);
-    RETURN(r);
-}
-static uint32_t t_msgrcv(CPU *C)
-{
-    uint32_t sz = A(2);
-    struct { long mtype; char mtext[8192]; } m;
-    if (sz > sizeof m.mtext) sz = sizeof m.mtext;
-    int fl = ((SA(4) & 04000) ? IPC_NOWAIT : 0) | ((SA(4) & 010000) ? MSG_NOERROR : 0);
-    long r = msgrcv(SA(0), &m, sz, (long)SA(3), fl);
-    if (r < 0) return fail_errno(C, errno);
-    ST32(A(1), (uint32_t)m.mtype);
-    memcpy(G2H(A(1) + 4), m.mtext, r);
-    RETURN(r);
-}
-static uint32_t t_msgctl(CPU *C)
-{
-    if (SA(1) != 10) return fail_errno(C, EINVAL);     /* only IPC_RMID */
-    if (msgctl(SA(0), IPC_RMID, NULL) < 0) return fail_errno(C, errno);
-    RETURN(0);
-}
 /* pathconf: Solaris names (_PC_LINK_MAX 1 .. _PC_VDISABLE 9) */
 static uint32_t t_pathconf(CPU *C)
 {
@@ -2482,15 +1780,12 @@ static uint32_t t_fpathconf(CPU *C)
     if (r < 0 && errno) return fail_errno(C, errno);
     RETURN((uint32_t)r);
 }
-/* realpath: the Solaris path (the install root left out) */
+/* realpath */
 static uint32_t t_realpath(CPU *C)
 {
     char b[4096], r[PATH_MAX];
     if (!realpath(rt_path(A(0), b, sizeof b), r)) return fail_null(C, errno);
-    const char *root = getenv("GVX_ROOT");
-    const char *s = r;
-    if (root && *root && !strncmp(r, root, strlen(root)) && r[strlen(root)] == '/') s = r + strlen(root);
-    snprintf((char *)G2H(A(1)), 1024, "%s", s);
+    snprintf((char *)G2H(A(1)), 1024, "%s", r);
     RETURN(A(1));
 }
 /* sbrk: the program break of the brk system call */
@@ -2529,12 +1824,7 @@ static const struct lthunk lthunks[] = {
     T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime), T(tzset),
     T(asctime), T(ctime), T(mktime), T(clock), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),
     T(gethostbyaddr), T(getservbyname), T(execv), T(execl), T(system), T(signal), T(sigrelse), T(setitimer),
-    T(abort), T(XOpenDisplay), T(XCloseDisplay), T(XrmInitialize), T(XrmGetFileDatabase), T(XrmMergeDatabases),
-    T(XrmGetResource), T(XrmParseCommand), T(XDefaultScreenOfDisplay), T(XCreateSimpleWindow),
-    T(XCreateBitmapFromData), T(XCreateGC), T(XFreeGC), T(XSetForeground), T(XSetFont), T(XSetLineAttributes),
-    T(XSetDashes), T(XDrawString), T(XMapWindow), T(XMoveWindow), T(XSelectInput), T(XListFonts),
-    T(XLoadQueryFont), T(XTextWidth), T(XUnloadFont), T(XStringListToTextProperty), T(XSetWMProperties),
-    T(XNextEvent), T(opendir), T(_xftw), T(readdir), T(closedir), T(flexlm_l_date), T(gvx_timeStamp), T(pcr_XR_Shutdown),
+    T(abort), T(opendir), T(_xftw), T(readdir), T(closedir), T(pcr_XR_Shutdown),
     T(getmsg), T(putmsg), T(pause), T(chown), T(setjmp), T(longjmp), T(sigemptyset), T(sigfillset), T(sigaddset),
     T(sigdelset), T(sigismember), T(rand), T(srand), T(setbuf), T(isupper), T(rewind), T(__flsbuf), T(ulimit),
     T(___errno), T(setlocale), T(vprintf), T(openlog), T(syslog), T(_thr_main), T(_thr_keycreate),
@@ -2553,18 +1843,16 @@ static const struct lthunk lthunks[] = {
     {".mul", t_mul}, {".umul", t_umul}, {".div", t_div}, {".rem", t_rem}, {".udiv", t_udiv}, {".urem", t_urem},
     {"__priocntl", t_priocntl}, {"__priocntlset", t_priocntl}, {"putc", t_fputc}, {"getc", t_fgetc},
     {"_filbuf", t_fgetc}, {"__filbuf", t_fgetc},
-    T(catopen), T(catgets), T(catclose), T(popen), T(pclose), T(execvp), T(execlp), T(telldir), T(seekdir),
-    T(dbm_open), T(dbm_close), T(dbm_fetch), T(dbm_store), T(dbm_delete), T(dbm_firstkey), T(dbm_nextkey),
-    T(msgsnd), T(msgget), T(msgrcv), T(msgctl), T(pathconf), T(realpath), T(sbrk), T(strncasecmp), T(strspn), T(endpwent),
+    T(popen), T(pclose), T(execvp), T(execlp), T(telldir), T(seekdir),
+    T(pathconf), T(realpath), T(sbrk), T(strncasecmp), T(strspn), T(endpwent),
 #undef T
     {0, 0}};
 
-rt_thunk_fn rt_find_tli_thunk(const char *name);
 rt_thunk_fn rt_find_libc_thunk(const char *name)
 {
     for (const struct lthunk *t = lthunks; t->name; t++)
         if (!strcmp(t->name, name)) return t->fn;
-    return rt_find_tli_thunk(name);
+    return 0;
 }
 
 void rt_libc_init(CPU *C)

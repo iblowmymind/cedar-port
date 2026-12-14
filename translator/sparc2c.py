@@ -1178,10 +1178,6 @@ class Translator:
 # Guest library routines replaced by native implementations (bug fixes), applied when the
 # symbol is present: {symbol: (thunk name, required string in the image)}
 OVERRIDES = {
-    # FLEXlm 2.x expiration-date check: 2-digit years after 1999 read as 19xx (Y2K)
-    'l_date': ('flexlm_l_date', b'%d-%[^-]-%d'),
-    # GVX license broker grace fallback: same behaviour, but logged
-    'timeStamp': ('gvx_timeStamp', b'GVX_demo'),
     # PCR shutdown retries retryable errors behind output-readiness.  A command-channel
     # peer that stops draining can therefore suspend logout forever; shutdown is only a
     # best-effort flush before close and must not become a rendezvous.
@@ -1205,17 +1201,6 @@ def auto_hooks(img, t):
     if img.module:
         return
     syms = {y.name: y for y in img.syms if y.name}
-    # license broker: log each FLEXlm checkout made by do_checkout
-    dc, lc = syms.get('do_checkout'), syms.get('lm_checkout')
-    if dc and lc:
-        for a in range(dc.value, dc.value + dc.size, 4):
-            x = t.insn(a)
-            if x is not None and x.kind == 'call' and x.target == lc.value:
-                # the first checkout in do_checkout probes for the GVX_demo feature
-                h = 'rt_hook_lm_checkout' if any(v.startswith('rt_hook_lm_checkout') for v in t.hooks.values()) \
-                    else 'rt_hook_lm_checkout_demo'
-                t.hooks[a + 8] = h
-                print(f'  hook {h} at {a + 8:#x}')
     f, r = syms.get('PCR_ILRdrADotOutImpl_Load'), syms.get('PCR_ILRdrADotOutImpl_ProcessRelocs')
     if f and r:
         for a in range(f.value, f.value + f.size, 4):

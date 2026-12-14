@@ -39,31 +39,13 @@ extern uint32_t rt_hps, rt_gps;   /* host page size; page size the guest is told
 gfn rt_lookup(uint32_t pc);
 gfn rt_dyn_lookup(uint32_t pc);
 void rt_precall(CPU *C);
-/* native host programs (e.g. xnskernel) define this to run instead of a guest image */
-/* a native program linked with the runtime (xnskernel) defines rt_native_main and sets
-   rt_has_native_main; the runtime's weak defaults stand in elsewhere (weak definitions,
-   which ELF and Mach-O linkers both resolve) */
-extern void rt_native_main(CPU *C, int argc, char **argv);
-extern int rt_has_native_main;
 void rt_add_import(uint32_t pc, rt_thunk_fn fn);
-/* rt_xnsdev.c: XNS STREAMS devices served by xnskernel */
-const char *rt_xns_devname(const char *path);
-int rt_xns_open(const char *dev, int oflag);
-int rt_xns_is(int fd);
-void rt_xns_forget(int fd);
-int rt_xns_pending(int fd);
-int rt_xns_getmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flagsp, uint32_t bandp);
-int rt_xns_putmsg(int fd, uint32_t ctlp, uint32_t datap, uint32_t flags, uint32_t band);
-ssize_t rt_xns_read(int fd, uint8_t *buf, size_t n);
-ssize_t rt_xns_write(int fd, const uint8_t *buf, size_t n);
-int rt_xns_ioctl(int fd, uint32_t cmd, uint32_t arg, int32_t *res);
 uint32_t rt_gmalloc(uint32_t n);
 void rt_gfree(uint32_t p);
 int rt_module_register_image(const uint8_t *img, size_t n, const uint32_t *bases, const uint32_t *sizes,
                              const uint8_t *isexec, int nsec, const char *name);
 const char *rt_mod_symname(uint32_t pc, uint32_t *off, const char **mod);
 void rt_hook_il_loaded(CPU *C, uint32_t pc);
-void rt_hook_lm_checkout(CPU *C, uint32_t pc);
 void rt_hook_aout_load_entry(CPU *C, uint32_t pc);
 void rt_hook_aout_loaded(CPU *C, uint32_t pc);
 void rt_run_until(CPU *C, uint32_t pc, uint32_t stop);
@@ -116,15 +98,8 @@ void rt_apply_nofile(void);
 /* file system path mapping */
 const char *rt_path(uint32_t guest_ptr, char *buf, size_t n);
 const char *rt_hpath(const char *sol_path, char *buf, size_t n);
-const char *rt_accounts(int group);
-const char *rt_original_for_read(const char *hp, char *buf, size_t n);   /* synthesized /etc/passwd (0), /etc/group (1) */
-int rt_unrelocate_env(const char *in, char *out, size_t n);
-int rt_rewrite_cmd(const char *in, char *out, size_t n);
-int rt_is_sparc_elf(const char *host_path);
-int rt_priv_ok(int r);
+const char *rt_accounts(int group);   /* synthesized /etc/passwd (0), /etc/group (1) */
 int rt_host_exec(const char *path, char **argv, char **envp);
-int rt_seteuid(uint32_t u);
-int rt_setegid(uint32_t g);
 
 /* guest string helpers */
 static inline const char *gstr(uint32_t a) { return (const char *)G2H(a); }

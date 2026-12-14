@@ -2,7 +2,7 @@
 hostcc.py - compiler and linker flags for the host the translated programs are built on:
 Linux (x86-64, arm64) or macOS (x86-64, arm64; X11 from XQuartz or Homebrew).
 
-Used by translator/build.py, tools/modport.py and tools/build_xnskernel.py.
+Used by translator/build.py and tools/modport.py.
 """
 import os
 import platform
@@ -83,7 +83,7 @@ def mpfr_libs():
 
 def exe_ldflags():
     """Link flags for a translated executable (modules resolve runtime symbols from it)."""
-    libs = ['-lm'] + x11_libs() + mpfr_libs()
+    libs = ['-lm'] + mpfr_libs()
     if MACOS:
         return ['-Wl,-export_dynamic'] + libs
     q = []

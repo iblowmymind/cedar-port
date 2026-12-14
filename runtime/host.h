@@ -1,6 +1,6 @@
 /*
  * host.h - the host operating system under the runtime: Linux (x86-64, arm64) or macOS
- * (x86-64, arm64).  Included first by every runtime and xnskernel source.
+ * (x86-64, arm64).  Included first by every runtime source.
  *
  * The runtime is written against Linux; on macOS the few Linux-only interfaces it uses
  * are provided here (memfd_create, the executable's path, the mount table, MSG_NOSIGNAL,

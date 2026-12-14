@@ -3,8 +3,8 @@
  * Linux has a native 128-bit floating type on both supported architectures.  macOS does
  * not (long double is binary64 there), so QUAD is the raw binary128 register image and
  * MPFR evaluates the operation at exactly 113 bits of precision before the result is
- * encoded back into binary128.  The no-MPFR fallback is the old binary64 approximation:
- * it keeps ordinary GVX programs buildable, but is not exact enough for Cedar.
+ * encoded back into binary128.  The no-MPFR fallback is a binary64 approximation and
+ * is not exact enough for Cedar.
  */
 #include "host.h"
 #include "cpu.h"

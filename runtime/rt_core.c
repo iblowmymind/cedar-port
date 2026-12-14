@@ -38,7 +38,7 @@ CPU rt_cpu;
 uint32_t rt_lockmap[RT_LOCKMAP_WORDS];
 unsigned rt_trace;
 FILE *rt_logf;
-const char *rt_progname = "gvx";
+const char *rt_progname = "cedar";
 uint32_t rt_brk_start, rt_brk_cur, rt_brk_mapped;
 
 /* ------------------------------------------------------------------ logging */
@@ -254,7 +254,7 @@ static int emu_backing_fd(uint32_t lo, uint32_t span, int fd, off_t reloff, stru
 {
     char dir[128], path[512], tmp[512];
     const char *td = getenv("TMPDIR");
-    snprintf(dir, sizeof dir, "%s/.gvx-shm.%u", td && *td ? td : "/tmp", (unsigned)getuid());
+    snprintf(dir, sizeof dir, "%s/.cedar-shm.%u", td && *td ? td : "/tmp", (unsigned)getuid());
     mkdir(dir, 0700);
     snprintf(path, sizeof path, "%s/map.%u.%llx.%llx.%x.%llx.%x", dir,
              (unsigned)getpgrp(), (unsigned long long)st->st_dev,
@@ -553,9 +553,8 @@ static void load_image(void)
         if (va + msz > maxend) maxend = va + msz;
     }
     /* DT_DEBUG: ld.so.1 stores the address of its r_debug there, and a program may read
-       it without a check (the collector of the File Service's fsadm5 and p10 walks
-       r_debug->r_map for the data of shared objects).  There are none here: an r_debug
-       with an empty link map, after the image. */
+       it without a check.  There are no shared objects here: an r_debug with an empty
+       link map, after the image. */
     for (int i = 0; i < phnum; i++) {
         const uint8_t *ph = e + phoff + i * phentsize;
         if (be32(ph) != 2) continue;
@@ -977,9 +976,6 @@ static __attribute__((noinline)) void run_on_stack(void *top, void (*fn)(void))
 #endif
 }
 
-__attribute__((weak)) int rt_has_native_main = 0;
-__attribute__((weak)) void rt_native_main(CPU *C, int argc, char **argv) { (void)C; (void)argc; (void)argv; }
-
 static void guest_main_uc(void) { guest_main(NULL); }
 
 static void *guest_main(void *unused)
@@ -996,10 +992,7 @@ static void *guest_main(void *unused)
     uint32_t *ga = calloc(g_argc + 1, 4), *ge = calloc(envc + 1, 4);
     uint32_t platform = push_str(&sp, "SUNW,Ultra-1");
     uint32_t execname = push_str(&sp, rt_guest_execname ? rt_guest_execname : g_argv[0]);
-    for (int i = envc - 1; i >= 0; i--) {
-        char eb[8192];
-        ge[i] = push_str(&sp, rt_unrelocate_env(g_envp[i], eb, sizeof eb) ? eb : g_envp[i]);
-    }
+    for (int i = envc - 1; i >= 0; i--) ge[i] = push_str(&sp, g_envp[i]);
     for (int i = g_argc - 1; i >= 0; i--) ga[i] = push_str(&sp, g_argv[i]);
     sp &= ~7u;
     /* auxv (type,value) pairs */
@@ -1023,7 +1016,6 @@ static void *guest_main(void *unused)
     rt_imports_init(C);
     if (rt_trace) rt_log("starting guest at %08x, sp=%08x, %u translated entries", rt_entry_pc, sp, rt_ntab);
     rt_precall(C);
-    if (rt_has_native_main) { rt_native_main(C, g_argc, g_argv); return NULL; }
     rt_run_until(C, rt_entry_pc, 0xffffffffu);
     return NULL;
 }

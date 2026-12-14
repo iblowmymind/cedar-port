@@ -1,9 +1,8 @@
 /*
  * rt_modules.c - natively translated PCR loadable modules.
  *
- * PCR's incremental loader (XR_IncrementalLoadELF) reads SPARC ELF relocatables (the
- * GlobalView applications installed from newAppls, and other loadable modules) into
- * guest memory, relocates them and later calls into them.  Their code was translated
+ * PCR's incremental loader reads SPARC ELF relocatables (Cedar packages and other
+ * loadable modules) into guest memory, relocates them and later calls into them.  Their code was translated
  * ahead of time by sparc2c --object into a shared object (cache key: FNV-1a 64 of the
  * ELF bytes plus its size).  A hook placed just after XR_ILElfRelocate succeeds tells us
  * where each section went; the module's synthetic section bases are filled in and its
@@ -114,7 +113,9 @@ static const char *cache_dir(void)
 {
     const char *d = getenv("GVX_MODCACHE");
     static char b[4096];
-    return d && *d ? d : rt_hpath("/opt/XSoft/GVX/native", b, sizeof b);
+    if (d && *d) return d;
+    snprintf(b, sizeof b, "/tmp/.cedar-modcache.%u", (unsigned)getuid());
+    return b;
 }
 
 /* ------------------------------------------------------------------ registry (shared by VPs) */
@@ -334,9 +335,7 @@ void rt_hook_aout_loaded(CPU *C, uint32_t pc)
 static int translate_module(const char *elfpath, long off, size_t size, const char *key)
 {
     const char *tool = getenv("GVX_MODPORT");
-    static char tb[4096];
-    if (!tool || !*tool) tool = rt_hpath("/opt/XSoft/GVX/native/modport", tb, sizeof tb);
-    if (access(tool, X_OK)) { rt_log("module %s: not translated and no translator at %s", key, tool); return -1; }
+    if (!tool || !*tool || access(tool, X_OK)) { rt_log("module %s: not translated and GVX_MODPORT is not a translator", key); return -1; }
     char out[512];
     snprintf(out, sizeof out, "%s/%s.so", cache_dir(), key);
     rt_log("module %s: translating %s (offset %ld, %zu bytes) -> %s", key, elfpath, off, size, out);
@@ -346,7 +345,7 @@ static int translate_module(const char *elfpath, long off, size_t size, const ch
     if (p == 0) {
         char o[32], s[32];
         snprintf(o, sizeof o, "%ld", off); snprintf(s, sizeof s, "%zu", size);
-        /* keep the translator's output out of GVX's descriptors and logs */
+        /* keep the translator's output out of the guest's descriptors and logs */
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); }
         if (rt_logf) dup2(fileno(rt_logf), 2);   /* translator diagnostics go to the runtime log */

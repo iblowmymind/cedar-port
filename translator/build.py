@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RT = os.path.join(os.path.dirname(HERE), 'runtime')
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'tools'))
 import hostcc
-RT_SRC = ['rt_core.c', 'rt_quad.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c', 'rt_modules.c', 'rt_debug.c', 'rt_xnsdev.c', 'rt_tli.c']
+RT_SRC = ['rt_core.c', 'rt_quad.c', 'rt_signals.c', 'sol_syscall.c', 'rt_imports.c', 'rt_libc.c', 'rt_modules.c', 'rt_debug.c']
 
 
 def run(cmd):
@@ -46,7 +46,7 @@ def main():
     srcs = sorted(os.path.join(gen, f) for f in os.listdir(gen) if f.endswith('.c') or f.endswith('.S'))
     srcs += [os.path.join(RT, f) for f in RT_SRC]
     cflags = [a.opt, '-g0', '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-I', gen,
-              '-fno-stack-protector', '-fomit-frame-pointer'] + hostcc.x11_cflags() + hostcc.mpfr_cflags() + os.environ.get('GVX_CFLAGS', '').split()
+              '-fno-stack-protector', '-fomit-frame-pointer'] + hostcc.mpfr_cflags() + os.environ.get('GVX_CFLAGS', '').split()
 
     def comp(src):
         o = os.path.join(obj, os.path.basename(src).replace('/', '_') + '.o')

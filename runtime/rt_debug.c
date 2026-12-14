@@ -7,7 +7,6 @@
  *     @symbol (address of a guest symbol), d<number> (a double, occupying two argument
  *     words as in the SPARC calling convention).  Arguments past the sixth are passed on
  *     the stack at %sp+92 as the ABI requires.
- * Used for example to exercise FLEXlm's lm_init/lm_checkout inside gvx.initiator.
  */
 #include "host.h"
 #include "rt.h"
