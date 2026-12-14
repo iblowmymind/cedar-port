@@ -19,15 +19,17 @@ exact path and only searches case-insensitively when that path does not exist.
 
 ## Translation pipeline
 
-`translator/build.py` statically translates the Solaris/SPARC `xrpcr` executable with
-`translator/sparc2c.py` and links the generated C with the runtime in `runtime/`.  The output
-is `build/.work/cedar-build/xrpcr`.
+`translator/gvxtranslate` is the C SPARC-to-native translator adopted from the current
+GlobalView port.  Its `program` command statically translates the Solaris/SPARC `xrpcr`
+executable with `translator/sparc2c.c` and links the generated C with the runtime in
+`runtime/`; the output is `build/.work/cedar-build/xrpcr`.
 
 Cedar's PCR environment loads additional relocatable modules at runtime.  Many CSL-93-16
-modules are SunOS a.out relocatables rather than ELF.  `translator/aout2elf.py` converts those
-to equivalent SPARC ELF relocatables for analysis; `tools/modport.py` translates the modules
+modules are SunOS a.out relocatables rather than ELF.  `translator/aout2elf.c` converts those
+to equivalent SPARC ELF relocatables for analysis; `gvxtranslate modules` translates them
 ahead of time into native shared objects in `build/.work/cedar-modcache`.  Module cache keys
-are FNV-1a hashes of the exact relocatable bytes plus their lengths.
+are FNV-1a hashes of the exact original relocatable bytes plus their lengths, so the a.out
+conversion does not change a module's identity.
 
 `runtime/rt_modules.c` hooks PCR's incremental loader after relocation succeeds.  It maps the
 native module's synthetic section bases to the addresses PCR chose in guest memory and adds the
@@ -58,8 +60,8 @@ executing SPARC helper programs or rewriting an installation root in child envir
 
 Cedar uses extended-precision floating point in ways the original double-rounding host quad
 emulation did not reproduce accurately enough.  `runtime/rt_quad.c` therefore has a precise
-SPARC quad path, using MPFR when available.  `tools/hostcc.py` supplies the platform-specific
-compiler/linker flags.
+SPARC quad path, using MPFR when available.  `gvxtranslate` supplies the platform-specific
+compiler/linker flags while building translated executables and `x8proxy`.
 
 ## X11 path
 

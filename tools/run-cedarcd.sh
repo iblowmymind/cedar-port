@@ -13,8 +13,19 @@ chmod +x "$PKG/xrpcr" "$PKG/x11v" "$PKG"/exec/* 2>/dev/null || true
 
 BUILD=$REPO/build/.work/cedar-build
 mkdir -p "$BUILD" "$REPO/build/.work/cedar-modcache"
+GVXT=$BUILD/gvxtranslate
+TSRC="$REPO/translator/gvxtranslate.c $REPO/translator/sparc2c.c $REPO/translator/sparc2c.h $REPO/translator/aout2elf.c $REPO/translator/aout2elf.h $REPO/translator/sha1.c"
+GVXT_ID=$(cat $TSRC | cksum | cut -d' ' -f1)
+REBUILD=
+[ -x "$GVXT" ] || REBUILD=1
+for f in $TSRC; do [ ! "$f" -nt "$GVXT" ] || REBUILD=1; done
+if [ -n "$REBUILD" ]; then
+    ${CC:-cc} -O2 -D_GNU_SOURCE -I"$REPO/translator" -DGVXT_ID="\"$GVXT_ID\"" \
+        -o "$GVXT" "$REPO/translator/gvxtranslate.c" "$REPO/translator/sparc2c.c" "$REPO/translator/aout2elf.c" "$REPO/translator/sha1.c" -lm
+fi
+GVXTCMD=("$GVXT" --runtime "$REPO")
 if [ -z "${CEDAR_SKIP_BUILD:-}" ]; then
-    python3 "$REPO/translator/build.py" "$PKG/xrpcr" "$BUILD/xrpcr" --work "$BUILD/xrpcr.build" --jobs "${JOBS:-4}" --cc "${CC:-cc}"
+    "${GVXTCMD[@]}" program "$PKG/xrpcr" "$BUILD/xrpcr" --work "$BUILD/xrpcr.build" --jobs "${JOBS:-4}" --cc "${CC:-cc}"
 fi
 
 # Cedar speaks TCP X11 (port 6000+display) and expects Sun's MSBFirst bitmaps.
@@ -35,7 +46,7 @@ if [ -z "${CEDAR_DIRECT_X:-}" ]; then
     X8N=${CEDAR_X8DISPLAY:-20}
     X8P=$BUILD/x8proxy
     if [ ! -x "$X8P" ] || [ "$REPO/x8proxy/x8proxy.c" -nt "$X8P" ]; then
-        XF="$(python3 "$REPO/tools/hostcc.py" x11) $(python3 "$REPO/tools/hostcc.py" xau)"
+        XF="$("${GVXTCMD[@]}" flags x11) $("${GVXTCMD[@]}" flags xau)"
         ${CC:-cc} -O2 -o "$X8P" "$REPO/x8proxy/x8proxy.c" $XF
     fi
     XSOCK=/tmp/.X11-unix/X$X8N
@@ -75,7 +86,8 @@ fi
 cd "$PKG"
 export XeroxCedar=$XC
 export GVX_MODCACHE=${GVX_MODCACHE:-$REPO/build/.work/cedar-modcache}
-export GVX_MODPORT=${GVX_MODPORT:-$REPO/tools/modport.py}
+export GVX_MODPORT=${GVX_MODPORT:-$GVXT}
+export GVX_RUNTIME=${GVX_RUNTIME:-$REPO}
 export GVX_CASEFOLD=1
 # argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
 exec -a ./xrpcr "$BUILD/xrpcr" -vp "${CEDAR_VP:-2}" -noexec -initial_command "@ ../common/x11v.pcr" "$@"

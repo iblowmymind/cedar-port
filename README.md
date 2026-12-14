@@ -66,10 +66,9 @@ is installed or required.
 
 ## Layout
 
-- `translator/` — SPARC-to-C translator, SunOS a.out conversion, native build driver
+- `translator/` — C SPARC-to-C translator (`gvxtranslate`), including SunOS a.out conversion
 - `runtime/` — Solaris syscall/PCR support runtime used by the translated code
 - `tools/fetch_cedarcd.py` — verified CSL-93-16 ISO downloader/extractor
-- `tools/modport.py` — ahead-of-time translator for PCR loadable modules
 - `tools/run-cedarcd.sh` — Cedar launcher
 - `tools/xtcpproxy.py` — TCP-to-Unix-socket X11 endpoint Cedar expects
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy

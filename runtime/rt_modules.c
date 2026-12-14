@@ -350,7 +350,7 @@ static int translate_module(const char *elfpath, long off, size_t size, const ch
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); }
         if (rt_logf) dup2(fileno(rt_logf), 2);   /* translator diagnostics go to the runtime log */
         extern char **environ;
-        char *const argv[] = {(char *)tool, (char *)"one", (char *)elfpath, o, s, out, NULL};
+        char *const argv[] = {(char *)tool, (char *)"module", (char *)elfpath, o, s, out, NULL};
         execve(tool, argv, environ);
         _exit(127);
     }
