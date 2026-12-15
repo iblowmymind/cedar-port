@@ -2,7 +2,7 @@
 
 This is the modern port of a semi-complete distribution of Cedar 10.1 for SPARC Solaris, released alongside the paper "Using Threads in Interactive Systems: A Case Study" (1993) as a companion CD-ROM.
 
-Like its sister project, [gvx-port](https://github.com/iblowmymind/gvx-port), cedar-port uses a sparc2c translator, couples that with Solaris runtime wrappers and produces executable code that runs on modern platforms, such as macOS x64/arm64 and Linux x64/arm64 (and theoretically Windows through WSL2). The main binary `xrpcr` is converted directly while the loadable Cedar PCR modules (.o) are translated ahead-of-time and cached. Newly added modules can also be translated too (therefore Mimosa works). Finally, an X11 proxy is included that converts modern true-color X displays to MSBFirst psuedo-color X displays that Cedar/GVX expects.
+Like its sister project, [gvx-port](https://github.com/iblowmymind/gvx-port), cedar-port uses a sparc2c translator, couples that with Solaris runtime wrappers and produces executable code that runs on modern platforms, such as macOS arm64 and Linux x64/arm64 (and theoretically Windows through WSL2). The main binary `xrpcr` is converted directly while the loadable Cedar PCR modules (.o) are translated ahead-of-time and cached. Newly added modules can also be translated too (therefore Mimosa works). Finally, an X11 proxy is included that converts modern true-color X displays to MSBFirst psuedo-color X displays that Cedar/GVX expects.
 
 Networking is not implemented. Unix subprocess execution through PCR_ExecServer is implemented and used by Cedar compile commands.
 

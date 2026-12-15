@@ -23,8 +23,6 @@ jobs:
             platform: linux-arm64
           - runner: macos-15
             platform: macos-arm64
-          - runner: macos-15-intel
-            platform: macos-x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 340
     steps:
@@ -142,7 +140,7 @@ jobs:
           set -euo pipefail
           ls -lh out/*/
           packages=$(ls out/*/*.tar.gz | wc -l)
-          [ "$packages" -eq 4 ] || { echo "$packages packages, expected 4"; exit 1; }
+          [ "$packages" -eq 3 ] || { echo "$packages packages, expected 3"; exit 1; }
           gh release delete nightly -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
           gh release create nightly -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
