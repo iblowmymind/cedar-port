@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run-cedarcd.sh [CD-TREE]: translate and run the CSL-93-16 Cedar CD environment.
-# CD-TREE is the output of tools/fetch_cedarcd.py (default: build/.work/csl-93-16-cdrom).
+# CD-TREE is the output of tools/fetch_cedarcd.sh (default: build/.work/csl-93-16-cdrom).
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CD=${1:-$REPO/build/.work/csl-93-16-cdrom}
@@ -34,9 +34,12 @@ fi
 [ -x "$BUILD/xrpcr" ] || { echo "run-cedarcd: no translated xrpcr at $BUILD/xrpcr" >&2; exit 1; }
 
 # Cedar speaks TCP X11 (port 6000+display) and expects Sun's MSBFirst bitmaps.
-# x8proxy presents an 8-bit PseudoColor, MSBFirst display on top of the real server;
-# xtcpproxy gives that Unix-socket display the TCP endpoint Cedar wants.  Set
+# x8proxy presents an 8-bit PseudoColor, MSBFirst display on top of the real server
+# and itself listens on both the Unix socket and localhost TCP endpoint.  Set
 # CEDAR_DIRECT_X=1 to bypass x8proxy (useful only for debugging: modern servers are LSBFirst).
+tcp_listening() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
 if [ "$(uname -s)" = Darwin ]; then
     PATH="/opt/X11/bin:$PATH"
     if [ -z "${CEDAR_REAL_DISPLAY:-}" ] && { [ -z "${DISPLAY:-}" ] || ! xdpyinfo >/dev/null 2>&1; }; then
@@ -54,26 +57,13 @@ if [ -z "${CEDAR_DIRECT_X:-}" ]; then
         XF="$("${GVXTCMD[@]}" flags x11) $("${GVXTCMD[@]}" flags xau)"
         ${CC:-cc} -O2 -o "$X8P" "$REPO/x8proxy/x8proxy.c" $XF
     fi
-    XSOCK=/tmp/.X11-unix/X$X8N
-    if ! python3 - "$XSOCK" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket(socket.AF_UNIX)
-sys.exit(0 if s.connect_ex(sys.argv[1]) == 0 else 1)
-PY
-    then
-        rm -f "$XSOCK"
-        "$X8P" -display "$REALDISPLAY" -n "$X8N" >/tmp/.cedar-x8proxy.$X8N.out 2>/tmp/.cedar-x8proxy.$X8N.log &
-        for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$XSOCK" ] && break; sleep 0.2; done
-    fi
     XPORT=$((6000 + X8N))
-    if ! python3 - "$XPORT" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket()
-sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)
-PY
-    then
-        python3 "$REPO/tools/xtcpproxy.py" "$XPORT" "$XSOCK" >/dev/null 2>&1 &
+    if ! tcp_listening "$XPORT"; then
+        rm -f /tmp/.cedar-x8proxy.$X8N.out /tmp/.cedar-x8proxy.$X8N.log
+        "$X8P" -display "$REALDISPLAY" -n "$X8N" >/tmp/.cedar-x8proxy.$X8N.out 2>/tmp/.cedar-x8proxy.$X8N.log &
+        for i in 1 2 3 4 5 6 7 8 9 10; do [ -s /tmp/.cedar-x8proxy.$X8N.out ] && break; sleep 0.2; done
     fi
+    tcp_listening "$XPORT" || { echo "run-cedarcd: x8proxy is not listening on TCP port $XPORT" >&2; exit 1; }
     export DISPLAY=:$X8N
 fi
 

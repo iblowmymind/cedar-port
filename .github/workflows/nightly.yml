@@ -34,9 +34,10 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q
-            sudo apt-get install -yq clang pkg-config libx11-dev libxau-dev ccache
+            sudo apt-get install -yq clang pkg-config libx11-dev libxau-dev ccache xorriso
           else
             command -v pkg-config >/dev/null || brew install pkg-config
+            command -v xorriso >/dev/null || brew install xorriso
             curl -fsSL -o /tmp/ccache.tgz https://github.com/ccache/ccache/releases/download/v4.12.1/ccache-4.12.1-darwin.tar.gz
             echo "4cc7353ecfb53102512c1affc09fd52600421c66b8abaeb071a3babd3bf8f530  /tmp/ccache.tgz" | shasum -a 256 -c -
             mkdir -p "$HOME/ccache-bin"

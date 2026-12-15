@@ -12,7 +12,7 @@ host-specific binary distribution can be produced with `./build.sh --release`.
 
 ## Requirements
 
-- Python 3
+- `curl` and `xorriso` for the initial verified CD download/extraction
 - a C compiler (`clang` or `gcc`) and normal development tools
 - X11 client development headers/libraries
 - a running X server and window manager
@@ -37,7 +37,7 @@ stay in `build/.work`:
 - `cedar-build` — translated native `xrpcr` and build intermediates
 - `cedar-modcache` — translated PCR loadable modules
 
-`run-cedarcd.sh` rebuilds `xrpcr` when needed, starts `x8proxy` and `xtcpproxy` unless
+`run-cedarcd.sh` rebuilds `xrpcr` when needed, starts `x8proxy` unless
 `CEDAR_DIRECT_X=1` is set, then executes Cedar with PCR's Unix subprocess support disabled
 (`-noexec`) and the CD's `x11v` startup script.
 
@@ -100,11 +100,10 @@ Useful environment variables:
 
 - `translator/` — C SPARC-to-C translator (`gvxtranslate`), including SunOS a.out conversion
 - `runtime/` — Solaris syscall/PCR support runtime used by the translated code
-- `tools/fetch_cedarcd.py` — verified CSL-93-16 ISO downloader/extractor
+- `tools/fetch_cedarcd.sh` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
 - `tools/dist/bin/` — prefix-style distribution launchers
-- `tools/xtcpproxy.py` — TCP-to-Unix-socket X11 endpoint Cedar expects
-- `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy
+- `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy with the TCP endpoint Cedar expects
 
 `docs/NOTES.md` has implementation notes.
 

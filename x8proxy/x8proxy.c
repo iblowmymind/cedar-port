@@ -32,7 +32,9 @@
  *
  *   x8proxy [-display host:N] [-n N] [-v]
  * listens on display :N (default: the first free one from 20) and prints ":N" on stdout
- * once it is ready.  It runs until killed (run-cedarcd.sh starts it when needed).
+ * once it is ready.  It accepts both the usual Unix socket and localhost TCP
+ * connections on port 6000+N, because Cedar's old Xlib only speaks TCP X11.
+ * It runs until killed (run-cedarcd.sh starts it when needed).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -1326,6 +1328,20 @@ static void conn_close(conn_t *c)
     logf_("client gone");
 }
 
+static int accept_client(int lfd, int tcp)
+{
+    int fd = accept(lfd, NULL, NULL);
+    if (fd < 0) return 0;
+    if (tcp) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }
+    conn_t *c = calloc(1, sizeof *c);
+    c->seqmap = calloc(65536, sizeof *c->seqmap);
+    c->cfd = fd; c->sfd = -1;
+    c->pendtail = &c->pend;
+    c->next = conns; conns = c;
+    logf_("client connected");
+    return 1;
+}
+
 static void process_client(conn_t *c)
 {
     for (;;) {
@@ -1460,7 +1476,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_term); signal(SIGINT, on_term); signal(SIGHUP, on_term);
     mkdir("/tmp/.X11-unix", 01777);
-    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int lfd = -1, tfd = -1;
     struct sockaddr_un sa = {.sun_family = AF_UNIX};
     for (int n = num >= 0 ? num : 20; n < 100; n++) {
         char lock[64];
@@ -1468,27 +1484,47 @@ int main(int argc, char **argv)
         snprintf(lock, sizeof lock, "/tmp/.X%d-lock", n);
         /* a display in use has a lock file (an X server) or a socket someone listens on;
            a socket nobody answers on was left by a proxy that died, and is reused */
-        if (num < 0 && (access(lock, F_OK) == 0 || (access(sa.sun_path, F_OK) == 0 && !stale_socket(sa.sun_path)))) continue;
-        unlink(sa.sun_path);
-        if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0) {
-            chmod(sa.sun_path, 0777);   /* like an X server: any local user may connect */
-            num = n;
-            snprintf(sockpath, sizeof sockpath, "%s", sa.sun_path);
-            break;
+        if (access(lock, F_OK) == 0 || (access(sa.sun_path, F_OK) == 0 && !stale_socket(sa.sun_path))) {
+            if (num >= 0) die("display :%d is already in use", n);
+            continue;
         }
-        if (num >= 0) die("cannot listen on %s: %s", sa.sun_path, strerror(errno));
+        unlink(sa.sun_path);
+        int ufd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (bind(ufd, (struct sockaddr *)&sa, sizeof sa) < 0) {
+            close(ufd);
+            if (num >= 0) die("cannot listen on %s: %s", sa.sun_path, strerror(errno));
+            continue;
+        }
+
+        int xfd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(xfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in ta = {.sin_family = AF_INET, .sin_port = htons(6000 + n), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        if (bind(xfd, (struct sockaddr *)&ta, sizeof ta) < 0) {
+            int e = errno;
+            close(xfd); close(ufd); unlink(sa.sun_path);
+            if (num >= 0) die("cannot listen on TCP port %d: %s", 6000 + n, strerror(e));
+            continue;
+        }
+        chmod(sa.sun_path, 0777);   /* like an X server: any local user may connect */
+        num = n;
+        lfd = ufd;
+        tfd = xfd;
+        snprintf(sockpath, sizeof sockpath, "%s", sa.sun_path);
+        break;
     }
-    if (num < 0) die("no free display number between :20 and :99");
-    if (listen(lfd, 16) < 0) die("listen: %s", strerror(errno));
+    if (num < 0) die("no free display/localhost-TCP pair between :20 and :99");
+    if (listen(lfd, 16) < 0 || listen(tfd, 16) < 0) die("listen: %s", strerror(errno));
     printf(":%d\n", num);
     fflush(stdout);
-    logf_("display :%d -> %s", num, upstream);
+    logf_("display :%d (unix socket and TCP port %d) -> %s", num, 6000 + num, upstream);
     int served = 0;
     for (;;) {
-        struct pollfd pf[1 + 2 * 64];
+        struct pollfd pf[2 + 2 * 64];
         conn_t *cs[64];
         int n = 0, nc = 0;
         pf[n++] = (struct pollfd){lfd, POLLIN, 0};
+        pf[n++] = (struct pollfd){tfd, POLLIN, 0};
         for (conn_t *c = conns; c && nc < 64; c = c->next) {
             cs[nc++] = c;
             pf[n++] = (struct pollfd){c->cfd, POLLIN | (c->cout.n ? POLLOUT : 0), 0};
@@ -1514,21 +1550,11 @@ int main(int argc, char **argv)
             unlink(sa.sun_path);
             exit(0);
         }
-        if (pf[0].revents & POLLIN) {
-            served = 1;
-            int fd = accept(lfd, NULL, NULL);
-            if (fd >= 0) {
-                conn_t *c = calloc(1, sizeof *c);
-                c->seqmap = calloc(65536, sizeof *c->seqmap);
-                c->cfd = fd; c->sfd = -1;
-                c->pendtail = &c->pend;
-                c->next = conns; conns = c;
-                logf_("client connected");
-            }
-        }
+        if ((pf[0].revents & POLLIN) && accept_client(lfd, 0)) served = 1;
+        if ((pf[1].revents & POLLIN) && accept_client(tfd, 1)) served = 1;
         for (int i = 0; i < nc; i++) {
             conn_t *c = cs[i];
-            struct pollfd *pc = &pf[1 + 2 * i], *ps = &pf[2 + 2 * i];
+            struct pollfd *pc = &pf[2 + 2 * i], *ps = &pf[3 + 2 * i];
             uint8_t tmp[65536];
             int dead = 0;
             if (pc->revents & (POLLIN | POLLHUP | POLLERR)) {

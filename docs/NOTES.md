@@ -6,11 +6,12 @@ carried along unused.
 
 ## CD image
 
-`tools/fetch_cedarcd.py` downloads `DISC_IMAGE_NUMBER_1.iso` from the Computer History
-Museum, verifies SHA-256 `37fb2dbfc902a1364208a2b592e7a6c5ff8820ab3c7384db28af84e6b6ef5a69`,
-and extracts it with `tools/iso9660.py`.  The extractor is used instead of mounting the ISO
-or unpacking the nested HTML archive because it preserves the disc's capitalization,
-permissions, dotfiles, `YMTRANS.TBL` files and symlinks.
+`tools/fetch_cedarcd.sh` downloads `DISC_IMAGE_NUMBER_1.iso` from the Computer History
+Museum with `curl`, verifies SHA-256 `37fb2dbfc902a1364208a2b592e7a6c5ff8820ab3c7384db28af84e6b6ef5a69`
+with `sha256sum` or `shasum`, and extracts it with `xorriso`.  `xorriso` is used instead of
+mounting the ISO or unpacking the nested HTML archive because its ISO9660/Rock Ridge reader
+preserves the disc's capitalization, permissions, dotfiles, `YMTRANS.TBL` files and symlinks
+without requiring root or kernel mount support.
 
 The launch tree is the capitalized `Cedar/` directory.  Cedar nevertheless performs some
 lower-case or differently capitalized lookups, so the runtime has an opt-in case-insensitive
@@ -75,16 +76,13 @@ compiler/linker flags while building translated executables and `x8proxy`.
 ## X11 path
 
 Cedar expects a TCP X11 endpoint and Sun-style MSBFirst bitmaps.  Modern X servers are
-normally LSBFirst and often do not listen on TCP.  The launcher therefore chains two small
-proxies:
+normally LSBFirst and often do not listen on TCP.  `x8proxy/x8proxy.c` therefore accepts an
+8-bit PseudoColor, MSBFirst X display on both the usual Unix socket and the corresponding
+localhost TCP port, then rewrites the protocol onto the real display.  It translates pixels
+through the default colormap, rewrites image formats, handles pixmaps/cursors, and leaves
+window management to the host window manager.
 
-1. `x8proxy/x8proxy.c` accepts an 8-bit PseudoColor, MSBFirst X display and rewrites the
-   protocol onto the real display.  It translates pixels through the default colormap,
-   rewrites image formats, handles pixmaps/cursors, and leaves window management to the host
-   window manager.
-2. `tools/xtcpproxy.py` forwards the TCP port Cedar connects to onto `x8proxy`'s Unix socket.
-
-`CEDAR_DIRECT_X=1` bypasses this chain only for debugging; direct modern servers generally do
+`CEDAR_DIRECT_X=1` bypasses this proxy only for debugging; direct modern servers generally do
 not provide the pixel/image format Cedar expects.
 
 Cedar 10.1 has 512 fixed icon slots.  `ViewerOps` computes rows × columns from the screen

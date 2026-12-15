@@ -7,7 +7,7 @@
 # loadable module in the Cedar tree.  --release implies --all-modules and
 # assembles the exact standalone release tree as build/cedar-csl93-OS-ARCH;
 # archiving that tree is left to the caller.  Nothing is installed outside build/.
-set -e
+set -eo pipefail
 REPO=$(cd "$(dirname "$0")" && pwd)
 CD=$REPO/build/.work/csl-93-16-cdrom
 SCAN=1
@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ ! -d "$CD/Cedar" ] && [ ! -d "$CD/cedar" ]; then
-    python3 "$REPO/tools/fetch_cedarcd.py" "$CD"
+    "$REPO/tools/fetch_cedarcd.sh" "$CD"
 fi
 if [ -d "$CD/cedar" ]; then XC=$CD/cedar; else XC=$CD/Cedar; fi
 PKG=$XC/cdpackage/solaris2
@@ -70,18 +70,15 @@ if [ -n "$RELEASE" ]; then
     XF="$("$GVXT" --runtime "$REPO" flags x11) $("$GVXT" --runtime "$REPO" flags xau)"
     ${CC:-cc} -O2 -o "$BUILD/x8proxy" "$REPO/x8proxy/x8proxy.c" $XF
 
-    python3 - "$GVXT" "$REPO" "$XC" "$MODCACHE" <<'PY'
-import os, subprocess, sys
-
-gvxt, repo, root, cache = sys.argv[1:]
-out = subprocess.check_output([gvxt, "--runtime", repo, "images", root], text=True)
-keys = {line.split("\t")[3] for line in out.splitlines()}
-missing = sorted(k for k in keys if not os.path.exists(os.path.join(cache, k + ".so")))
-if missing:
-    print(f"build.sh: {len(missing)} modules are missing from the cache", file=sys.stderr)
-    sys.exit(1)
-print(f"complete module cache: {len(keys)} distinct objects")
-PY
+    KEYS=$("$GVXT" --runtime "$REPO" images "$XC" | awk -F '\t' '{print $4}' | sort -u)
+    MODULE_COUNT=0
+    MISSING=0
+    for KEY in $KEYS; do
+        MODULE_COUNT=$((MODULE_COUNT + 1))
+        [ -f "$MODCACHE/$KEY.so" ] || MISSING=$((MISSING + 1))
+    done
+    [ "$MISSING" = 0 ] || { echo "build.sh: $MISSING modules are missing from the cache" >&2; exit 1; }
+    echo "complete module cache: $MODULE_COUNT distinct objects"
 
     OS=$(uname -s | tr '[:upper:]' '[:lower:]')
     [ "$OS" = darwin ] && OS=macos
@@ -101,7 +98,6 @@ PY
 
     cp "$REPO/tools/dist/bin/cedar" "$REPO/tools/dist/bin/cedar-translate" "$DIST/bin/"
     cp "$WORK/cedar-build/xrpcr" "$WORK/cedar-build/x8proxy" "$WORK/cedar-build/gvxtranslate" "$DIST/libexec/cedar/"
-    cp "$REPO/tools/xtcpproxy.py" "$DIST/libexec/cedar/"
     cp "$WORK/cedar-modcache"/*.so "$DIST/lib/cedar/modcache/"
     cp "$REPO/runtime/cpu.h" "$REPO/runtime/host.h" "$REPO/runtime/rt.h" "$DIST/share/cedar-port/runtime/"
     cp "$REPO/LICENSE" "$DIST/share/doc/cedar-port/"
@@ -138,7 +134,7 @@ the per-user module cache automatically the first time Cedar loads them.  That
 fallback requires a host clang or cc.  To pretranslate modules explicitly:
   bin/cedar-translate /path/to/module-or-directory
 
-Runtime requirements: python3 and an X11 server.  macOS uses XQuartz.
+Runtime requirements: an X11 server.  macOS uses XQuartz.
 EOF
     chmod +x "$DIST/bin/cedar" "$DIST/bin/cedar-translate" "$DIST/libexec/cedar/xrpcr" \
         "$DIST/libexec/cedar/x8proxy" "$DIST/libexec/cedar/gvxtranslate"
