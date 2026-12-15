@@ -101,7 +101,7 @@ int main(int argc, char **argv)
 
     /* Output symbols: locals first, then globals/weak/undefined. */
     uint8_t *osyms = xmalloc(nsym * 12);
-    uint8_t *ostr = xmalloc(4 + sh[sh[si].link].size + 64);
+    uint8_t *ostr = xmalloc(4 + sh[sh[si].link].size + nsym + 1);
     uint32_t ostrn = 4;
     put32(ostr, 0);
     uint32_t nos = 0;
@@ -128,7 +128,7 @@ int main(int argc, char **argv)
             /* SunOS/SPARC a.out used the traditional leading-underscore C symbol
                namespace.  aout2elf strips it for the translator; restore it here so
                PPCR's incremental loader sees the same names as original Cedar objects. */
-            ostr[ostrn++] = '_';
+            if (nm[0] != '_') ostr[ostrn++] = '_';
             size_t nl = strlen(nm) + 1;
             memcpy(ostr + ostrn, nm, nl); ostrn += (uint32_t)nl;
             uint8_t *q = osyms + nos * 12;
