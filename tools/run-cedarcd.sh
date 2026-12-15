@@ -99,6 +99,23 @@ export CEDAR_SUNCC=${CEDAR_SUNCC:-$BUILD/suncc}
 export CEDAR_ELF2AOUT=${CEDAR_ELF2AOUT:-$BUILD/elf2aout}
 export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$REPO}
 export CEDAR_CASEFOLD=1
+# x8proxy hides MIT-SHM because it cannot proxy shared-memory image buffers.
+# Cedar conservatively treats such connections as remote/black-and-white, even
+# though x8proxy implements the 8-bit PseudoColor path it needs.  Ask for color
+# explicitly after startup; users can still override it with a later
+# X11ViewersMode command in COMMANDER_INITIAL_COMMAND or from Cedar's menu.
+case ${COMMANDER_INITIAL_COMMAND:-} in
+    *X11ViewersMode*) ;;
+    *)
+        if [ -n "${COMMANDER_INITIAL_COMMAND:-}" ]; then
+            COMMANDER_INITIAL_COMMAND="X11ViewersMode color8; $COMMANDER_INITIAL_COMMAND"
+        else
+            COMMANDER_INITIAL_COMMAND="X11ViewersMode color8"
+        fi
+        export COMMANDER_INITIAL_COMMAND
+        ;;
+esac
+
 # argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
 # Keep this launcher alive while xrpcr runs so its EXIT trap can stop the
 # per-launch x8proxy.  The subshell uses exec -a to preserve PCR's argv[0].
