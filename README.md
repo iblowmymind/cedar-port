@@ -13,7 +13,7 @@ host-specific binary distribution can be produced with `./build.sh --release`.
 ## Requirements
 
 - `curl` and `xorriso` for the initial verified CD download/extraction
-- a C compiler (`clang` or `gcc`) and normal development tools; `clang` is required when compiling new Cedar/Mesa source through Mimosa
+- a C compiler (`clang` or `gcc`) and normal development tools; `clang` is required for SPARC cross-compilation when building replacement packages or compiling new Cedar/Mesa source through Mimosa
 - X11 client development headers/libraries
 - a running X server and window manager
 
@@ -50,6 +50,15 @@ To pretranslate every loadable object in the CD tree rather than only the boot-t
 
 This is much slower and produces a much larger cache, but after it completes Cedar does not
 need a compiler or translator run when it loads additional packages.
+
+## Replacement packages
+
+`build.sh` overlays every directory in `packages/` onto `Cedar/release` before scanning modules.
+In `packages/<Name>/`, each top-level `.c` file is cross-compiled as a freestanding SPARC V8
+module and converted to `sun4/<name>.c2c.o`; every other top-level file or directory is copied
+unchanged into `Cedar/release/<Name>`.  `packages/DES` is the first such restoration.  Release
+builds include both the overlaid files and the shared host `elf2aout` converter in
+`libexec/cedar`.
 
 ## Binary distribution
 
@@ -120,6 +129,8 @@ Useful environment variables:
 - `runtime/` — Solaris syscall/PCR support runtime used by the translated code
 - `tools/fetch_cedarcd.sh` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
+- `packages/` — replacement Cedar packages overlaid into the release tree (`packages/DES` restores the CD's omitted `DES.require` module)
+- `examples/` — runtime test/load examples, including `test_des_runtime.sh`
 - `tools/dist/bin/` — prefix-style distribution launchers
 - `tools/dist/libexec/cedar/suncc` — clang-based SPARC/a.out compiler driver for Mimosa output
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy with the TCP endpoint Cedar expects

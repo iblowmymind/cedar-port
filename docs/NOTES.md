@@ -50,6 +50,40 @@ module entry points to the runtime's dynamic dispatch table.  PCR uses several f
 processor processes sharing guest memory, so registrations are also replayed through a small
 registry file.
 
+## DES replacement
+
+CSL-93-16 references `DESPackage`, `DESAux`, `DESSoft`, and `DES.require` in
+`Cedar/release/Top/DES.df`, but the actual `Cedar/release/DES` directory is absent from the CD
+(and from the archive mirror of that tree).  Walnut reaches the missing module indirectly:
+`WallTapestry` loads mail/transport packages, `XNSCHName.require` contains
+`Require Cedar DES DES`, and `XNSAuthentication` imports the `DESFace` interface.
+
+Cedar 10.1 does not load Cedar 6 `.bcd` files or old-style require descriptions.  Its PCR loader
+loads SunOS a.out relocatables, while the `Run` command derives the module name and searches
+`sun4/<module>.c2c.o`.  `packages/DES/DESPackage.c` therefore implements the archived
+software-DES semantics directly against Cedar 10.1's C2C/PCR ABI.  The interface fingerprint,
+size (18 slots), and the exact import encodings used by XNSAuthentication were recovered from the
+CD's shipped `XNSAuthImpl.c2c.c`: XNSAuthentication imports only `CorrectParity` (slot 3) and `CryptData`
+(slot 17).
+
+`build.sh` cross-compiles that C source with clang for 32-bit SPARC V8 (V8 is important: PCR and
+the translator do not accept SPARC V9 instructions such as conditional moves), then uses the host
+program built from `translator/elf2aout.c` to merge the clang ELF sections and relocations into
+the SunOS a.out format PCR expects.  More generally, every `packages/<Name>` directory is overlaid
+on `Cedar/release/<Name>` before scanning: top-level `.c` files become `sun4/<name>.c2c.o` and all
+other top-level files are copied verbatim.  DES uses this mechanism to write
+`Cedar/release/DES/sun4/DESPackage.c2c.o` and a minimal `DES.require` containing `Run DESPackage`,
+so release builds cache and ship the replacement like a normal CD module.  Release trees also carry
+`elf2aout` in `libexec/cedar`.
+
+The implementation validates against the standard NBS vector
+`7CA110454A1A6E57 / 01A1D6D039776742 -> 690F5B0D9A26939B`; runtime testing also exercised
+CorrectParity, ECB, CBC, CBCCheck, XOR checksum, and GetRandomKey parity through the real Cedar
+loader.  `MakeKey` is intentionally absent because the archived split DES implementation had
+already removed it.  The `BadKey` error cell and exact error-raising behavior are not reproduced;
+the substitute performs software encryption after the caller-corrected keys used by Cedar's
+authentication code.
+
 ## PCR runtime
 
 The runtime is a Solaris 2.x/PCR compatibility layer, not a full machine emulator:

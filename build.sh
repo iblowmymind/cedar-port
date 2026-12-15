@@ -37,6 +37,76 @@ BUILD=$REPO/build/.work/cedar-build
 MODCACHE=$REPO/build/.work/cedar-modcache
 mkdir -p "$BUILD" "$MODCACHE"
 
+# elf2aout converts clang's SPARC ELF relocatables to the SunOS a.out
+# format consumed by PCR.  Build it before overlaying replacement packages;
+# suncc uses the same converter for interactive Mimosa compilation.
+E2A=$BUILD/elf2aout
+E2ASRC=$REPO/translator/elf2aout.c
+if [ ! -x "$E2A" ] || [ "$E2ASRC" -nt "$E2A" ]; then
+    ${CC:-cc} -O2 -Wall -Wextra -o "$E2A" "$E2ASRC"
+fi
+
+# Replacement packages live in packages/<CedarPackage>/ and are overlaid on
+# the extracted CD before module scanning.  Top-level .c files are compiled
+# as freestanding SPARC V8 and converted to sun4/<name>.c2c.o; every other
+# top-level file or directory (for example DES.require) is copied verbatim.
+# This deliberately lets missing Cedar packages be restored with the same
+# layout they would have had in Cedar/release.
+OVERLAY_PACKAGES=
+if [ -d "$REPO/packages" ]; then
+    for PKGDIR in "$REPO"/packages/*; do
+        [ -d "$PKGDIR" ] || continue
+        PKGNAME=$(basename "$PKGDIR")
+        OVERLAY_PACKAGES="${OVERLAY_PACKAGES:+$OVERLAY_PACKAGES }$PKGNAME"
+        DEST=$XC/release/$PKGNAME
+        mkdir -p "$DEST"
+
+        # The extracted CD tree is mutable.  Keep a manifest of files written by
+        # previous overlay passes so removed/renamed replacement files do not
+        # leak silently into later distributions.
+        MANIFEST=$DEST/.cedar-port-overlay-files
+        if [ -f "$MANIFEST" ]; then
+            while IFS= read -r REL; do
+                case "$REL" in ''|/*|*..*) continue ;; esac
+                rm -rf "$DEST/$REL"
+            done < "$MANIFEST"
+            rm -f "$MANIFEST"
+        fi
+        NEWMANIFEST=$BUILD/$PKGNAME.overlay-files
+        : > "$NEWMANIFEST"
+
+        for SRC in "$PKGDIR"/*.c; do
+            [ -f "$SRC" ] || continue
+            CLANG=${CLANG:-clang}
+            command -v "$CLANG" >/dev/null 2>&1 || {
+                echo "build.sh: clang is required to cross-compile $SRC for SPARC" >&2
+                exit 1
+            }
+            BASE=$(basename "$SRC" .c)
+            ELFOUT=$BUILD/$PKGNAME-$BASE.elf.o
+            AOUTTMP=$BUILD/$PKGNAME-$BASE.c2c.o.tmp
+            TARGET=$DEST/sun4/$BASE.c2c.o
+            mkdir -p "$DEST/sun4"
+            "$CLANG" --target=sparc-sun-solaris2 -m32 -mcpu=v8 -O2 \
+                -ffreestanding -fno-pic -fno-builtin \
+                -c "$SRC" -o "$ELFOUT"
+            "$E2A" "$ELFOUT" "$AOUTTMP" >/dev/null
+            if ! cmp -s "$AOUTTMP" "$TARGET" 2>/dev/null; then
+                cp "$AOUTTMP" "$TARGET"
+            fi
+            echo "sun4/$BASE.c2c.o" >> "$NEWMANIFEST"
+            rm -f "$AOUTTMP"
+        done
+
+        find "$PKGDIR" -mindepth 1 -maxdepth 1 ! -name '*.c' -print0 |
+            while IFS= read -r -d '' ITEM; do
+                cp -pR "$ITEM" "$DEST/"
+                basename "$ITEM" >> "$NEWMANIFEST"
+            done
+        mv "$NEWMANIFEST" "$MANIFEST"
+    done
+fi
+
 # gvxtranslate is the port's C translator.  Its ID is part of the translation stamp;
 # when it changes, cached loadable modules are translated again.
 GVXT=$BUILD/gvxtranslate
@@ -49,7 +119,6 @@ if [ -n "$REBUILD" ]; then
     ${CC:-cc} -O2 -D_GNU_SOURCE -I"$REPO/translator" -DGVXT_ID="\"$GVXT_ID\"" \
         -o "$GVXT" "$REPO/translator/gvxtranslate.c" "$REPO/translator/sparc2c.c" "$REPO/translator/aout2elf.c" "$REPO/translator/sha1.c" -lm
 fi
-${CC:-cc} -O2 -o "$BUILD/elf2aout" "$REPO/translator/elf2aout.c"
 cp "$REPO/tools/dist/libexec/cedar/suncc" "$BUILD/suncc"
 chmod +x "$BUILD/suncc"
 GVXTCMD=("$GVXT" --runtime "$REPO")
@@ -141,6 +210,7 @@ built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cedar_iso_sha256=37fb2dbfc902a1364208a2b592e7a6c5ff8820ab3c7384db28af84e6b6ef5a69
 bundled_modules=$MODULES
 include_cd=yes
+replacement_packages=${OVERLAY_PACKAGES:-none}
 EOF
 
     cat > "$DIST/share/doc/cedar-port/README.txt" <<EOF
@@ -154,14 +224,15 @@ The distribution normally uses its bundled CSL-93-16 CD tree.  To use another
 extracted CD tree:
   bin/cedar /path/to/csl-93-16-cdrom
 
-Every loadable object shipped in the Cedar tree is pretranslated.  New SPARC
-loadable modules, including locally produced Mimosa output, are translated into
-the per-user module cache automatically the first time Cedar loads them.  That
-fallback requires a host clang or cc.  Compiling new Cedar/Mesa source with
-Mimosa requires clang because it is used as a SPARC cross-compiler.  Interface
-symbol files are linked into the flat directory share/cedar-port/mobs and are
-normally visible in Cedar as /tmp/cedar-mobs; for example, from a writable
-working directory containing share/doc/cedar-port/examples/TestPort.mesa:
+Every loadable object shipped in the Cedar tree is pretranslated, including
+replacement packages overlaid by the port.  New SPARC loadable modules,
+including locally produced Mimosa output, are translated into the per-user
+module cache automatically the first time Cedar loads them.  That fallback
+requires a host clang or cc.  Compiling new Cedar/Mesa source with Mimosa
+requires clang because it is used as a SPARC cross-compiler.  Interface symbol
+files are linked into the flat directory share/cedar-port/mobs and are normally
+visible in Cedar as /tmp/cedar-mobs; for example, from a writable working
+directory containing share/doc/cedar-port/examples/TestPort.mesa:
   MkDir sun4
   Compile -path . /tmp/cedar-mobs htap- TestPort
   Run sun4/TestPort.c2c.o
@@ -169,6 +240,10 @@ working directory containing share/doc/cedar-port/examples/TestPort.mesa:
 
 To pretranslate modules explicitly:
   bin/cedar-translate /path/to/module-or-directory
+
+The libexec/cedar/elf2aout host tool converts clang SPARC ELF relocatables
+to the SunOS a.out format PCR loads; it is shared by replacement-package builds
+and interactive Mimosa compilation.
 
 Runtime requirements: an X11 server.  macOS uses XQuartz.
 EOF
