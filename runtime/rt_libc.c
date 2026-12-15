@@ -1332,6 +1332,136 @@ static uint32_t t__write(CPU *C) { ssize_t r = write(SA(0), G2H(A(1)), A(2)); if
 static uint32_t t_memmove(CPU *C) { if (A(2)) memmove(G2H(A(0)), G2H(A(1)), A(2)); RETURN(A(0)); }
 static uint32_t t_authdes_create(CPU *C) { RETURN(0); }
 static uint32_t t_xdrmem_create(CPU *C) { memset(G2H(A(0)), 0, 24); RETURN(0); }
+
+/* XDR over Solaris stdio.  The 32-bit XDR handle is six words; x_private is
+   offset 12 and holds one of these small host-state slots.  PCR's exec server
+   only uses decode, but encode/free are implemented for the ordinary wire format. */
+#define MAXXDR 64
+static struct { FILE *f; int used; } xdrst[MAXXDR];
+static FILE *xdr_file(uint32_t x)
+{
+    uint32_t slot = LD32(x + 12);
+    return slot && slot <= MAXXDR && xdrst[slot - 1].used ? xdrst[slot - 1].f : NULL;
+}
+static int xdr_get32(FILE *f, uint32_t *v)
+{
+    uint8_t b[4];
+    if (fread(b, 1, 4, f) != 4) return 0;
+    *v = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+    return 1;
+}
+static int xdr_put32(FILE *f, uint32_t v)
+{
+    uint8_t b[4] = {v >> 24, v >> 16, v >> 8, v};
+    return fwrite(b, 1, 4, f) == 4;
+}
+static int xdr_getbytes(FILE *f, uint32_t gp, uint32_t n)
+{
+    uint8_t pad[3];
+    if (n && fread(G2H(gp), 1, n, f) != n) return 0;
+    uint32_t np = (4 - (n & 3)) & 3;
+    return !np || fread(pad, 1, np, f) == np;
+}
+static int xdr_putbytes(FILE *f, uint32_t gp, uint32_t n)
+{
+    static const uint8_t zero[3];
+    if (n && fwrite(G2H(gp), 1, n, f) != n) return 0;
+    uint32_t np = (4 - (n & 3)) & 3;
+    return !np || fwrite(zero, 1, np, f) == np;
+}
+static uint32_t t_xdrstdio_create(CPU *C)
+{
+    FILE *f = hf(A(1));
+    if (!f) RETURN(0);
+    int slot = -1;
+    for (int i = 0; i < MAXXDR; i++) if (!xdrst[i].used) { slot = i; break; }
+    if (slot < 0) RETURN(0);
+    xdrst[slot].used = 1;
+    xdrst[slot].f = f;
+    memset(G2H(A(0)), 0, 24);
+    ST32(A(0), A(2));
+    ST32(A(0) + 12, slot + 1);
+    RETURN(0);
+}
+static uint32_t t_xdr_int(CPU *C)
+{
+    FILE *f = xdr_file(A(0));
+    if (!f) RETURN(0);
+    switch (LD32(A(0))) {
+    case 0: return xdr_put32(f, LD32(A(1))) ? (C->w[0] = 1, C->w[7] + 8) : (C->w[0] = 0, C->w[7] + 8);
+    case 1: {
+        uint32_t v;
+        if (!xdr_get32(f, &v)) RETURN(0);
+        ST32(A(1), v);
+        RETURN(1);
+    }
+    default: RETURN(1);
+    }
+}
+static uint32_t t_xdr_string(CPU *C)
+{
+    FILE *f = xdr_file(A(0));
+    if (!f) RETURN(0);
+    uint32_t pp = A(1), max = A(2), op = LD32(A(0));
+    if (op == 2) {
+        if (pp) { gfree(LD32(pp)); ST32(pp, 0); }
+        RETURN(1);
+    }
+    if (op == 0) {
+        uint32_t s = LD32(pp);
+        if (!s) RETURN(0);
+        uint32_t n = strlen((char *)G2H(s));
+        if (n > max || !xdr_put32(f, n) || !xdr_putbytes(f, s, n)) RETURN(0);
+        RETURN(1);
+    }
+    uint32_t n;
+    if (!xdr_get32(f, &n) || n > max) RETURN(0);
+    uint32_t s = LD32(pp);
+    if (!s) {
+        s = rt_gmalloc(n + 1);
+        if (!s) RETURN(0);
+        ST32(pp, s);
+    }
+    if (!xdr_getbytes(f, s, n)) RETURN(0);
+    ST8(s + n, 0);
+    RETURN(1);
+}
+static uint32_t t_xdr_array(CPU *C)
+{
+    FILE *f = xdr_file(A(0));
+    if (!f) RETURN(0);
+    uint32_t xdrs = A(0), cpp = A(1), sizep = A(2), max = A(3), elsize = A(4), proc = A(5);
+    uint32_t op = LD32(xdrs);
+    if (!elsize || !proc) RETURN(0);
+    if (op == 0) {
+        uint32_t n = LD32(sizep), arr = LD32(cpp);
+        if (n > max || !xdr_put32(f, n)) RETURN(0);
+        for (uint32_t i = 0; i < n; i++)
+            if (!rt_call_guest(C, proc, 2, xdrs, arr + i * elsize)) RETURN(0);
+        RETURN(1);
+    }
+    if (op == 2) {
+        uint32_t n = LD32(sizep), arr = LD32(cpp);
+        for (uint32_t i = 0; arr && i < n; i++) rt_call_guest(C, proc, 2, xdrs, arr + i * elsize);
+        if (arr) gfree(arr);
+        ST32(cpp, 0); ST32(sizep, 0);
+        RETURN(1);
+    }
+    uint32_t n;
+    if (!xdr_get32(f, &n) || n > max || (n && elsize > 0xffffffffu / n)) RETURN(0);
+    ST32(sizep, n);
+    if (!n) RETURN(1);
+    uint32_t arr = LD32(cpp), bytes = n * elsize;
+    if (!arr) {
+        arr = rt_gmalloc(bytes);
+        if (!arr) RETURN(0);
+        ST32(cpp, arr);
+    }
+    memset(G2H(arr), 0, bytes);
+    for (uint32_t i = 0; i < n; i++)
+        if (!rt_call_guest(C, proc, 2, xdrs, arr + i * elsize)) RETURN(0);
+    RETURN(1);
+}
 static uint32_t t_dlopen(CPU *C)
 {
     /* PPCR uses dlopen on already-loaded guest ELF objects as a handle for its
@@ -1821,7 +1951,7 @@ static const struct lthunk lthunks[] = {
     T(ttyname), T(sysconf), T(wait), T(waitpid), T(select), T(malloc), T(calloc), T(free), T(realloc),
     T(strlen), T(strcpy), T(strncpy), T(strcat), T(strncat), T(strcmp), T(strncmp), T(strcasecmp), T(strchr),
     T(strrchr), T(strpbrk), T(strstr), T(strdup), T(strtok), T(memcpy), T(memset), T(memcmp), T(bcopy), T(bzero),
-    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(dlopen), T(dlsym), T(dlclose), T(dlerror), T(uname), T(tempnam), T(tmpnam), T(_cleanup), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
+    T(atoi), T(atol), T(abs), T(isascii), T(isspace), T(atof), T(__dtou), T(__ftou), T(__assert), T(_thr_self), {"_cond_signal", t__cond_ok}, {"_cond_wait", t__cond_ok}, T(_write), T(memmove), T(authdes_create), T(xdrmem_create), T(xdrstdio_create), T(xdr_int), T(xdr_string), T(xdr_array), T(dlopen), T(dlsym), T(dlclose), T(dlerror), T(uname), T(tempnam), T(tmpnam), T(_cleanup), T(readv), T(writev), T(ungetc), T(fdopen), T(mblen), T(mbtowc), T(wctomb), T(mbstowcs), T(wcstombs), T(wslen), T(wscpy), T(qsort), T(strtol), T(tolower), T(toupper), T(getenv), T(putenv), T(fopen), T(fclose), T(fflush),
     T(fgets), T(fputs), T(puts), T(fputc), T(fgetc), T(fread), T(fwrite), T(fseek), T(ftell), T(fileno),
     T(fprintf), T(vfprintf), T(printf), T(sprintf), T(perror), T(sscanf), T(fscanf), T(localtime), T(gmtime), T(tzset),
     T(asctime), T(ctime), T(mktime), T(clock), T(getpwnam), T(getpwuid), T(getgrgid), T(gethostname), T(gethostbyname),

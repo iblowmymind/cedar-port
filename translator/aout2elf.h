@@ -5,6 +5,8 @@
 #include <stdint.h>
 
 int aout_is(const uint8_t *d, size_t n);
+int aout_exec_is(const uint8_t *d, size_t n);
 uint8_t *aout2elf(const uint8_t *d, size_t n, size_t *outn);
+uint8_t *aoutexec2elf(const uint8_t *d, size_t n, size_t *outn);
 
 #endif

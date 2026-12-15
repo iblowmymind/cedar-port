@@ -639,6 +639,15 @@ void rt_apply_nofile(void)
 
 const char *rt_sol_exec_path(const char *p)
 {
+    /* PCR_ExecServer is a separate SPARC executable in the Cedar tree.  The port
+       translates it beside xrpcr; the launchers point CEDAR_EXECSERVER at that
+       native binary while PCR continues to construct and validate the original path. */
+    const char *es = getenv("CEDAR_EXECSERVER");
+    if (es && *es) {
+        static const char suffix[] = "/exec/PCR_ExecServer";
+        size_t n = strlen(p), l = strlen(suffix) - 1;   /* suffix without its leading slash */
+        if (!strcmp(p, suffix + 1) || (n > l && p[n - l - 1] == '/' && !strcmp(p + n - l, suffix + 1))) return es;
+    }
     return p;
 }
 
@@ -1344,6 +1353,41 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
     errno = EINVAL; return -1;
 }
 
+
+static char *replace_text(const char *s, const char *old, const char *newv)
+{
+    const char *hit = strstr(s, old);
+    if (!hit) return (char *)s;
+    size_t sl = strlen(s), ol = strlen(old), nl = strlen(newv);
+    size_t count = 0;
+    for (const char *p = s; (p = strstr(p, old)); p += ol) count++;
+    char *out = malloc(sl + count * nl + 1), *w = out;
+    const char *p = s;
+    while ((hit = strstr(p, old))) {
+        size_t n = (size_t)(hit - p);
+        memcpy(w, p, n); w += n;
+        memcpy(w, newv, nl); w += nl;
+        p = hit + ol;
+    }
+    strcpy(w, p);
+    return out;
+}
+
+/* Cedar's documented compile pipeline still names the historical SPARC compiler
+ * (/project/cedar10.1/bin/ccc) or /bin/cc inside the shell script it asks PCR to
+ * execute.  The process is a real host shell, so redirect those command words to
+ * the port's SPARC cross-compiler driver before execing it. */
+static void rewrite_cedar_cc(char **argv)
+{
+    const char *cc = getenv("CEDAR_SUNCC");
+    if (!cc || !*cc) return;
+    for (int i = 0; argv[i]; i++) {
+        argv[i] = replace_text(argv[i], "/project/cedar10.1/bin/ccc", cc);
+        argv[i] = replace_text(argv[i], "/project/pcedar2.0/bin/ccc", cc);
+        argv[i] = replace_text(argv[i], "/bin/cc", cc);
+    }
+}
+
 /* Run a host program for the guest.  Returns only on failure. */
 int rt_host_exec(const char *p, char **argv, char **envp)
 {
@@ -1357,9 +1401,74 @@ int rt_host_exec(const char *p, char **argv, char **envp)
     return -1;
 }
 
+int rt_sunos4_trap;
+int rt_sunos4_abi;
+
 uint32_t sol_syscall(CPU *C, uint32_t pc)
 {
     uint32_t n = C->g[1], r0 = 0, r1 = C->w[1];
+    int sunos4 = rt_sunos4_trap;
+    rt_sunos4_trap = 0;
+    if (sunos4) {
+        switch (n) {
+        case 7: n = 1006; break;                    /* wait4 */
+        case 38: n = 18; break;                     /* stat */
+        case 40: n = 88; break;                     /* lstat */
+        case 62: n = 28; break;                     /* fstat */
+        case 66: n = 119; break;                    /* vfork */
+        case 57: n = 89; break;                     /* symlink */
+        case 58: n = 90; break;                     /* readlink */
+        case 73: n = 117; break;                    /* munmap */
+        case 74: n = 116; break;                    /* mprotect */
+        case 78: n = 114; break;                    /* mincore */
+        case 79: n = 92; break;                     /* getgroups */
+        case 81: C->w[0] = 0; n = 39; break;        /* getpgrp */
+        case 82: C->w[0] = 1; n = 39; break;        /* setpgrp */
+        case 83: n = 158; break;                    /* setitimer */
+        case 87: n = 1000; break;                   /* gethostname */
+        case 89: n = 1001; break;                   /* getdtablesize */
+        case 90: n = 1007; break;                   /* dup2 */
+        case 92: n = 62; break;                     /* fcntl */
+        case 93: n = 1008; break;                   /* select */
+        case 95: n = 58; break;                     /* fsync */
+        case 97: n = 1019; break;                   /* socket */
+        case 101: n = 1020; break;                  /* send */
+        case 102: n = 1021; break;                  /* recv */
+        case 108: n = 1002; break;                  /* sigvec */
+        case 109: n = 1003; break;                  /* sigblock */
+        case 110: n = 1004; break;                  /* sigsetmask */
+        case 111: n = 1009; break;                  /* sigpause */
+        case 112: n = 1010; break;                  /* sigstack */
+        case 113: n = 1022; break;                  /* recvmsg */
+        case 114: n = 1023; break;                  /* sendmsg */
+        case 116: n = 156; break;                   /* gettimeofday */
+        case 117: n = 1011; break;                  /* getrusage */
+        case 120: n = 121; break;                   /* readv */
+        case 121: n = 122; break;                   /* writev */
+        case 124: n = 93; break;                    /* fchmod */
+        case 128: n = 134; break;                   /* rename */
+        case 129: n = 1012; break;                  /* truncate */
+        case 130: n = 1013; break;                  /* ftruncate */
+        case 131: n = 1005; break;                  /* flock */
+        case 135: n = 1018; break;                  /* socketpair */
+        case 136: n = 80; break;                    /* mkdir */
+        case 137: n = 79; break;                    /* rmdir */
+        case 134: n = 1024; break;                  /* shutdown */
+        case 138: n = 1014; break;                  /* utimes */
+        case 139: n = 1033; break;                  /* sigreturn */
+        case 142: n = 1015; break;                  /* gethostid */
+        case 144: n = 129; break;                   /* getrlimit */
+        case 145: n = 128; break;                   /* setrlimit */
+        case 146: n = 1016; break;                  /* killpg */
+        case 157: n = 35; break;                    /* statfs */
+        case 158: n = 38; break;                    /* fstatfs */
+        case 162: n = 1017; break;                  /* getdomainname */
+        case 169: n = 53; break;                    /* semsys */
+        case 171: n = 52; break;                    /* shmsys */
+        case 174: n = 81; break;                    /* getdents */
+        }
+    }
+    if (sunos4 && n == 52 && A(0) == 1 && A(2) <= 2) C->w[2] += 10;   /* BSD IPC cmd */
     char pbuf0[4096], pbuf1[4096];
     int e = 0, split_retry = 0;
     off_t rw_pos = -2;
@@ -1382,9 +1491,173 @@ restart:
         }
     }
     switch (n) {
+    case 1000: {  /* SunOS gethostname(name, len) */
+        char hn[256];
+        if (gethostname(hn, sizeof hn) < 0) goto err;
+        hn[sizeof hn - 1] = 0;
+        size_t l = strlen(hn) + 1;
+        if (l > A(1)) l = A(1);
+        memcpy(G2H(A(0)), hn, l);
+        RET(0);
+    }
+    case 1001: RET(rt_nofile_cur);   /* SunOS getdtablesize */
+    case 1002: {  /* SunOS sigvec(sig, {handler,mask,flags}, old) */
+        static uint32_t tmp;
+        if (!tmp) tmp = rt_gmalloc(32);
+        int s = SA(0), act = A(1), oact = A(2);
+        if (act) {
+            ST32(tmp, LD32(act + 8));       /* Solaris flags first */
+            ST32(tmp + 4, LD32(act));       /* then handler */
+            ST32(tmp + 8, LD32(act + 4));
+            ST32(tmp + 12, 0); ST32(tmp + 16, 0); ST32(tmp + 20, 0);
+        }
+        int e2 = sol_sigaction(C, s, act ? tmp : 0, oact ? tmp : 0);
+        if (e2) { errno = e2; goto errno_e; }
+        if (oact) {
+            ST32(oact, LD32(tmp + 4));
+            ST32(oact + 4, LD32(tmp + 8));
+            ST32(oact + 8, LD32(tmp));
+        }
+        RET(0);
+    }
+    case 1003: case 1004: {  /* SunOS sigblock / sigsetmask */
+        uint32_t old = rt_sig_mask_get(0), m[4];
+        for (int i = 0; i < 4; i++) m[i] = rt_sig_mask_get(i);
+        m[0] = n == 1003 ? old | A(0) : A(0);
+        rt_sig_mask_set(m);
+        RET(old);
+    }
+    case 1005: RET(0);   /* SunOS flock: advisory only; not used for correctness here */
+    case 1006: {  /* SunOS wait4(pid, statusp, options, rusage) */
+        int st;
+        struct rusage ru;
+        pid_t p = wait4(SA(0), &st, SA(2), &ru);
+        if (p < 0) goto err;
+        if (A(1)) ST32(A(1), fix_status(st));
+        RET(p);
+    }
+    case 1007: { int r = dup2(SA(0), SA(1)); if (r < 0) goto err; fd_copy(SA(0), r); RET(r); }
+    case 1008: {  /* SunOS select(n, in, out, err, timeval) */
+        fd_set r, w, x, *rp = 0, *wp = 0, *xp = 0;
+        struct timeval tv, *tvp = 0;
+        FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&x);
+        for (int fd = 0; fd < SA(0) && fd < FD_SETSIZE; fd++) {
+            uint32_t m = 1u << (fd & 31);
+            if (A(1) && (LD32(A(1) + 4 * (fd / 32)) & m)) FD_SET(fd, &r);
+            if (A(2) && (LD32(A(2) + 4 * (fd / 32)) & m)) FD_SET(fd, &w);
+            if (A(3) && (LD32(A(3) + 4 * (fd / 32)) & m)) FD_SET(fd, &x);
+        }
+        rp = A(1) ? &r : 0; wp = A(2) ? &w : 0; xp = A(3) ? &x : 0;
+        if (A(4)) { tv.tv_sec = LD32(A(4)); tv.tv_usec = LD32(A(4) + 4); tvp = &tv; }
+        int rr = rt_sig_select(SA(0), rp, wp, xp, tvp);
+        if (rr < 0) goto err;
+        int nw = (SA(0) + 31) / 32;
+        for (int i = 0; i < nw; i++) {
+            if (A(1)) ST32(A(1) + 4 * i, 0);
+            if (A(2)) ST32(A(2) + 4 * i, 0);
+            if (A(3)) ST32(A(3) + 4 * i, 0);
+        }
+        for (int fd = 0; fd < SA(0) && fd < FD_SETSIZE; fd++) {
+            uint32_t m = 1u << (fd & 31);
+            if (A(1) && FD_ISSET(fd, &r)) ST32(A(1) + 4 * (fd / 32), LD32(A(1) + 4 * (fd / 32)) | m);
+            if (A(2) && FD_ISSET(fd, &w)) ST32(A(2) + 4 * (fd / 32), LD32(A(2) + 4 * (fd / 32)) | m);
+            if (A(3) && FD_ISSET(fd, &x)) ST32(A(3) + 4 * (fd / 32), LD32(A(3) + 4 * (fd / 32)) | m);
+        }
+        RET(rr);
+    }
+    case 1009: {  /* SunOS sigpause(mask): approximately sigsuspend */
+        uint32_t old[4], m[4];
+        for (int i = 0; i < 4; i++) { old[i] = rt_sig_mask_get(i); m[i] = old[i]; }
+        m[0] = A(0);
+        rt_sig_mask_set(m);
+        rt_sig_pause();
+        rt_sig_mask_set(old);
+        errno = EINTR; goto err;
+    }
+    case 1010: RET(0);   /* SunOS sigstack: the emulator maintains its own alternate stack */
+    case 1011: {  /* SunOS getrusage(who, rusage): first six words are enough for PCR */
+        struct rusage ru;
+        if (getrusage(SA(0), &ru) < 0) goto err;
+        if (A(1)) {
+            ST32(A(1), ru.ru_utime.tv_sec); ST32(A(1) + 4, ru.ru_utime.tv_usec);
+            ST32(A(1) + 8, ru.ru_stime.tv_sec); ST32(A(1) + 12, ru.ru_stime.tv_usec);
+            ST32(A(1) + 16, ru.ru_maxrss); ST32(A(1) + 20, ru.ru_minflt);
+        }
+        RET(0);
+    }
+    case 1012: CHK(truncate(PATH(0), (off_t)(int32_t)A(1)));
+    case 1013: CHK(ftruncate(SA(0), (off_t)(int32_t)A(1)));
+    case 1014: {  /* SunOS utimes(path, timeval[2]) */
+        struct timeval tv[2];
+        if (!A(1)) CHK(utimes(PATH(0), NULL));
+        tv[0].tv_sec = LD32(A(1)); tv[0].tv_usec = LD32(A(1) + 4);
+        tv[1].tv_sec = LD32(A(1) + 8); tv[1].tv_usec = LD32(A(1) + 12);
+        CHK(utimes(PATH(0), tv));
+    }
+    case 1015: RET((uint32_t)gethostid());
+    case 1016: rt_pre_signal_fence(); CHK(kill(-SA(0), sol2linux_sig(SA(1))));
+    case 1017: {  /* SunOS getdomainname(name, len) */
+        const char *d = "local";
+        size_t l = strlen(d) + 1;
+        if (l > A(1)) l = A(1);
+        memcpy(G2H(A(0)), d, l);
+        RET(0);
+    }
+    case 1033: return rt_sigreturn4(C, A(0));
+    case 1018: {  /* SunOS socketpair(domain, type, protocol, sv[2]) */
+        int fds[2];
+        if (socketpair(SA(0), SA(1), SA(2), fds) < 0) goto err;
+        fd_clear(fds[0]); fd_clear(fds[1]);
+        ST32(A(3), fds[0]); ST32(A(3) + 4, fds[1]);
+        RET(0);
+    }
+    case 1019: { int fd = socket(SA(0), SA(1), SA(2)); if (fd < 0) goto err; fd_clear(fd); RET(fd); }
+    case 1020: CHK(send(SA(0), G2H(A(1)), A(2), SA(3) | MSG_NOSIGNAL));
+    case 1021: CHK(recv(SA(0), G2H(A(1)), A(2), SA(3)));
+    case 1022: case 1023: {  /* SunOS recvmsg/sendmsg, old msghdr with accrights */
+        uint32_t mp = A(1);
+        struct iovec iv[16];
+        uint32_t iovp = LD32(mp + 8);
+        int iovlen = (int32_t)LD32(mp + 12);
+        if (iovlen < 0 || iovlen > 16) { errno = EINVAL; goto err; }
+        for (int i = 0; i < iovlen; i++) {
+            iv[i].iov_base = G2H(LD32(iovp + 8 * i));
+            iv[i].iov_len = LD32(iovp + 8 * i + 4);
+        }
+        uint32_t acc = LD32(mp + 16), acclen = LD32(mp + 20);
+        char cbuf[CMSG_SPACE(sizeof(int) * 16)];
+        struct msghdr m;
+        memset(&m, 0, sizeof m);
+        m.msg_iov = iv; m.msg_iovlen = iovlen;
+        if (n == 1023 && acc && acclen) {
+            m.msg_control = cbuf; m.msg_controllen = sizeof cbuf;
+            struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+            c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS;
+            int nf = acclen / 4;
+            if (nf > 16) nf = 16;
+            for (int i = 0; i < nf; i++) memcpy(CMSG_DATA(c) + 4 * i, &(int){(int)LD32(acc + 4 * i)}, 4);
+            c->cmsg_len = CMSG_LEN(nf * 4);
+            m.msg_controllen = c->cmsg_len;
+        }
+        long rr = n == 1022 ? recvmsg(SA(0), &m, SA(2)) : sendmsg(SA(0), &m, SA(2) | MSG_NOSIGNAL);
+        if (rr < 0) goto err;
+        if (n == 1022 && acc && acclen) {
+            struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+            int nf = 0;
+            if (c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+                nf = (c->cmsg_len - CMSG_LEN(0)) / 4;
+                if (nf * 4 > (int)acclen) nf = acclen / 4;
+                for (int i = 0; i < nf; i++) { int fd; memcpy(&fd, CMSG_DATA(c) + 4 * i, 4); ST32(acc + 4 * i, fd); }
+            }
+            ST32(mp + 20, nf * 4);
+        }
+        RET(rr);
+    }
+    case 1024: CHK(shutdown(SA(0), SA(1)));
     case 0: {   /* indirect syscall */
         C->g[1] = A(0);
         memmove(&C->w[0], &C->w[1], 5 * 4);
+        rt_sunos4_trap = sunos4;
         return sol_syscall(C, pc);
     }
     case 1:     /* exit */
@@ -1834,11 +2107,17 @@ restart:
         for (i = 0; i < 511 && A(2) && LD32(A(2) + 4 * i); i++) envp[i] = (char *)gstr(LD32(A(2) + 4 * i));
         envp[i] = 0;
         const char *p = rt_sol_exec_path(PATH(0));
+        if (!strcmp(p, "/bin/csh")) {
+            p = "/bin/sh";
+            for (int j = 0; argv[j]; j++) if (!strcmp(argv[j], "-f -c")) argv[j] = (char *)"-c";
+        }
+        if (!strcmp(p, "/bin/sh")) rewrite_cedar_cc(argv);
         rt_host_exec(p, argv, envp);
         goto err;
     }
     case 60: RET(umask(A(0)));
     case 61: CHK(chroot(PATH(0)));
+    case 64: RET(4096);   /* SunOS getpagesize: the guest logical page size */
     case 62: {  /* fcntl */
         int fd = SA(0), cmd = SA(1);
         switch (cmd) {

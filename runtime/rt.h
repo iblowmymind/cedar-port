@@ -54,6 +54,9 @@ void rt_init_cpu(CPU *C);
 
 /* syscalls / signals */
 uint32_t sol_syscall(CPU *C, uint32_t pc);
+uint32_t rt_sigreturn4(CPU *C, uint32_t scp);
+extern int rt_sunos4_trap;
+extern int rt_sunos4_abi;
 uint32_t rt_raise_sync(CPU *C, int gsig, int code, uint32_t addr, uint32_t pc);
 void rt_signals_init(CPU *C);
 uint32_t rt_setcontext(CPU *C, uint32_t uc);

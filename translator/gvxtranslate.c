@@ -647,6 +647,16 @@ static int build_program(const char *elf, const char *out, const char *work_arg,
     size_t n;
     uint8_t *d = read_file(elf, &n);
     if (!d) die("%s: %s", elf, strerror(errno));
+    const char *translate_path = elf;
+    uint8_t *conv = NULL;
+    size_t tn = n;
+    if (aout_exec_is(d, n)) {
+        conv = aoutexec2elf(d, n, &tn);
+        if (!conv) die("%s: invalid SunOS a.out executable", elf);
+        char *ce = fmt("%s/aout.elf", work);
+        write_file(ce, conv, tn);
+        translate_path = ce;
+    }
     /* what the generated C depends on: the program and the translator */
     char h[41];
     sha1hex(d, n, h);
@@ -662,14 +672,14 @@ static int build_program(const char *elf, const char *out, const char *work_arg,
         o.max_per_file = mpf;
         o.log = quiet ? NULL : stdout;
         char err[1024];
-        if (sparc2c(elf, d, n, gen, &o, err, sizeof err)) { fprintf(stderr, "gvxtranslate: %s\n", err); return -1; }
+        if (sparc2c(translate_path, conv ? conv : d, tn, gen, &o, err, sizeof err)) { fprintf(stderr, "gvxtranslate: %s\n", err); return -1; }
         write_file(stampf, stamp, strlen(stamp));
         clock_gettime(CLOCK_MONOTONIC, &t1);
         if (!quiet) printf("translated in %.1fs\n", (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9);
     }
     free(old);
     free(d);
-    char *asmf = fmt("%s/image.S", gen), *asms = image_asm(elf);
+    char *asmf = fmt("%s/image.S", gen), *asms = image_asm(translate_path);
     write_if_changed(asmf, asms);
     free(asms); free(asmf);
     strv srcs = {0};

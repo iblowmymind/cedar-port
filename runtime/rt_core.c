@@ -865,6 +865,10 @@ uint32_t rt_trap(CPU *C, uint32_t tn, uint32_t pc)
 {
     C->pc = pc;
     switch (tn) {
+    case 0:   /* SunOS a.out syscall trap */
+        rt_sunos4_trap = 1;
+        rt_sunos4_abi = 1;
+        return sol_syscall(C, pc);
     case 8:   /* ST_SYSCALL */
         return sol_syscall(C, pc);
     case 3:   /* ST_FLUSH_WINDOWS */

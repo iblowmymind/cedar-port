@@ -58,10 +58,19 @@ if [ -z "${CEDAR_DIRECT_X:-}" ]; then
         ${CC:-cc} -O2 -o "$X8P" "$REPO/x8proxy/x8proxy.c" $XF
     fi
     XPORT=$((6000 + X8N))
+    X8PID=
     if ! tcp_listening "$XPORT"; then
         rm -f /tmp/.cedar-x8proxy.$X8N.out /tmp/.cedar-x8proxy.$X8N.log
         "$X8P" -display "$REALDISPLAY" -n "$X8N" >/tmp/.cedar-x8proxy.$X8N.out 2>/tmp/.cedar-x8proxy.$X8N.log &
+        X8PID=$!
         for i in 1 2 3 4 5 6 7 8 9 10; do [ -s /tmp/.cedar-x8proxy.$X8N.out ] && break; sleep 0.2; done
+    fi
+    if [ -n "$X8PID" ]; then
+        cleanup_x8proxy() {
+            kill "$X8PID" 2>/dev/null || true
+            wait "$X8PID" 2>/dev/null || true
+        }
+        trap cleanup_x8proxy EXIT
     fi
     tcp_listening "$XPORT" || { echo "run-cedarcd: x8proxy is not listening on TCP port $XPORT" >&2; exit 1; }
     export DISPLAY=:$X8N
@@ -81,9 +90,16 @@ fi
 cd "$PKG"
 export CEDAR_CDROOT=$XC
 export XeroxCedar=${CEDAR_VIRTUAL_CDROOT:-/tmp/cedar-cd}
+export CEDAR_MOBPATH=${CEDAR_MOBPATH:-$REPO/build/.work/cedar-mobs}
+ln -sfn "$CEDAR_MOBPATH" "${CEDAR_VIRTUAL_MOBROOT:-/tmp/cedar-mobs}" 2>/dev/null || true
 export CEDAR_MODCACHE=${CEDAR_MODCACHE:-$REPO/build/.work/cedar-modcache}
 export CEDAR_MODPORT=${CEDAR_MODPORT:-$GVXT}
+export CEDAR_EXECSERVER=${CEDAR_EXECSERVER:-$BUILD/PCR_ExecServer}
+export CEDAR_SUNCC=${CEDAR_SUNCC:-$BUILD/suncc}
+export CEDAR_ELF2AOUT=${CEDAR_ELF2AOUT:-$BUILD/elf2aout}
 export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$REPO}
 export CEDAR_CASEFOLD=1
 # argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
-exec -a ./xrpcr "$BUILD/xrpcr" -vp "${CEDAR_VP:-2}" -noexec -initial_command "@ ../common/x11v.pcr" "$@"
+# Keep this launcher alive while xrpcr runs so its EXIT trap can stop the
+# per-launch x8proxy.  The subshell uses exec -a to preserve PCR's argv[0].
+( exec -a ./xrpcr "$BUILD/xrpcr" -vp "${CEDAR_VP:-2}" -initial_command "@ ../common/x11v.pcr" "$@" )

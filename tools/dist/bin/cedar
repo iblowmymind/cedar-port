@@ -37,6 +37,9 @@ mkdir -p "$CEDAR_MODCACHE" 2>/dev/null || true
 export CEDAR_MODCACHE
 export CEDAR_MODCACHE_BUNDLED=${CEDAR_MODCACHE_BUNDLED:-$PREFIX/lib/cedar/modcache}
 export CEDAR_MODPORT=${CEDAR_MODPORT:-$GVXT}
+export CEDAR_EXECSERVER=${CEDAR_EXECSERVER:-$LIBEXEC/PCR_ExecServer}
+export CEDAR_SUNCC=${CEDAR_SUNCC:-$LIBEXEC/suncc}
+export CEDAR_ELF2AOUT=${CEDAR_ELF2AOUT:-$LIBEXEC/elf2aout}
 export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$PREFIX/share/cedar-port}
 export CEDAR_CASEFOLD=1
 
@@ -60,10 +63,19 @@ REALDISPLAY=${CEDAR_REAL_DISPLAY:-${DISPLAY:-:0}}
 if [ -z "${CEDAR_DIRECT_X:-}" ]; then
     X8N=${CEDAR_X8DISPLAY:-20}
     XPORT=$((6000 + X8N))
+    X8PID=
     if ! tcp_listening "$XPORT"; then
         rm -f /tmp/.cedar-x8proxy.$X8N.out /tmp/.cedar-x8proxy.$X8N.log
         "$X8P" -display "$REALDISPLAY" -n "$X8N" >/tmp/.cedar-x8proxy.$X8N.out 2>/tmp/.cedar-x8proxy.$X8N.log &
+        X8PID=$!
         for i in 1 2 3 4 5 6 7 8 9 10; do [ -s /tmp/.cedar-x8proxy.$X8N.out ] && break; sleep 0.2; done
+    fi
+    if [ -n "$X8PID" ]; then
+        cleanup_x8proxy() {
+            kill "$X8PID" 2>/dev/null || true
+            wait "$X8PID" 2>/dev/null || true
+        }
+        trap cleanup_x8proxy EXIT
     fi
     tcp_listening "$XPORT" || { echo "cedar: x8proxy is not listening on TCP port $XPORT" >&2; exit 1; }
     export DISPLAY=:$X8N
@@ -83,5 +95,9 @@ fi
 cd "$PKG"
 export CEDAR_CDROOT=$XC
 export XeroxCedar=${CEDAR_VIRTUAL_CDROOT:-/tmp/cedar-cd}
+export CEDAR_MOBPATH=${CEDAR_MOBPATH:-$PREFIX/share/cedar-port/mobs}
+ln -sfn "$CEDAR_MOBPATH" "${CEDAR_VIRTUAL_MOBROOT:-/tmp/cedar-mobs}" 2>/dev/null || true
 # argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
-exec -a ./xrpcr "$XRPCR" -vp "${CEDAR_VP:-2}" -noexec -initial_command "@ ../common/x11v.pcr" "$@"
+# Keep this launcher alive while xrpcr runs so its EXIT trap can stop the
+# per-launch x8proxy.  The subshell uses exec -a to preserve PCR's argv[0].
+( exec -a ./xrpcr "$XRPCR" -vp "${CEDAR_VP:-2}" -initial_command "@ ../common/x11v.pcr" "$@" )

@@ -518,8 +518,125 @@ int rt_resolve_split(CPU *C, uint32_t a, uint32_t len, uint32_t resume_pc)
     return done;
 }
 
+/* SunOS 4 signal frames are the old sigvec/sigtramp ABI, not Solaris ucontext:
+   the kernel calls the libc sigtramp with (sig, code, scp, addr) in the stack
+   argument area, and sigtramp returns through sigreturn(scp).  Only the small
+   fixed prefix of struct sigcontext is needed; sigtramp itself preserves the
+   floating-point registers and g2-g7 around the user handler. */
+#define SC4_ONSTACK 0x00
+#define SC4_MASK 0x04
+#define SC4_SP 0x08
+#define SC4_PC 0x0c
+#define SC4_NPC 0x10
+#define SC4_PSR 0x14
+#define SC4_G1 0x18
+#define SC4_O0 0x1c
+struct ctx4save { uint32_t scp, y, fsr, icc, g[8], o[8], f[32]; };
+static struct ctx4save ctx4s[64];
+
+static uint32_t deliver4(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync)
+{
+    struct gaction *a = &acts[s];
+    if (rt_trace & TR_SIGNALS) rt_log("deliver SunOS signal %d sigtramp %08x resume %08x sp %08x", s, a->handler, resume_pc, C->w[6]);
+    sigrec('D', s, resume_pc, C->w[0], C->w[7], C->w[6]);
+    rt_flush_windows(C);
+    uint32_t sp = C->w[6];
+    uint32_t sf = (sp - 0xa00) & ~15u;
+    uint32_t scp = sf + 16;
+    uint32_t frame = sf - 64;   /* sigtramp's %fp + 0x40 is the kernel frame */
+    memset(G2H(frame), 0, 0xa00);
+    ST32(sf, s);
+    int code = si ? si->si_code : 0;
+    if (s == 11) code = code == SEGV_ACCERR ? 4 : code == SEGV_MAPERR ? 5 : code;  /* FC_PROT/FC_NOMAP */
+    if (s == 10) code = code == BUS_ADRALN ? 2 : code == BUS_ADRERR ? 5 : code;
+    ST32(sf + 4, code);
+    ST32(sf + 8, scp);
+    ST32(sf + 12, fault_addr);
+    ST32(frame + 88, sp);   /* rwindow rw_in[6]: chain to the interrupted frame */
+    ST32(scp + SC4_ONSTACK, on_altstack);
+    ST32(scp + SC4_MASK, gmask[0]);
+    ST32(scp + SC4_SP, sp);
+    ST32(scp + SC4_PC, resume_pc);
+    ST32(scp + SC4_NPC, resume_pc + 4);
+    ST32(scp + SC4_PSR, (icc_flags(C) << 20) | 0x1000);   /* PSR_EF: sigtramp saves the FPU */
+    ST32(scp + SC4_G1, C->g[1]);
+    ST32(scp + SC4_O0, C->w[0]);
+    for (int i = 0; i < (int)(sizeof ctx4s / sizeof ctx4s[0]); i++) {
+        if (!ctx4s[i].scp) {
+            ctx4s[i].scp = scp; ctx4s[i].y = C->y; ctx4s[i].fsr = C->fsr; ctx4s[i].icc = icc_flags(C);
+            memcpy(ctx4s[i].g, C->g, sizeof ctx4s[i].g);
+            memcpy(ctx4s[i].o, C->w, sizeof ctx4s[i].o);
+            memcpy(ctx4s[i].f, C->f, sizeof ctx4s[i].f);
+            break;
+        }
+    }
+    uint32_t nm[4];
+    for (int i = 0; i < 4; i++) nm[i] = gmask[i] | a->mask[i];
+    if (!(a->flags & SOL_SA_NODEFER)) nm[(s - 1) / 32] |= 1u << ((s - 1) % 32);
+    rt_sig_mask_set(nm);
+    C->w[6] = frame;
+    C->w[7] = SIG_RET_SENTINEL - 8;
+    arm(scp);
+    if (sync) {
+        /* Memory-error handlers must complete before the faulting host access is
+           retried, so synchronous faults remain a nested activation. */
+        rt_run_until(C, a->handler, SYNC_DONE);
+        sigrec('R', s, rt_sync_target, C->w[0], C->w[7], C->w[6]);
+        return rt_sync_target;
+    }
+    /* Asynchronous SunOS sigreturn is a one-way context restore, including PCR's
+       deliberate thread switches.  Do not run the handler as a nested host
+       activation: enter it through the ordinary dispatcher and let sigreturn
+       propagate back the same way, exactly as a kernel-mediated continuation. */
+    sigrec('D', s, a->handler, C->w[0], C->w[7], C->w[6]);
+    return a->handler;
+}
+
+uint32_t rt_sigreturn4(CPU *C, uint32_t scp)
+{
+    uint32_t sp = LD32(scp + SC4_SP), pc = LD32(scp + SC4_PC);
+    if (rt_trace & TR_SIGNALS) rt_log("sigreturn4 scp %08x -> pc %08x sp %08x fp %08x i7 %08x narmed %d", scp, pc, sp, rt_is_mapped(sp + 56, 4) ? LD32(sp + 56) : 0, rt_is_mapped(sp + 60, 4) ? LD32(sp + 60) : 0, narmed);
+    uint32_t m[4] = {LD32(scp + SC4_MASK), 0, 0, 0};
+    rt_sig_mask_set(m);
+    struct ctx4save save;
+    memset(&save, 0, sizeof save);
+    /* PCR copies complete sigcontexts for saved thread states, so a resumed SCP
+       may not be the address originally armed.  Match a copy by its resume
+       frame/PC to recover the host-side output registers the kernel keeps. */
+    for (int i = 0; i < (int)(sizeof ctx4s / sizeof ctx4s[0]); i++)
+        if (ctx4s[i].scp == scp) { save = ctx4s[i]; break; }
+    if (!save.scp)
+        for (int i = 0; i < (int)(sizeof ctx4s / sizeof ctx4s[0]); i++)
+            if (ctx4s[i].scp && LD32(ctx4s[i].scp + SC4_SP) == sp && LD32(ctx4s[i].scp + SC4_PC) == pc) { save = ctx4s[i]; break; }
+    if (save.scp) {
+        C->y = save.y; C->fsr = save.fsr;
+        memcpy(C->g, save.g, sizeof C->g);
+        memcpy(C->w, save.o, 8 * 4);
+        memcpy(C->f, save.f, sizeof C->f);
+        icc_set(C, save.icc);
+    } else {
+        icc_set(C, LD32(scp + SC4_PSR) >> 20);
+        C->g[1] = LD32(scp + SC4_G1);
+        C->w[0] = LD32(scp + SC4_O0);
+    }
+    /* sigtramp/sigreturn may change sc_sp/sc_pc for a thread switch.  Refill the
+       current window from that frame exactly as the register-window restore would. */
+    C->w[6] = sp;
+    for (int i = 0; i < 16; i++) C->w[8 + i] = LD32(sp + 4 * i);
+    C->wtop = C->w;
+    /* sigreturn is a one-way kernel return.  PCR uses it not only to finish
+       the current handler but also to switch to another thread's saved context;
+       in either case the sigtramp activation that made the call is abandoned,
+       so the innermost armed delivery is complete. */
+    if (narmed) narmed--;
+    rt_sync_target = pc;
+    return SYNC_DONE;
+}
+
 static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32_t fault_addr, int sync)
 {
+    if (rt_sunos4_abi) return deliver4(C, s, si, resume_pc, fault_addr, sync);
+
     struct gaction *a = &acts[s];
     if (rt_hps > 4096) {   /* the frame's pages must be writable before we build it */
         uint32_t sp0 = C->w[6];

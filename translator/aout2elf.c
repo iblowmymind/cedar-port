@@ -20,6 +20,11 @@ int aout_is(const uint8_t *d, size_t n)
     return n >= 32 && be32(d) == AOUT_MAGIC;
 }
 
+int aout_exec_is(const uint8_t *d, size_t n)
+{
+    return n >= 32 && be32(d) == 0x0103010bu;   /* SunOS/SPARC ZMAGIC */
+}
+
 typedef struct { uint8_t *p; size_t n, cap; } buf;
 static void *xmalloc(size_t n) { void *p = malloc(n ? n : 1); if (!p) abort(); return p; }
 static void *xrealloc(void *p, size_t n) { void *q = realloc(p, n ? n : 1); if (!q) abort(); return q; }
@@ -253,6 +258,137 @@ uint8_t *aout2elf(const uint8_t *d, size_t n, size_t *outn)
 
     free(raw); free(strings.p); free(es.p); free(symtab.p); free(reltext.p); free(reldata.p);
     free(locals); free(globals); free(amap); free(body.p);
+    *outn = out.n;
+    return out.p;
+}
+
+/* Convert a statically linked SunOS/SPARC ZMAGIC executable into an ELF32
+   executable with the same memory image.  Cedar's tool binaries were not
+   stripped, so carrying their nlist symbols into an ELF symtab also preserves
+   the function boundaries sparc2c needs for indirect control flow. */
+uint8_t *aoutexec2elf(const uint8_t *d, size_t n, size_t *outn)
+{
+    if (!aout_exec_is(d, n)) return NULL;
+    uint32_t ts = be32(d + 4), ds = be32(d + 8), bs = be32(d + 12), ss = be32(d + 16), entry = be32(d + 20);
+    size_t asymoff = (size_t)ts + ds;
+    size_t astroff = asymoff + ss;
+    if ((size_t)ts + ds > n || astroff > n) return NULL;
+    const uint8_t *strtab = d + astroff;
+    size_t strn = n - astroff;
+    if (strn >= 4) {
+        uint32_t sl = be32(strtab);
+        if (sl >= 4 && sl < strn) strn = sl;
+    }
+    size_t nsyms = ss / 12;
+
+    enum { S_TEXT = 1, S_DATA = 2, S_BSS = 3, S_SYMTAB = 4, S_STRTAB = 5, S_SHSTRTAB = 6 };
+    buf strings = {0};
+    bu8(&strings, 0);
+    syms es = {0};
+    addsym(&es, 0, 0, 0, 0, 0);
+
+    typedef struct { esym e; int global; } xsym;
+    xsym *xs = xmalloc((nsyms + 1) * sizeof *xs);
+    size_t nx = 0;
+    for (size_t ai = 0; ai < nsyms; ai++) {
+        const uint8_t *p = d + asymoff + ai * 12;
+        uint32_t no = be32(p);
+        int typ = p[4], base = typ & ~N_EXT;
+        if (base != N_UNDF && base != N_ABS && base != N_TEXT && base != N_DATA && base != N_BSS) continue;
+        if (base == N_UNDF && !(typ & N_EXT)) continue;
+        size_t nl;
+        const uint8_t *name = strz(strtab, strn, no, &nl);
+        uint32_t sec = 0;
+        if (base == N_TEXT) sec = S_TEXT;
+        else if (base == N_DATA) sec = S_DATA;
+        else if (base == N_BSS) sec = S_BSS;
+        else if (base == N_ABS) sec = 0xfff1;
+        int global = (typ & N_EXT) || base == N_UNDF;
+        int styp = base == N_DATA || base == N_BSS ? 1 : 0;   /* object or notype */
+        xs[nx++] = (xsym){{sindex(&strings, name, nl), be32(p + 8), 0, (uint8_t)((global << 4) | styp), 0, sec}, global};
+    }
+
+    syms ordered = {0};
+    addsym(&ordered, 0, 0, 0, 0, 0);
+    for (size_t i = 0; i < nx; i++) if (!xs[i].global) {
+        esym z = xs[i].e;
+        addsym(&ordered, z.name, z.value, z.size, z.info, z.shndx);
+    }
+    uint32_t first_global = (uint32_t)ordered.n;
+    for (size_t i = 0; i < nx; i++) if (xs[i].global) {
+        esym z = xs[i].e;
+        addsym(&ordered, z.name, z.value, z.size, z.info, z.shndx);
+    }
+
+    buf symtab = {0};
+    for (size_t i = 0; i < ordered.n; i++) {
+        bu32(&symtab, ordered.p[i].name);
+        bu32(&symtab, ordered.p[i].value);
+        bu32(&symtab, ordered.p[i].size);
+        bu8(&symtab, ordered.p[i].info);
+        bu8(&symtab, ordered.p[i].other);
+        bu16(&symtab, ordered.p[i].shndx);
+    }
+
+    static const uint8_t shstr[] = "\0.text\0.data\0.bss\0.symtab\0.strtab\0.shstrtab\0";
+    enum { N_TEXT_SH = 1, N_DATA_SH = 7, N_BSS_SH = 13, N_SYMTAB_SH = 18, N_STRTAB_SH = 26, N_SHSTRTAB_SH = 34 };
+    size_t shstrn = sizeof shstr - 1;
+    uint32_t textbase = 0x2000;
+    uint32_t textoff = 0x1000;
+    uint32_t dataoff = (textoff + ts + 3) & ~3u;
+    uint32_t esymoff = (dataoff + ds + 3) & ~3u;
+    uint32_t estroff = esymoff + (uint32_t)symtab.n;
+    uint32_t shstroff = estroff + (uint32_t)strings.n;
+    uint32_t shoff = (shstroff + (uint32_t)shstrn + 3) & ~3u;
+
+    buf out = {0};
+    static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1, 2, 1};
+    bput(&out, ident, 16);
+    bu16(&out, 2);       /* executable */
+    bu16(&out, 2);       /* SPARC */
+    bu32(&out, 1);       /* version */
+    bu32(&out, entry);
+    bu32(&out, 52);      /* phoff */
+    bu32(&out, shoff);
+    bu32(&out, 0);       /* flags */
+    bu16(&out, 52);      /* ehsize */
+    bu16(&out, 32);      /* phentsize */
+    bu16(&out, 2);       /* phnum */
+    bu16(&out, 40);      /* shentsize */
+    bu16(&out, 7);       /* shnum */
+    bu16(&out, S_SHSTRTAB);
+
+    /* program headers: text (including the a.out header at textbase) then data+bss */
+    bu32(&out, 1); bu32(&out, textoff); bu32(&out, textbase); bu32(&out, textbase);
+    bu32(&out, ts); bu32(&out, ts); bu32(&out, 5); bu32(&out, 0x2000);
+    bu32(&out, 1); bu32(&out, dataoff); bu32(&out, textbase + ts); bu32(&out, textbase + ts);
+    bu32(&out, ds); bu32(&out, ds + bs); bu32(&out, 6); bu32(&out, 0x2000);
+
+    while (out.n < textoff) bu8(&out, 0);
+    bput(&out, d, ts);
+    while (out.n < dataoff) bu8(&out, 0);
+    bput(&out, d + ts, ds);
+    while (out.n < esymoff) bu8(&out, 0);
+    bput(&out, symtab.p, symtab.n);
+    bput(&out, strings.p, strings.n);
+    bput(&out, shstr, shstrn);
+    while (out.n < shoff) bu8(&out, 0);
+
+    typedef struct { uint32_t name, type, flags, addr, off, size, link, info, align, entsize; } shrec;
+    shrec sh[7] = {0};
+    sh[S_TEXT] = (shrec){N_TEXT_SH, 1, 6, textbase, textoff, ts, 0, 0, 4, 0};
+    sh[S_DATA] = (shrec){N_DATA_SH, 1, 3, textbase + ts, dataoff, ds, 0, 0, 4, 0};
+    sh[S_BSS] = (shrec){N_BSS_SH, 8, 3, textbase + ts + ds, 0, bs, 0, 0, 4, 0};
+    sh[S_SYMTAB] = (shrec){N_SYMTAB_SH, 2, 0, 0, esymoff, (uint32_t)symtab.n, S_STRTAB, first_global, 4, 16};
+    sh[S_STRTAB] = (shrec){N_STRTAB_SH, 3, 0, 0, estroff, (uint32_t)strings.n, 0, 0, 1, 0};
+    sh[S_SHSTRTAB] = (shrec){N_SHSTRTAB_SH, 3, 0, 0, shstroff, (uint32_t)shstrn, 0, 0, 1, 0};
+    for (int i = 0; i < 7; i++) {
+        bu32(&out, sh[i].name); bu32(&out, sh[i].type); bu32(&out, sh[i].flags); bu32(&out, sh[i].addr);
+        bu32(&out, sh[i].off); bu32(&out, sh[i].size); bu32(&out, sh[i].link); bu32(&out, sh[i].info);
+        bu32(&out, sh[i].align); bu32(&out, sh[i].entsize);
+    }
+
+    free(xs); free(strings.p); free(es.p); free(ordered.p); free(symtab.p);
     *outn = out.n;
     return out.p;
 }

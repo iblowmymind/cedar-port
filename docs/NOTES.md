@@ -37,9 +37,12 @@ The normal build scans only `Cedar/cdpackage`, the small boot-time set.  The
 loadable object, including the `sun4` and `sun4-debug` package objects.  That complete cache
 is what `build.sh --release` bundles.  Missing modules can still be translated on demand
 through the same code path when the prebuilt translator, its small runtime-header set, and a host
-compiler are available.  `PCR_ExecServer`
-is a separate SPARC executable rather than a loadable object and is not translated; the Cedar
-launcher runs PCR with `-noexec`, so that helper is unused.
+compiler are available.  `PCR_ExecServer` is a separate SPARC executable rather than a loadable
+object, so `build.sh` translates it with the same `program` pipeline as `xrpcr` and the launchers
+point `CEDAR_EXECSERVER` at the native result.  PCR still constructs and validates the original
+`exec/PCR_ExecServer` path; the runtime substitutes the native executable only at `execve` time.
+This preserves PCR's documented exec-server protocol while allowing Cedar compile commands and
+other local Unix subprocesses to run.
 
 `runtime/rt_modules.c` hooks PCR's incremental loader after relocation succeeds.  It maps the
 native module's synthetic section bases to the addresses PCR chose in guest memory and adds the
@@ -62,9 +65,20 @@ The runtime is a Solaris 2.x/PCR compatibility layer, not a full machine emulato
 - Solaris paths are mostly host paths.  A small remap covers host locations that differ
   (`zoneinfo` and locale data); there is no GlobalView-style installation overlay.
 
-`-noexec` is intentional in the Cedar launcher.  PCR's Unix subprocess execution support is
-not needed for the CD startup path, so the branch does not carry the GlobalView machinery for
-executing SPARC helper programs or rewriting an installation root in child environments.
+PCR's Unix subprocess execution support is enabled.  Its shell commands are host `/bin/sh`
+scripts rather than SPARC programs; the runtime maps Cedar's historical `/bin/csh` invocation to
+the host shell and redirects the historical SPARC compiler path to `suncc`.
+
+`translator/elf2aout.c` is the inverse of the a.out module reader for the non-PIC relocation
+types clang emits for 32-bit SPARC.  `suncc` invokes clang as a SPARC cross-compiler, converts the
+ELF relocatable with `elf2aout`, restores SunOS a.out's leading-underscore symbol convention, and
+converts pc-relative external call addends back to a.out form.  The resulting `.c2c.o` is accepted
+by PCR's incremental loader and then translated/cached by the ordinary runtime fallback.
+
+`build.sh` also creates `build/.work/cedar-mobs`, a flat symlink farm of the release's `.mob`
+interface symbol files, because Mimosa resolves interfaces through Cedar's `InPath` search-path
+mechanism rather than recursively.  The release has the same farm under `share/cedar-port/mobs`;
+launchers expose it through `/tmp/cedar-mobs` unless `CEDAR_VIRTUAL_MOBROOT` overrides that path.
 
 ## Floating point
 

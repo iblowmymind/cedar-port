@@ -76,6 +76,10 @@ jobs:
           path: |
             build/.work/cedar-build/xrpcr
             build/.work/cedar-build/xrpcr.build
+            build/.work/cedar-build/PCR_ExecServer
+            build/.work/cedar-build/PCR_ExecServer.build
+            build/.work/cedar-build/elf2aout
+            build/.work/cedar-build/suncc
             build/.work/cedar-modcache
           key: cedar-aot-${{ matrix.platform }}-${{ hashFiles('translator/**', 'runtime/**', 'build.sh') }}
 
@@ -95,7 +99,11 @@ jobs:
           [ -x "$tree/libexec/cedar/xrpcr" ]
           [ -x "$tree/libexec/cedar/x8proxy" ]
           [ -x "$tree/libexec/cedar/gvxtranslate" ]
+          [ -x "$tree/libexec/cedar/PCR_ExecServer" ]
+          [ -x "$tree/libexec/cedar/elf2aout" ]
+          [ -x "$tree/libexec/cedar/suncc" ]
           [ -f "$tree/share/cedar-port/runtime/cpu.h" ]
+          [ -L "$tree/share/cedar-port/mobs/Commander.mob" ]
           [ -f "$tree/share/doc/cedar-port/build-info.txt" ]
           [ -d "$tree/share/cedar/csl-93-16/Cedar" ]
           [ ! -e "$tree/runtime/rt_core.c" ]

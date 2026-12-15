@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# suncc: small SPARC/SunOS-a.out C compiler driver used by Cedar's ComplexCc.
+# It accepts the simple cc invocations Cedar generates, uses clang as a
+# SPARC cross-compiler, and converts the resulting ELF relocatable to the
+# a.out format expected by PCR's incremental loader.
+set -euo pipefail
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ELF2AOUT=${CEDAR_ELF2AOUT:-$HERE/elf2aout}
+CLANG=${CEDAR_SPARC_CC:-clang}
+CDROOT=${CEDAR_CDROOT:-}
+
+raw=("$@")
+args=()
+for a in "${raw[@]}"; do
+    # Cedar passes cSwitches as one shell-quoted string (for example "-c -g").
+    if [[ $a == -*' '* ]]; then
+        read -r -a parts <<< "$a"
+        args+=("${parts[@]}")
+    else
+        args+=("$a")
+    fi
+done
+
+out=
+input=
+declare -a incs opts
+i=0
+while [ $i -lt ${#args[@]} ]; do
+    a=${args[$i]}
+    case "$a" in
+        -o)
+            i=$((i+1)); out=${args[$i]:-}
+            ;;
+        -o*)
+            out=${a#-o}
+            ;;
+        -I)
+            i=$((i+1)); incs+=("-I${args[$i]:-}")
+            ;;
+        -I*)
+            incs+=("$a")
+            ;;
+        -c|-S|-E|-g|-fsingle|-fsigned-char|-funsigned-char)
+            ;;
+        -O*|-m32|-pipe)
+            opts+=("$a")
+            ;;
+        -W*|-w)
+            ;;
+        -*)
+            # Cedar's generated C is self-contained apart from its Cedar headers;
+            # unknown warning/debug/codegen flags are safest ignored here.
+            ;;
+        *.c|*.C|*.s|*.S)
+            input=$a
+            ;;
+    esac
+    i=$((i+1))
+done
+
+if [ -z "$input" ] || [ -z "$out" ]; then
+    echo "suncc: expected a C input and -o output (got: ${raw[*]})" >&2
+    exit 2
+fi
+if ! command -v "$CLANG" >/dev/null 2>&1; then
+    echo "suncc: clang is required to compile new Cedar/Mimosa modules" >&2
+    exit 1
+fi
+if [ ! -x "$ELF2AOUT" ]; then
+    echo "suncc: elf2aout not found at $ELF2AOUT" >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname -- "$out")"
+tmp=$(mktemp "${TMPDIR:-/tmp}/suncc.XXXXXX.o")
+trap 'rm -f "$tmp" "$tmp.elf"' EXIT
+cdrootinc=()
+if [ -n "$CDROOT" ] && [ -d "$CDROOT/include" ]; then cdrootinc=("-I$CDROOT/include"); fi
+"$CLANG" -target sparc-sun-solaris -m32 -std=gnu89 -w \
+    -fno-builtin -fno-pic -fno-pie -fno-stack-protector -fcommon \
+    "${cdrootinc[@]}" "${incs[@]}" "${opts[@]}" -c "$input" -o "$tmp.elf"
+"$ELF2AOUT" "$tmp.elf" "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$out"

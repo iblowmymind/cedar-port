@@ -13,7 +13,7 @@ host-specific binary distribution can be produced with `./build.sh --release`.
 ## Requirements
 
 - `curl` and `xorriso` for the initial verified CD download/extraction
-- a C compiler (`clang` or `gcc`) and normal development tools
+- a C compiler (`clang` or `gcc`) and normal development tools; `clang` is required when compiling new Cedar/Mesa source through Mimosa
 - X11 client development headers/libraries
 - a running X server and window manager
 
@@ -38,8 +38,9 @@ stay in `build/.work`:
 - `cedar-modcache` — translated PCR loadable modules
 
 `run-cedarcd.sh` rebuilds `xrpcr` when needed, starts `x8proxy` unless
-`CEDAR_DIRECT_X=1` is set, then executes Cedar with PCR's Unix subprocess support disabled
-(`-noexec`) and the CD's `x11v` startup script.
+`CEDAR_DIRECT_X=1` is set, then executes Cedar with the CD's `x11v` startup script.
+PCR's Unix subprocess service is enabled through the translated `PCR_ExecServer`, so
+Cedar commands such as the compile pipeline can execute host programs.
 
 To pretranslate every loadable object in the CD tree rather than only the boot-time set:
 
@@ -68,7 +69,21 @@ architecture, and C runtime on which it was built.
 In the distribution the launcher uses prebuilt binaries and needs no compiler for the bundled
 modules.  A prebuilt `gvxtranslate` remains available for new SPARC loadable modules, including
 Mimosa output: they are translated automatically on first use into a per-user cache, or explicitly
-with `bin/cedar-translate`.  Translating new modules requires a host compiler.
+with `bin/cedar-translate`.  Translating new modules requires a host compiler.  Compiling new
+Cedar/Mesa source with Mimosa additionally requires `clang`, which the bundled `suncc` driver uses
+as a SPARC cross-compiler before converting its output back to PCR's a.out module format.
+
+The release includes a flat link farm of Cedar's interface symbol files.  The launcher makes it
+visible as `/tmp/cedar-mobs` (override with `CEDAR_VIRTUAL_MOBROOT`).  `tests/TestPort.mesa` is a
+small known-good example.  Copy it to a writable directory, then use this Commander session:
+
+```text
+cd /tmp/my-cedar-program/
+MkDir sun4
+Compile -path . /tmp/cedar-mobs htap- TestPort
+Run sun4/TestPort.c2c.o
+TestPortRun
+```
 
 Cedar has a fixed table of 512 icon positions.  Very large displays make `ViewerOps` exceed
 that table while opening icons, so use a smaller screen geometry such as 1024x768.  For a
@@ -95,6 +110,9 @@ Useful environment variables:
 | `CEDAR_MODPORT=path` | translator used for uncached modules |
 | `CEDAR_RUNTIME=dir` | root containing runtime headers for module translation |
 | `CEDAR_VIRTUAL_CDROOT=path` | short virtual Cedar root (default `/tmp/cedar-cd`) |
+| `CEDAR_VIRTUAL_MOBROOT=path` | stable symlink to the flat `.mob` search directory (default `/tmp/cedar-mobs`) |
+| `CEDAR_SUNCC=path` | SPARC C compiler driver used by Cedar compile commands |
+| `CEDAR_EXECSERVER=path` | translated `PCR_ExecServer` binary |
 
 ## Layout
 
@@ -103,6 +121,7 @@ Useful environment variables:
 - `tools/fetch_cedarcd.sh` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
 - `tools/dist/bin/` — prefix-style distribution launchers
+- `tools/dist/libexec/cedar/suncc` — clang-based SPARC/a.out compiler driver for Mimosa output
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy with the TCP endpoint Cedar expects
 
 `docs/NOTES.md` has implementation notes.

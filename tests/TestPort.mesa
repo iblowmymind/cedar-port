@@ -1,0 +1,12 @@
+DIRECTORY Commander, IO;
+
+TestPort: CEDAR PROGRAM
+IMPORTS Commander, IO ~
+BEGIN
+
+Test: Commander.CommandProc ~ {
+IO.Put1[cmd.out, IO.rope["TestPort ran\n"]];
+};
+
+Commander.Register["TestPortRun", Test, "run the Mimosa port test"];
+END.
