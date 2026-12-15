@@ -36,10 +36,6 @@ Building and translating PCR + all modules should take around ~10 minutes. The r
 
 ## Features
 
-### Color display
-
-Cedar 10.1 includes 8-bit PseudoColor display support, and the launchers enable it by default with `X11ViewersMode color8`. Cedar conservatively defaults to black-and-white when MIT-SHM is unavailable, but `x8proxy` implements the 8-bit PseudoColor translation needed by the color path. To override the mode after startup, use Commander (for example `X11ViewersMode bw`) or the X11Viewers menu's Display mode submenu. If `COMMANDER_INITIAL_COMMAND` already contains an `X11ViewersMode` command, the launchers leave it in control.
-
 ### Stand-in packages
 
 Since the original Cedar distribution from this CD-ROM is an incomplete distribution, notable packages such as DES are missing, preventing a lot of packages from loading correctly.
