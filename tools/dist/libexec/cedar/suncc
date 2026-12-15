@@ -88,7 +88,7 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/suncc.XXXXXX.o")
 trap 'rm -f "$tmp" "$tmp.elf"' EXIT
 cdrootinc=()
 if [ -n "$CDROOT" ] && [ -d "$CDROOT/include" ]; then cdrootinc=("-I$CDROOT/include"); fi
-"$CLANG" -target sparc-sun-solaris -m32 -std=gnu89 -w \
+"$CLANG" -target sparc-sun-solaris -m32 -mcpu=v8 -std=gnu89 -w \
     -fno-builtin -fno-pic -fno-pie -fno-stack-protector -fcommon \
     "${cdrootinc[@]}" "${incs[@]}" "${opts[@]}" -c "$input" -o "$tmp.elf"
 "$ELF2AOUT" "$tmp.elf" "$tmp"

@@ -52,7 +52,11 @@ int main(int argc, char **argv)
     if (fread(d, 1, ln, f) != (size_t)ln) die("short read");
     fclose(f);
     if (ln < 52 || memcmp(d, "\177ELF", 4) || d[4] != 1 || d[5] != 2) die("not an ELF32 big-endian object");
-    if (be16p(d + 16) != 1 || be16p(d + 18) != 2) die("not a SPARC relocatable");
+    uint16_t machine = be16p(d + 18);
+    /* Newer LLVM versions may mark even v8-targeted 32-bit objects as
+       EM_SPARC32PLUS (18); older LLVM used EM_SPARC (2).  The relocations
+       handled here are the same for both. */
+    if (be16p(d + 16) != 1 || (machine != 2 && machine != 18)) die("not a SPARC relocatable");
     uint32_t shoff = be32p(d + 32), shentsize = be16p(d + 46), shnum = be16p(d + 48), shstrndx = be16p(d + 50);
     if (!shoff || shentsize < 40 || (uint64_t)shoff + (uint64_t)shentsize * shnum > (uint64_t)ln) die("bad section table");
     Shdr *sh = xcalloc(shnum, sizeof *sh);
