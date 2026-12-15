@@ -44,6 +44,7 @@ print(f"complete module cache: {len(keys)} distinct objects")
 PY
 
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+[ "$OS" = darwin ] && OS=macos
 ARCH=$(uname -m)
 NAME=cedar-csl93-$OS-$ARCH
 DIST=$OUTROOT/$NAME

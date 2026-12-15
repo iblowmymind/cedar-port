@@ -1,0 +1,131 @@
+name: nightly
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo apt-get install -yq clang pkg-config libx11-dev libxau-dev ccache
+          else
+            command -v pkg-config >/dev/null || brew install pkg-config
+            curl -fsSL -o /tmp/ccache.tgz https://github.com/ccache/ccache/releases/download/v4.12.1/ccache-4.12.1-darwin.tar.gz
+            echo "4cc7353ecfb53102512c1affc09fd52600421c66b8abaeb071a3babd3bf8f530  /tmp/ccache.tgz" | shasum -a 256 -c -
+            mkdir -p "$HOME/ccache-bin"
+            tar -xzf /tmp/ccache.tgz -C "$HOME/ccache-bin" --strip-components 1
+            echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
+            brew install --cask xquartz
+            echo /opt/X11/bin >> "$GITHUB_PATH"
+            echo PKG_CONFIG_PATH=/opt/X11/lib/pkgconfig >> "$GITHUB_ENV"
+          fi
+          {
+            echo "CCACHE_DIR=$HOME/.ccache"
+            echo GVX_CC_LAUNCHER=ccache
+            echo CCACHE_NOHASHDIR=1
+            echo CCACHE_COMPILERCHECK=content
+            echo CCACHE_MAXSIZE=4G
+            echo CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
+          } >> "$GITHUB_ENV"
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-nightly-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-nightly-${{ matrix.platform }}-
+
+      - name: Restore the Cedar CD ISO
+        uses: actions/cache@v4
+        with:
+          path: build/.work/csl-93-16-cdrom.iso
+          key: cedar-cd-iso-v1-37fb2dbfc902a1364208a2b592e7a6c5ff8820ab3c7384db28af84e6b6ef5a69
+
+      - name: Restore the translated object cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/.work/cedar-build/xrpcr
+            build/.work/cedar-build/xrpcr.build
+            build/.work/cedar-modcache
+          key: cedar-aot-${{ matrix.platform }}-${{ hashFiles('translator/**', 'runtime/**', 'build.sh') }}
+
+      - name: Build the standalone distribution
+        env:
+          CC: clang
+        run: ./tools/build-dist.sh --include-cd
+
+      - name: Check and checksum the package
+        run: |
+          name=cedar-csl93-${{ matrix.platform }}
+          tree=dist/$name
+          archive=dist/$name.tar.gz
+          [ -s "$archive" ]
+          [ -x "$tree/build/.work/cedar-build/xrpcr" ]
+          [ -x "$tree/build/.work/cedar-build/x8proxy" ]
+          [ -d "$tree/build/.work/csl-93-16-cdrom/Cedar" ]
+          modules=$(find "$tree/build/.work/cedar-modcache" -name '*.so' | wc -l | tr -d ' ')
+          [ "$modules" = 2039 ] || { echo "$modules cached modules, expected 2039"; exit 1; }
+          (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
+          ls -lh "$archive" "$archive.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cedar-csl93-${{ matrix.platform }}
+          path: |
+            dist/cedar-csl93-${{ matrix.platform }}.tar.gz
+            dist/cedar-csl93-${{ matrix.platform }}.tar.gz.sha256
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+
+      - name: Replace the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -lh out/*/
+          packages=$(ls out/*/*.tar.gz | wc -l)
+          [ "$packages" -eq 4 ] || { echo "$packages packages, expected 4"; exit 1; }
+          gh release delete nightly -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create nightly -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title nightly \
+            --latest=false \
+            --notes "Automated Cedar nightly build for commit $GITHUB_SHA. Each package is standalone, includes the CSL-93-16 CD tree, and contains every loadable object pretranslated with --all-modules." \
+            out/*/*.tar.gz out/*/*.tar.gz.sha256
