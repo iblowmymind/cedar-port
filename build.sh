@@ -145,6 +145,7 @@ GVXTCMD=("$GVXT" --runtime "$REPO")
     --work "$BUILD/xrpcr.build" --jobs "${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" --cc "${CC:-cc}"
 "${GVXTCMD[@]}" program "$PKG/exec/PCR_ExecServer" "$BUILD/PCR_ExecServer" \
     --work "$BUILD/PCR_ExecServer.build" --jobs "${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" --cc "${CC:-cc}"
+${CC:-cc} -O2 -Wall -Wextra -o "$BUILD/LocalShell" "$REPO/tools/localshell.c"
 
 # Mimosa resolves interface definitions by file name through Cedar's InPath
 # search-path mechanism.  Build a flat link farm of the release's .mob files;
@@ -201,7 +202,7 @@ if [ -n "$RELEASE" ]; then
         "$DIST/share/doc/cedar-port/examples"
 
     cp "$REPO/tools/dist/bin/cedar" "$REPO/tools/dist/bin/cedar-translate" "$DIST/bin/"
-    cp "$WORK/cedar-build/xrpcr" "$WORK/cedar-build/PCR_ExecServer" "$WORK/cedar-build/x8proxy" "$WORK/cedar-build/gvxtranslate" "$WORK/cedar-build/elf2aout" "$WORK/cedar-build/suncc" "$DIST/libexec/cedar/"
+    cp "$WORK/cedar-build/xrpcr" "$WORK/cedar-build/PCR_ExecServer" "$WORK/cedar-build/LocalShell" "$WORK/cedar-build/x8proxy" "$WORK/cedar-build/gvxtranslate" "$WORK/cedar-build/elf2aout" "$WORK/cedar-build/suncc" "$DIST/libexec/cedar/"
     cp "$WORK/cedar-modcache"/*.so "$DIST/lib/cedar/modcache/"
     cp "$REPO/runtime/cpu.h" "$REPO/runtime/host.h" "$REPO/runtime/rt.h" "$DIST/share/cedar-port/runtime/"
     cp "$REPO/LICENSE" "$DIST/share/doc/cedar-port/"
@@ -233,7 +234,7 @@ EOF
 
     cp "$REPO/README.md" "$DIST/share/doc/cedar-port/"
     chmod +x "$DIST/bin/cedar" "$DIST/bin/cedar-translate" "$DIST/libexec/cedar/xrpcr" \
-        "$DIST/libexec/cedar/PCR_ExecServer" "$DIST/libexec/cedar/x8proxy" "$DIST/libexec/cedar/gvxtranslate" "$DIST/libexec/cedar/elf2aout" "$DIST/libexec/cedar/suncc"
+        "$DIST/libexec/cedar/PCR_ExecServer" "$DIST/libexec/cedar/LocalShell" "$DIST/libexec/cedar/x8proxy" "$DIST/libexec/cedar/gvxtranslate" "$DIST/libexec/cedar/elf2aout" "$DIST/libexec/cedar/suncc"
 
     echo "release tree: $DIST"
 fi

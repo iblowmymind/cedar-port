@@ -100,6 +100,7 @@ jobs:
           [ -x "$tree/libexec/cedar/x8proxy" ]
           [ -x "$tree/libexec/cedar/gvxtranslate" ]
           [ -x "$tree/libexec/cedar/PCR_ExecServer" ]
+          [ -x "$tree/libexec/cedar/LocalShell" ]
           [ -x "$tree/libexec/cedar/elf2aout" ]
           [ -x "$tree/libexec/cedar/suncc" ]
           [ -f "$tree/share/cedar-port/runtime/cpu.h" ]

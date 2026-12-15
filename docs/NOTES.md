@@ -105,6 +105,16 @@ PCR's Unix subprocess execution support is enabled.  Its shell commands are host
 scripts rather than SPARC programs; the runtime maps Cedar's historical `/bin/csh` invocation to
 the host shell and redirects the historical SPARC compiler path to `suncc`.
 
+Cedar's `Term` command depends on the SunOS/BSD pseudo-terminal namespace.  The runtime
+interposes opens of `/dev/pty[pqrs][0-9a-f]`, allocates a modern devpts terminal with
+`posix_openpt`, and records the slave's real `/dev/pts/N` path in a per-user registry so helper
+processes can resolve the legacy `/dev/tty...` name.  The original SPARC `LocalShell` is not a
+loadable PCR module and relies on Solaris utmp/console behavior plus delay-slot instruction
+patterns that are poor host compatibility targets, so `tools/localshell.c` is a small host-native
+replacement.  It resolves that registry entry, makes the slave the controlling terminal, applies
+`VAR=value` assignments passed by `Term`, and execs the user's interactive shell.  Launchers put
+its directory on `PATH`, matching the way Cedar subprocess commands historically resolved it.
+
 `translator/elf2aout.c` is the inverse of the a.out module reader for the non-PIC relocation
 types clang emits for 32-bit SPARC.  `suncc` invokes clang as a SPARC cross-compiler, converts the
 ELF relocatable with `elf2aout`, restores SunOS a.out's leading-underscore symbol convention, and

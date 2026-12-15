@@ -42,6 +42,10 @@ export CEDAR_SUNCC=${CEDAR_SUNCC:-$LIBEXEC/suncc}
 export CEDAR_ELF2AOUT=${CEDAR_ELF2AOUT:-$LIBEXEC/elf2aout}
 export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$PREFIX/share/cedar-port}
 export CEDAR_CASEFOLD=1
+# Cedar subprocesses traditionally resolve helper programs such as LocalShell
+# through PATH.  The host-native helper lives beside the runtime executables.
+PATH=$LIBEXEC:$PATH
+export PATH
 
 # Cedar speaks TCP X11 (port 6000+display) and expects Sun's MSBFirst bitmaps.
 # x8proxy presents an 8-bit PseudoColor, MSBFirst display on top of the real server

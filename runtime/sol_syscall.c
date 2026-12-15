@@ -591,6 +591,41 @@ const char *rt_guest_hpath(const char *p, char *buf, size_t n)
     return buf;
 }
 
+/* Cedar's pseudo-terminal package scans the BSD/SunOS /dev/pty[pqrs][0-9a-f]
+   namespace.  Modern hosts only have devpts, so the master-side open is
+   interposed below and the corresponding slave name is rendered through a
+   small cross-process registry.  Helper programs can then resolve the same
+   legacy slave pathname even when they run as separate host processes. */
+static int legacy_pty_unit(const char *p, int controller)
+{
+    const char *prefix = controller ? "/dev/pty" : "/dev/tty";
+    if (strncmp(p, prefix, 8) || strlen(p) != 10) return -1;
+    int g = strchr("pqrs", p[8]) ? strchr("pqrs", p[8]) - "pqrs" : -1;
+    int l = strchr("0123456789abcdef", p[9]) ? strchr("0123456789abcdef", p[9]) - "0123456789abcdef" : -1;
+    return g < 0 || l < 0 ? -1 : g * 16 + l;
+}
+static void legacy_pty_paths(int unit, char *dir, size_t dn, char *file, size_t fn)
+{
+    if (dir) snprintf(dir, dn, "/tmp/.cedar-pty-%u", (unsigned)getuid());
+    if (file) snprintf(file, fn, "/tmp/.cedar-pty-%u/%02x", (unsigned)getuid(), unit);
+}
+static int legacy_pty_slave(int unit, char *slave, size_t n)
+{
+    char sp[128], data[160];
+    legacy_pty_paths(unit, 0, 0, sp, sizeof sp);
+    int fd = open(sp, O_RDONLY);
+    if (fd < 0) return 0;
+    ssize_t nr = read(fd, data, sizeof data - 1);
+    close(fd);
+    if (nr <= 0) return 0;
+    data[nr] = 0;
+    int pid;
+    char path[96];
+    if (sscanf(data, "%d %95s", &pid, path) != 2) return 0;
+    snprintf(slave, n, "%s", path);
+    return 1;
+}
+
 /* a Solaris path (host string) -> the host path to use */
 const char *rt_hpath(const char *p, char *buf, size_t n)
 {
@@ -623,6 +658,14 @@ const char *rt_hpath(const char *p, char *buf, size_t n)
     if (cd_root_map(&v, &r) && rooted_at(p, v)) {
         snprintf(buf, n, "%s%s", r, p + strlen(v));
         p = buf;
+    }
+    int pty_unit = legacy_pty_unit(p, 0);
+    if (pty_unit >= 0) {
+        char slave[96];
+        if (legacy_pty_slave(pty_unit, slave, sizeof slave)) {
+            snprintf(buf, n, "%s", slave);
+            return buf;
+        }
     }
     if (!strcmp(p, "/etc/passwd")) return acct_file(0);
     if (!strcmp(p, "/etc/group")) return acct_file(1);
@@ -756,9 +799,99 @@ static int open_self_image(void)
  * are implemented as AF_UNIX socket pairs and reported as FIFOs. */
 #define MAXFD 1024
 static uint8_t fd_is_pipe[MAXFD];
+static uint8_t fd_pty[MAXFD];          /* legacy pty unit + 1 for the master owner */
 static uint32_t fd_sockflags[MAXFD];   /* Solaris private SOL_SOCKET 0x2000 state */
 static void fd_copy(int from, int to) { if (from >= 0 && from < MAXFD && to >= 0 && to < MAXFD) { fd_is_pipe[to] = fd_is_pipe[from]; fd_sockflags[to] = fd_sockflags[from]; } }
 static void fd_clear(int fd) { if (fd >= 0 && fd < MAXFD) { fd_is_pipe[fd] = 0; fd_sockflags[fd] = 0; } }
+
+static int legacy_pty_busy(int unit)
+{
+    char sp[128], data[160];
+    legacy_pty_paths(unit, 0, 0, sp, sizeof sp);
+    int fd = open(sp, O_RDONLY);
+    if (fd < 0) return 0;
+    ssize_t nr = read(fd, data, sizeof data - 1);
+    close(fd);
+    if (nr <= 0) return 0;
+    data[nr] = 0;
+    int pid;
+    char path[96];
+    if (sscanf(data, "%d %95s", &pid, path) != 2 || pid <= 0) return 0;
+    if (kill((pid_t)pid, 0) == 0 || errno == EPERM) return 1;
+    return 0;
+}
+
+static void cleanup_legacy_pty_state(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    for (int unit = 0; unit < 64; unit++) {
+        char sp[128];
+        legacy_pty_paths(unit, 0, 0, sp, sizeof sp);
+        if (access(sp, F_OK) == 0 && !legacy_pty_busy(unit)) unlink(sp);
+    }
+}
+
+static int open_legacy_pty_master(int unit)
+{
+    char dir[128], sp[128];
+    cleanup_legacy_pty_state();
+    legacy_pty_paths(unit, dir, sizeof dir, sp, sizeof sp);
+    mkdir(dir, 0700);
+    struct stat dst;
+    if (lstat(dir, &dst) < 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != getuid()) { errno = EACCES; return -1; }
+    chmod(dir, 0700);
+    int sf = -1;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        sf = open(sp, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (sf >= 0) break;
+        if (errno != EEXIST) return -1;
+        if (legacy_pty_busy(unit)) { errno = EBUSY; return -1; }
+        if (unlink(sp) < 0) return -1;
+    }
+    if (sf < 0) return -1;
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    if (m < 0 || grantpt(m) < 0 || unlockpt(m) < 0 || !ptsname(m)) {
+        int e = errno;
+        if (m >= 0) close(m);
+        close(sf);
+        unlink(sp);
+        errno = e ? e : ENXIO;
+        return -1;
+    }
+    char record[160];
+    int rl = snprintf(record, sizeof record, "%d %s\n", (int)getpid(), ptsname(m));
+    if (write(sf, record, rl) != rl) {
+        int e = errno;
+        close(m);
+        close(sf);
+        unlink(sp);
+        errno = e;
+        return -1;
+    }
+    close(sf);
+    if (m >= 0 && m < MAXFD) fd_pty[m] = (uint8_t)(unit + 1);
+    return m;
+}
+
+static void close_legacy_pty_master(int fd)
+{
+    if (fd < 0 || fd >= MAXFD || !fd_pty[fd]) return;
+    int unit = fd_pty[fd] - 1;
+    fd_pty[fd] = 0;
+    char sp[128], data[160];
+    legacy_pty_paths(unit, 0, 0, sp, sizeof sp);
+    int sf = open(sp, O_RDONLY);
+    if (sf < 0) return;
+    ssize_t nr = read(sf, data, sizeof data - 1);
+    close(sf);
+    if (nr <= 0) return;
+    data[nr] = 0;
+    int pid;
+    char path[96];
+    if (sscanf(data, "%d %95s", &pid, path) == 2 && pid == (int)getpid()) unlink(sp);
+}
 
 /* ------------------------------------------------------------------ helpers */
 static int sol2linux_oflags(uint32_t f)
@@ -1196,6 +1329,9 @@ static void note_private_shm(int key, int id)
 
 void rt_cleanup_ipc(void)
 {
+    /* Descriptors closed by process exit do not pass through the close syscall
+       hook, so withdraw any legacy-pty registrations owned by this process. */
+    for (int fd = 0; fd < MAXFD; fd++) close_legacy_pty_master(fd);
     if (!shm_owner || shm_owner != getpid()) return;
     for (int i = 0; i < npriv_shm; i++) {
         if (use_file_shm()) {
@@ -1740,7 +1876,9 @@ restart:
     case 5: case 225: {
         const char *p = PATH(0);
         int fl = sol2linux_oflags(A(1));
-        long r = ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
+        int pty_master = legacy_pty_unit(p, 1);
+        long r = pty_master >= 0 ? open_legacy_pty_master(pty_master)
+               : ((fl & O_ACCMODE) == O_RDONLY && is_self_exe(p)) ? open_self_image()
                : ((fl & O_ACCMODE) == O_RDONLY && !strcmp(p, "/etc/mnttab")) ? open_mnttab()
                : open(p, fl, A(2));
         if (rt_trace & TR_FILES) rt_log("open(\"%s\", %#x) = %ld", p, A(1), r < 0 ? -(long)errno : r);
@@ -1748,6 +1886,7 @@ restart:
     }
     case 6:
         if (SA(0) >= RT_RESERVED_FD) RET(0);
+        close_legacy_pty_master(SA(0));
         fd_clear(SA(0));
         CHK(close(SA(0)));
     case 7: {   /* wait */
@@ -1988,7 +2127,7 @@ restart:
         int fd = SA(0);
         uint32_t req = A(1), arg = A(2);
         switch (req) {
-        case 0x540d: case 0x5401: {   /* TCGETS / TCGETA */
+        case 0x540d: case 0x5401: case 0x40125401: {   /* TCGETS / TCGETA (unencoded and encoded termio) */
             struct termios t;
             if (tcgetattr(fd, &t) < 0) goto err;
             if (req == 0x540d) put_termios(arg, &t);
@@ -2006,13 +2145,13 @@ restart:
             get_termios(arg, &t);
             CHK(tcsetattr(fd, req == 0x540e ? TCSANOW : req == 0x540f ? TCSADRAIN : TCSAFLUSH, &t));
         }
-        case 0x5402: case 0x5403: case 0x5404: {   /* TCSETA / TCSETAW / TCSETAF (struct termio) */
+        case 0x5402: case 0x5403: case 0x5404: case 0x80125402: case 0x80125403: case 0x80125404: {   /* TCSETA / TCSETAW / TCSETAF (struct termio) */
             struct termios t;
             if (tcgetattr(fd, &t) < 0) goto err;
             set_flags(&t, LDU16(arg), LDU16(arg + 2), LDU16(arg + 4), LDU16(arg + 6));
             for (int i = 0; i < 8; i++) if (cc_s2l[i] >= 0) t.c_cc[cc_s2l[i]] = LDU8(arg + 9 + i);
             if (!(t.c_lflag & ICANON)) { t.c_cc[VMIN] = LDU8(arg + 9 + 4); t.c_cc[VTIME] = LDU8(arg + 9 + 5); }
-            CHK(tcsetattr(fd, req == 0x5402 ? TCSANOW : req == 0x5403 ? TCSADRAIN : TCSAFLUSH, &t));
+            CHK(tcsetattr(fd, (req == 0x5402 || req == 0x80125402) ? TCSANOW : (req == 0x5403 || req == 0x80125403) ? TCSADRAIN : TCSAFLUSH, &t));
         }
         case 0x5468: {  /* TIOCGWINSZ */
             struct winsize ws;
@@ -2135,7 +2274,7 @@ restart:
         case 0x5308: {  /* I_STR: struct strioctl {cmd, timeout, len, dp} */
             uint32_t icmd = LD32(arg), dp = LD32(arg + 12);
             if (rt_trace & TR_FILES) rt_log("I_STR(%d) cmd %#x len %d", fd, icmd, LD32(arg + 8));
-            if (icmd == 0x540d || icmd == 0x5401 || icmd == 0x5468) {
+            if (icmd == 0x540d || icmd == 0x5401 || icmd == 0x40125401 || icmd == 0x5468) {
                 C->w[1] = icmd; C->w[2] = dp;
                 uint32_t rr = sol_syscall(C, pc);   /* reissue as a plain ioctl */
                 if (icc_flags(C) & 1) return rr;
