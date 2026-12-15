@@ -6,9 +6,9 @@ native code, translates Cedar's loadable PCR modules ahead of time, and connects
 X11 display protocol to a contemporary X server.
 
 Unlike the GlobalView port this tree was derived from, there is no product installer,
-XNS/SDS networking stack, licensing machinery, printing pipeline, relocatable installation
-root, or distribution packaging here.  Cedar is run directly out of the extracted CD tree
-under `build/.work`.
+XNS/SDS networking stack, licensing machinery, printing pipeline, or relocatable installation
+root here.  Cedar is run directly out of the extracted CD tree under `build/.work`; a simple
+host-specific binary distribution can be produced with `tools/build-dist.sh`.
 
 ## Requirements
 
@@ -29,7 +29,8 @@ tools/run-cedarcd.sh
 ```
 
 `build.sh` downloads and verifies the CSL-93-16 CD image when the extracted tree is absent,
-translates `xrpcr`, and pretranslates the loadable modules in `Cedar/cdpackage`.  Artifacts
+translates `xrpcr`, and pretranslates the boot-time loadable modules in `Cedar/cdpackage`.
+Other Cedar modules are translated on demand and added to the same cache.  Artifacts
 stay in `build/.work`:
 
 - `csl-93-16-cdrom` — extracted CD tree
@@ -39,6 +40,28 @@ stay in `build/.work`:
 `run-cedarcd.sh` rebuilds `xrpcr` when needed, starts `x8proxy` and `xtcpproxy` unless
 `CEDAR_DIRECT_X=1` is set, then executes Cedar with PCR's Unix subprocess support disabled
 (`-noexec`) and the CD's `x11v` startup script.
+
+To pretranslate every loadable object in the CD tree rather than only the boot-time set:
+
+```sh
+./build.sh --all-modules
+```
+
+This is much slower and produces a much larger cache, but after it completes Cedar does not
+need a compiler or translator run when it loads additional packages.
+
+## Binary distribution
+
+```sh
+tools/build-dist.sh
+```
+
+This performs the `--all-modules` build and writes `dist/cedar-csl93-<os>-<arch>/` plus a
+tar archive.  The distribution contains the translated `xrpcr`, `x8proxy`, launcher, translator
+fallback, and complete pretranslated module cache.  It is specific to the operating system,
+architecture, and C runtime on which it was built.  The CD tree is not copied by default; pass
+`--include-cd` for a self-contained local distribution after checking the CD's redistribution
+terms.  In the distribution the launcher uses the prebuilt binaries and does not require a C compiler.
 
 Cedar has a fixed table of 512 icon positions.  Very large displays make `ViewerOps` exceed
 that table while opening icons, so use a smaller screen geometry such as 1024x768.  For a
@@ -70,6 +93,7 @@ is installed or required.
 - `runtime/` — Solaris syscall/PCR support runtime used by the translated code
 - `tools/fetch_cedarcd.py` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
+- `tools/build-dist.sh` — host-specific binary distribution builder with full module cache
 - `tools/xtcpproxy.py` — TCP-to-Unix-socket X11 endpoint Cedar expects
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy
 

@@ -1,8 +1,8 @@
 # Cedar port engineering notes
 
 These notes cover only the Cedar CSL-93-16 path kept in this branch.  GlobalView's XNS/SDS,
-installer, licensing, printing and distribution machinery was removed rather than carried
-along unused.
+installer, licensing, printing and product-distribution machinery was removed rather than
+carried along unused.
 
 ## CD image
 
@@ -30,6 +30,14 @@ to equivalent SPARC ELF relocatables for analysis; `gvxtranslate modules` transl
 ahead of time into native shared objects in `build/.work/cedar-modcache`.  Module cache keys
 are FNV-1a hashes of the exact original relocatable bytes plus their lengths, so the a.out
 conversion does not change a module's identity.
+
+The normal build scans only `Cedar/cdpackage`, the small boot-time set.  The
+`build.sh --all-modules` mode scans the entire Cedar tree and translates every distinct
+loadable object, including the `sun4` and `sun4-debug` package objects.  That complete cache
+is what `tools/build-dist.sh` bundles.  Missing modules can still be translated on demand
+through the same code path when the translator and runtime sources are available.  `PCR_ExecServer`
+is a separate SPARC executable rather than a loadable object and is not translated; the Cedar
+launcher runs PCR with `-noexec`, so that helper is unused.
 
 `runtime/rt_modules.c` hooks PCR's incremental loader after relocation succeeds.  It maps the
 native module's synthetic section bases to the addresses PCR chose in guest memory and adds the
