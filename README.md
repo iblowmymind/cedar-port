@@ -1,90 +1,51 @@
-# Cedar CD runtime port
+# Cedar 10.1 Port
 
-This branch runs the Cedar environment from Xerox PARC's CSL-93-16 CD-ROM on a modern
-Linux or macOS host.  It statically translates the SPARC Solaris/PCR runtime `xrpcr` to
-native code, translates Cedar's loadable PCR modules ahead of time, and connects Cedar's
-X11 display protocol to a contemporary X server.
+This is the modern port of a semi-complete distribution of Cedar 10.1 for SPARC Solaris, released alongside the paper "Using Threads in Interactive Systems: A Case Study" (1993) as a companion CD-ROM.
 
-Unlike the GlobalView port this tree was derived from, there is no product installer,
-XNS/SDS networking stack, licensing machinery, printing pipeline, or relocatable installation
-root here.  Cedar is run directly out of the extracted CD tree under `build/.work`; a simple
-host-specific binary distribution can be produced with `./build.sh --release`.
+Like its sister project, [gvx-port](https://github.com/iblowmymind/gvx-port), cedar-port uses a sparc2c translator, couples that with Solaris runtime wrappers and produces executable code that runs on modern platforms, such as macOS x64/arm64 and Linux x64/arm64 (and theoretically Windows through WSL2). The main binary `xrpcr` is converted directly while the loadable Cedar PCR modules (.o) are translated ahead-of-time and cached. Newly added modules can also be translated too (therefore Mimosa works). Finally, an X11 proxy is included that converts modern true-color X displays to MSBFirst psuedo-color X displays that Cedar/GVX expects.
+
+Networking is not implemented. Unix subprocess execution through PCR_ExecServer is implemented but untested.
 
 ## Requirements
 
-- `curl` and `xorriso` for the initial verified CD download/extraction
-- a C compiler (`clang` or `gcc`) and normal development tools; `clang` is required for SPARC cross-compilation when building replacement packages or compiling new Cedar/Mesa source through Mimosa
-- X11 client development headers/libraries
-- a running X server and window manager
+**For running the release:**
+- `clang` and standard C development tools (or Xcode Command Line Tools on Mac) if you want to use Mimosa
+- An X server (such as XQuartz on Mac)
 
-On Linux, installing the X11 development package for your distribution is normally enough
-(for example `libx11-dev` on Debian/Ubuntu).  On macOS the X11 support is expected from
-XQuartz.
+**For compiling from source:**
+On top of the runtime dependencies, compiling cedar-port requires:
+- `curl` and `xorriso` for the ISO download
+- `clang` (`gcc` does not work with Mimosa or building stand-in packages, such as DES) and standard C development tools
+- X11 development headers/libraries
+- (optional) `ccache` for speeding up build times
 
-## Build and run
+## Getting Started
 
-```sh
-./build.sh
-tools/run-cedarcd.sh
+Download a prebuilt release from the [Releases](https://github.com/iblowmymind/cedar-port/releases) page and extract it somewhere (~/Cedar, for example). Then, run `(path to distribution)/bin/cedar` to launch Cedar.
+
+_Note: If you have a very large display, consider using Xephyr, as Cedar does not support massive displays (where visible icons at the bottom exceed 512)_
+
+### Building from source
+
 ```
-
-`build.sh` downloads and verifies the CSL-93-16 CD image when the extracted tree is absent,
-translates `xrpcr`, and pretranslates the boot-time loadable modules in `Cedar/cdpackage`.
-Other Cedar modules are translated on demand and added to the same cache.  Artifacts
-stay in `build/.work`:
-
-- `csl-93-16-cdrom` — extracted CD tree
-- `cedar-build` — translated native `xrpcr` and build intermediates
-- `cedar-modcache` — translated PCR loadable modules
-
-`run-cedarcd.sh` rebuilds `xrpcr` when needed, starts `x8proxy` unless
-`CEDAR_DIRECT_X=1` is set, then executes Cedar with the CD's `x11v` startup script.
-PCR's Unix subprocess service is enabled through the translated `PCR_ExecServer`, so
-Cedar commands such as the compile pipeline can execute host programs.
-
-To pretranslate every loadable object in the CD tree rather than only the boot-time set:
-
-```sh
-./build.sh --all-modules
-```
-
-This is much slower and produces a much larger cache, but after it completes Cedar does not
-need a compiler or translator run when it loads additional packages.
-
-## Replacement packages
-
-`build.sh` overlays every directory in `packages/` onto `Cedar/release` before scanning modules.
-In `packages/<Name>/`, each top-level `.c` file is cross-compiled as a freestanding SPARC V8
-module and converted to `sun4/<name>.c2c.o`; every other top-level file or directory is copied
-unchanged into `Cedar/release/<Name>`.  `packages/DES` is the first such restoration.  Release
-builds include both the overlaid files and the shared host `elf2aout` converter in
-`libexec/cedar`.
-
-## Binary distribution
-
-```sh
+git clone https://github.com/iblowmymind/cedar-port && cd cedar-port
 ./build.sh --release
 ```
 
-This performs the `--all-modules` build and writes the exact release tree to
-`build/cedar-csl93-<os>-<arch>/`.  Archiving is deliberately separate: tar that directory when a
-release archive is needed.  The distribution uses a prefix-style layout: `bin/cedar` is the launcher,
-architecture-specific executables live under `libexec/cedar`, the complete pretranslated module
-cache lives under `lib/cedar/modcache`, the CD tree lives under `share/cedar/csl-93-16`, and
-documentation plus the small headers needed by the translator live under `share/`.  It does not
-include the port's implementation source tree.  It is specific to the operating system,
-architecture, and C runtime on which it was built.
+Building and translating PCR + all modules should take around ~10 minutes. The resulting release will be found under `build/`.
 
-In the distribution the launcher uses prebuilt binaries and needs no compiler for the bundled
-modules.  A prebuilt `gvxtranslate` remains available for new SPARC loadable modules, including
-Mimosa output: they are translated automatically on first use into a per-user cache, or explicitly
-with `bin/cedar-translate`.  Translating new modules requires a host compiler.  Compiling new
-Cedar/Mesa source with Mimosa additionally requires `clang`, which the bundled `suncc` driver uses
-as a SPARC cross-compiler before converting its output back to PCR's a.out module format.
+## Features
 
-The release includes a flat link farm of Cedar's interface symbol files.  The launcher makes it
-visible as `/tmp/cedar-mobs` (override with `CEDAR_VIRTUAL_MOBROOT`).  `tests/TestPort.mesa` is a
-small known-good example.  Copy it to a writable directory, then use this Commander session:
+### Stand-in packages
+
+Since the original Cedar distribution from this CD-ROM is an incomplete distribution, notable packages such as DES are missing, preventing a lot of packages from loading correctly.
+
+In the future more stand-in packages will be built. For now we support:
+- DES (packages/DES)
+
+### Mimosa support
+
+This port includes a flat link farm of Cedar's interface symbol files, visible in Cedar under `/tmp/cedar-mobs`. To build the `examples/TestPort.mesa` example program, copy it to a writable directory, then in Commander:
 
 ```text
 cd /tmp/my-cedar-program/
@@ -94,16 +55,9 @@ Run sun4/TestPort.c2c.o
 TestPortRun
 ```
 
-Cedar has a fixed table of 512 icon positions.  Very large displays make `ViewerOps` exceed
-that table while opening icons, so use a smaller screen geometry such as 1024x768.  For a
-throwaway local server:
+## Configuration
 
-```sh
-Xvfb :99 -screen 0 1024x768x24 &
-DISPLAY=:99 tools/run-cedarcd.sh
-```
-
-Useful environment variables:
+Run-time configuration is performed via environment variables:
 
 | Variable | Meaning |
 | --- | --- |
@@ -114,33 +68,28 @@ Useful environment variables:
 | `CEDAR_VP=n` | number of PCR virtual processors (default 2) |
 | `CEDAR_TRACE=calls,syscalls,signals,mmap,thunks,all` | runtime tracing |
 | `CEDAR_LOG=file` | write runtime logs to a file |
-| `CEDAR_MODCACHE=dir` | writable translated-module cache |
-| `CEDAR_MODCACHE_BUNDLED=dir` | additional read-only bundled module cache |
-| `CEDAR_MODPORT=path` | translator used for uncached modules |
-| `CEDAR_RUNTIME=dir` | root containing runtime headers for module translation |
-| `CEDAR_VIRTUAL_CDROOT=path` | short virtual Cedar root (default `/tmp/cedar-cd`) |
-| `CEDAR_VIRTUAL_MOBROOT=path` | stable symlink to the flat `.mob` search directory (default `/tmp/cedar-mobs`) |
-| `CEDAR_SUNCC=path` | SPARC C compiler driver used by Cedar compile commands |
-| `CEDAR_EXECSERVER=path` | translated `PCR_ExecServer` binary |
+| `CEDAR_MODCACHE=dir` | path to writable translated-module cache |
+| `CEDAR_MODCACHE_BUNDLED=dir` | path to additional read-only bundled module cache |
+| `CEDAR_MODPORT=path` | path to translator used for uncached modules |
+| `CEDAR_RUNTIME=dir` | path to root containing runtime headers for module translation |
+| `CEDAR_VIRTUAL_CDROOT=path` | path to virtual Cedar root ($XeroxCedar) (default `/tmp/cedar-cd`) |
+| `CEDAR_VIRTUAL_MOBROOT=path` | path to the flat `.mob` search directory (default `/tmp/cedar-mobs`) |
+| `CEDAR_SUNCC=path` | path to SPARC C compiler driver used by Cedar compile commands |
+| `CEDAR_EXECSERVER=path` | path to translated `PCR_ExecServer` binary |
 
 ## Layout
 
-- `translator/` — C SPARC-to-C translator (`gvxtranslate`), including SunOS a.out conversion
-- `runtime/` — Solaris syscall/PCR support runtime used by the translated code
-- `tools/fetch_cedarcd.sh` — verified CSL-93-16 ISO downloader/extractor
-- `tools/run-cedarcd.sh` — Cedar launcher
-- `packages/` — replacement Cedar packages overlaid into the release tree (`packages/DES` restores the CD's omitted `DES.require` module)
-- `examples/` — runtime test/load examples, including `test_des_runtime.sh`
-- `tools/scan_cedar_deps.py` — Cedar release dependency/missing-file scanner used for reconstruction triage
-- `tools/dist/bin/` — prefix-style distribution launchers
-- `tools/dist/libexec/cedar/suncc` — clang-based SPARC/a.out compiler driver for Mimosa output
-- `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy with the TCP endpoint Cedar expects
+- `examples/` — Runtime test/load examples
+- `packages/` — Stand-in packages
+- `runtime/` — PCR Solaris runtime wrapper
+- `tools/` — Tools used to fetch Cedar CD-ROM and launch Cedar
+- `translator/` — C SPARC-to-C translator (`gvxtranslate`) + SunOS a.out <-> ELF converter
+- `x8proxy/` — Modern X server proxy
 
-`docs/NOTES.md` has implementation notes.
+## License and Acknowledgments
 
-## License
+The port itself and the custom code in this repository is licensed under the MIT license, see [LICENSE](/LICENSE).
 
-The port code in this repository is MIT-licensed; see [LICENSE](LICENSE).  The Cedar CD
-image is fetched from the Computer History Museum's Software Preservation collection and
-remains subject to its own terms.  Xerox, Cedar, and related names are trademarks of their
-respective owners; this project is not affiliated with or endorsed by Xerox.
+The Cedar CD-ROM is fetched from the Computer History Museum Software Preservation collection and remains subject to their terms. Eternal thanks for making this resource public!
+
+"Xerox", "Cedar" and related names are trademarks of respective owners. This project is not affiliated with or endorsed by Xerox.

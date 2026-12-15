@@ -144,6 +144,6 @@ jobs:
           gh release create nightly -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title nightly \
-            --latest=false \
-            --notes "Automated Cedar nightly build for commit $GITHUB_SHA. Each package is standalone, includes the CSL-93-16 CD tree, and contains every loadable object pretranslated with --all-modules." \
+            --latest=true \
+            --notes "Build from commit $GITHUB_SHA. Follow README.md for instructions." \
             out/*/*.tar.gz out/*/*.tar.gz.sha256

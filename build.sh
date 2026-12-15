@@ -187,7 +187,7 @@ if [ -n "$RELEASE" ]; then
     cp "$WORK/cedar-modcache"/*.so "$DIST/lib/cedar/modcache/"
     cp "$REPO/runtime/cpu.h" "$REPO/runtime/host.h" "$REPO/runtime/rt.h" "$DIST/share/cedar-port/runtime/"
     cp "$REPO/LICENSE" "$DIST/share/doc/cedar-port/"
-    cp "$REPO/tests/TestPort.mesa" "$DIST/share/doc/cedar-port/examples/"
+    cp "$REPO/examples/TestPort.mesa" "$DIST/share/doc/cedar-port/examples/"
 
     find "$CD" -type f -path '*/release/*.mob' | LC_ALL=C sort | while IFS= read -r MOB; do
         BASE=${MOB##*/}
@@ -213,45 +213,11 @@ include_cd=yes
 replacement_packages=${OVERLAY_PACKAGES:-none}
 EOF
 
-    cat > "$DIST/share/doc/cedar-port/README.txt" <<EOF
-Cedar CSL-93-16 binary distribution
-Platform: $OS/$ARCH
-
-Run:
-  bin/cedar
-
-The distribution normally uses its bundled CSL-93-16 CD tree.  To use another
-extracted CD tree:
-  bin/cedar /path/to/csl-93-16-cdrom
-
-Every loadable object shipped in the Cedar tree is pretranslated, including
-replacement packages overlaid by the port.  New SPARC loadable modules,
-including locally produced Mimosa output, are translated into the per-user
-module cache automatically the first time Cedar loads them.  That fallback
-requires a host clang or cc.  Compiling new Cedar/Mesa source with Mimosa
-requires clang because it is used as a SPARC cross-compiler.  Interface symbol
-files are linked into the flat directory share/cedar-port/mobs and are normally
-visible in Cedar as /tmp/cedar-mobs; for example, from a writable working
-directory containing share/doc/cedar-port/examples/TestPort.mesa:
-  MkDir sun4
-  Compile -path . /tmp/cedar-mobs htap- TestPort
-  Run sun4/TestPort.c2c.o
-  TestPortRun
-
-To pretranslate modules explicitly:
-  bin/cedar-translate /path/to/module-or-directory
-
-The libexec/cedar/elf2aout host tool converts clang SPARC ELF relocatables
-to the SunOS a.out format PCR loads; it is shared by replacement-package builds
-and interactive Mimosa compilation.
-
-Runtime requirements: an X11 server.  macOS uses XQuartz.
-EOF
+    cp "$REPO/README.md" "$DIST/share/doc/cedar-port/"
     chmod +x "$DIST/bin/cedar" "$DIST/bin/cedar-translate" "$DIST/libexec/cedar/xrpcr" \
         "$DIST/libexec/cedar/PCR_ExecServer" "$DIST/libexec/cedar/x8proxy" "$DIST/libexec/cedar/gvxtranslate" "$DIST/libexec/cedar/elf2aout" "$DIST/libexec/cedar/suncc"
 
     echo "release tree: $DIST"
 fi
 
-echo "Cedar build ready: $BUILD/xrpcr"
-echo "Run it with: tools/run-cedarcd.sh"
+echo "Build successful!"
