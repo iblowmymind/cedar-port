@@ -4,7 +4,7 @@ This is the modern port of a semi-complete distribution of Cedar 10.1 for SPARC 
 
 Like its sister project, [gvx-port](https://github.com/iblowmymind/gvx-port), cedar-port uses a sparc2c translator, couples that with Solaris runtime wrappers and produces executable code that runs on modern platforms, such as macOS arm64 and Linux x64/arm64 (and theoretically Windows through WSL2). The main binary `xrpcr` is converted directly while the loadable Cedar PCR modules (.o) are translated ahead-of-time and cached. Newly added modules can also be translated too (therefore Mimosa works). Finally, an X11 proxy is included that converts modern true-color X displays to MSBFirst psuedo-color X displays that Cedar/GVX expects.
 
-Networking is not implemented. Unix subprocess execution through PCR_ExecServer is implemented and used by Cedar compile commands and the `Term` terminal emulator.
+Networking is not implemented.
 
 ## Requirements
 
@@ -43,10 +43,6 @@ Since the original Cedar distribution from this CD-ROM is an incomplete distribu
 In the future more stand-in packages will be built. For now we support:
 - DES (packages/DES)
 
-### Terminal emulator
-
-The `Term` Commander command opens Cedar's terminal emulator running an interactive host shell (from `$SHELL`, falling back to `/bin/sh`). It uses the host pseudo-terminal support through PCR's exec service; no terminal networking is involved.
-
 ### Mimosa support
 
 This port includes a flat link farm of Cedar's interface symbol files, visible in Cedar under `/tmp/cedar-mobs`. To build the `examples/TestPort.mesa` example program, copy it to a writable directory, then in Commander:
@@ -58,6 +54,10 @@ Compile -path . /tmp/cedar-mobs htap- TestPort
 Run sun4/TestPort.c2c.o
 TestPortRun
 ```
+
+### Unix subprocess execution
+
+Unix subprocess execution through PCR_ExecServer is implemented and used by Cedar compile commands and Localshell.
 
 ## Configuration
 
