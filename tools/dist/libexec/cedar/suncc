@@ -6,8 +6,19 @@
 set -euo pipefail
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ELF2AOUT=${CEDAR_ELF2AOUT:-$HERE/elf2aout}
-CLANG=${CEDAR_SPARC_CC:-clang}
 CDROOT=${CEDAR_CDROOT:-}
+
+# Apple clang omits the SPARC backend.  Prefer a clang that actually lists
+# SPARC, including Homebrew LLVM's keg-only installation locations.
+CLANG=${CEDAR_SPARC_CC:-}
+if [ -z "$CLANG" ]; then
+    for c in clang /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
+        if command -v "$c" >/dev/null 2>&1 && "$c" -print-targets 2>/dev/null | grep -qi sparc; then
+            CLANG=$c
+            break
+        fi
+    done
+fi
 
 raw=("$@")
 args=()
@@ -62,8 +73,9 @@ if [ -z "$input" ] || [ -z "$out" ]; then
     echo "suncc: expected a C input and -o output (got: ${raw[*]})" >&2
     exit 2
 fi
-if ! command -v "$CLANG" >/dev/null 2>&1; then
-    echo "suncc: clang is required to compile new Cedar/Mimosa modules" >&2
+if [ -z "$CLANG" ] || ! command -v "$CLANG" >/dev/null 2>&1; then
+    echo "suncc: clang with SPARC target support is required to compile new Cedar/Mimosa modules" >&2
+    echo "suncc: on macOS, install Homebrew LLVM (brew install llvm) or set CEDAR_SPARC_CC" >&2
     exit 1
 fi
 if [ ! -x "$ELF2AOUT" ]; then

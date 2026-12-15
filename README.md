@@ -4,18 +4,18 @@ This is the modern port of a semi-complete distribution of Cedar 10.1 for SPARC 
 
 Like its sister project, [gvx-port](https://github.com/iblowmymind/gvx-port), cedar-port uses a sparc2c translator, couples that with Solaris runtime wrappers and produces executable code that runs on modern platforms, such as macOS x64/arm64 and Linux x64/arm64 (and theoretically Windows through WSL2). The main binary `xrpcr` is converted directly while the loadable Cedar PCR modules (.o) are translated ahead-of-time and cached. Newly added modules can also be translated too (therefore Mimosa works). Finally, an X11 proxy is included that converts modern true-color X displays to MSBFirst psuedo-color X displays that Cedar/GVX expects.
 
-Networking is not implemented. Unix subprocess execution through PCR_ExecServer is implemented but untested.
+Networking is not implemented. Unix subprocess execution through PCR_ExecServer is implemented and used by Cedar compile commands.
 
 ## Requirements
 
 **For running the release:**
-- `clang` and standard C development tools (or Xcode Command Line Tools on Mac) if you want to use Mimosa
+- `clang` with SPARC target support (Homebrew LLVM on macOS; Xcode clang does not include SPARC) if you want to use Mimosa
 - An X server (such as XQuartz on Mac)
 
 **For compiling from source:**
 On top of the runtime dependencies, compiling cedar-port requires:
 - `curl` and `xorriso` for the ISO download
-- `clang` (`gcc` does not work with Mimosa or building stand-in packages, such as DES) and standard C development tools
+- `clang` with SPARC target support (Homebrew LLVM on macOS; `gcc` does not work with Mimosa or building stand-in packages, such as DES) and standard C development tools
 - X11 development headers/libraries
 - (optional) `ccache` for speeding up build times
 

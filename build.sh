@@ -46,6 +46,24 @@ if [ ! -x "$E2A" ] || [ "$E2ASRC" -nt "$E2A" ]; then
     ${CC:-cc} -O2 -Wall -Wextra -o "$E2A" "$E2ASRC"
 fi
 
+# clang shipped with Xcode does not include LLVM's SPARC backend.  Select a
+# cross-compiler that does, preferring Homebrew LLVM's usual keg-only locations
+# after any clang already on PATH.  CLANG remains an explicit override.
+select_sparc_clang() {
+    if [ -n "${CLANG:-}" ]; then
+        printf '%s\n' "$CLANG"
+        return 0
+    fi
+    for c in clang /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
+        if command -v "$c" >/dev/null 2>&1 && "$c" -print-targets 2>/dev/null | grep -qi sparc; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+SPARC_CLANG=$(select_sparc_clang || true)
+
 # Replacement packages live in packages/<CedarPackage>/ and are overlaid on
 # the extracted CD before module scanning.  Top-level .c files are compiled
 # as freestanding SPARC V8 and converted to sun4/<name>.c2c.o; every other
@@ -77,9 +95,9 @@ if [ -d "$REPO/packages" ]; then
 
         for SRC in "$PKGDIR"/*.c; do
             [ -f "$SRC" ] || continue
-            CLANG=${CLANG:-clang}
-            command -v "$CLANG" >/dev/null 2>&1 || {
-                echo "build.sh: clang is required to cross-compile $SRC for SPARC" >&2
+            [ -n "$SPARC_CLANG" ] || {
+                echo "build.sh: clang with SPARC target support is required to cross-compile $SRC" >&2
+                echo "build.sh: on macOS, install Homebrew LLVM (brew install llvm) or set CLANG" >&2
                 exit 1
             }
             BASE=$(basename "$SRC" .c)
@@ -87,7 +105,7 @@ if [ -d "$REPO/packages" ]; then
             AOUTTMP=$BUILD/$PKGNAME-$BASE.c2c.o.tmp
             TARGET=$DEST/sun4/$BASE.c2c.o
             mkdir -p "$DEST/sun4"
-            "$CLANG" --target=sparc-sun-solaris2 -m32 -mcpu=v8 -O2 \
+            "$SPARC_CLANG" --target=sparc-sun-solaris2 -m32 -mcpu=v8 -O2 \
                 -ffreestanding -fno-pic -fno-builtin \
                 -c "$SRC" -o "$ELFOUT"
             "$E2A" "$ELFOUT" "$AOUTTMP" >/dev/null
