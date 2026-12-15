@@ -112,7 +112,8 @@ jobs:
           [ ! -e "$tree/translator/sparc2c.c" ]
           [ ! -e "$tree/x8proxy/x8proxy.c" ]
           modules=$(find "$tree/lib/cedar/modcache" -name '*.so' | wc -l | tr -d ' ')
-          [ "$modules" = 2039 ] || { echo "$modules cached modules, expected 2039"; exit 1; }
+          expected=$(sed -n 's/^bundled_modules=//p' "$tree/share/doc/cedar-port/build-info.txt")
+          [ -n "$expected" ] && [ "$modules" = "$expected" ] || { echo "$modules cached modules, expected $expected"; exit 1; }
           COPYFILE_DISABLE=1 tar -C build -czf "$archive" "$name"
           if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi > "$archive.sha256"
           ls -lh "$archive" "$archive.sha256"
