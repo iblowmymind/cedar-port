@@ -595,6 +595,31 @@ const char *rt_guest_hpath(const char *p, char *buf, size_t n)
 const char *rt_hpath(const char *p, char *buf, size_t n)
 {
     const char *v, *r;
+    char tilde_path[4096];
+    const char *user = getenv("USER"), *home = getenv("HOME");
+    if ((!user || !*user) && getpwuid(getuid())) user = getpwuid(getuid())->pw_name;
+    if ((!home || !*home) && getpwuid(getuid())) home = getpwuid(getuid())->pw_dir;
+    if (user && *user && home && *home) {
+        size_t ul = strlen(user), l = 7 + ul;
+        if (!strncmp(p, "/tilde/", 7) && !strncmp(p + 7, user, ul) && (p[l] == '/' || !p[l])) {
+            snprintf(tilde_path, sizeof tilde_path, "%s%s", home, p + l);
+            p = tilde_path;
+        } else if (!strcmp(p, "/tilde") || !strcmp(p, "/tilde/")) {
+            /* PARC machines had a real /tilde directory containing users' home
+               directories.  Keep that intermediate component traversable so PFS
+               can walk down to the user-specific mapping above. */
+            char parent[4096];
+            snprintf(parent, sizeof parent, "%s", home);
+            size_t hl = strlen(parent);
+            while (hl > 1 && parent[hl - 1] == '/') parent[--hl] = 0;
+            char *slash = strrchr(parent, '/');
+            if (slash == parent) slash[1] = 0;
+            else if (slash) *slash = 0;
+            else snprintf(parent, sizeof parent, "/");
+            snprintf(tilde_path, sizeof tilde_path, "%s", parent);
+            p = tilde_path;
+        }
+    }
     if (cd_root_map(&v, &r) && rooted_at(p, v)) {
         snprintf(buf, n, "%s%s", r, p + strlen(v));
         p = buf;
