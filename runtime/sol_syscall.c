@@ -1152,6 +1152,34 @@ static int use_file_shm(void)
     return on;
 #endif
 }
+
+/* SysV IPC_PRIVATE segments do not disappear when their processes exit.  PCR never
+   removes the session segment itself on Cedar's normal ExitWorld path, so remember
+   segments created by the initial process and mark them removed when that process
+   exits.  Existing forked attachments remain usable until they detach or exit. */
+#define MAX_PRIV_SHM 256
+static int priv_shm[MAX_PRIV_SHM];
+static int npriv_shm;
+static pid_t shm_owner;
+
+static void note_private_shm(int key, int id)
+{
+    if (key) return;
+    if (!shm_owner) shm_owner = getpid();
+    if (shm_owner == getpid() && npriv_shm < MAX_PRIV_SHM) priv_shm[npriv_shm++] = id;
+}
+
+void rt_cleanup_ipc(void)
+{
+    if (!shm_owner || shm_owner != getpid()) return;
+    for (int i = 0; i < npriv_shm; i++) {
+        if (use_file_shm()) {
+            char p[600];
+            unlink(shm_path(priv_shm[i], p, sizeof p));
+        } else shmctl(priv_shm[i], IPC_RMID, NULL);
+    }
+    npriv_shm = 0;
+}
 static int shm_arena(void)
 {
     if (arena_fd >= 0) return arena_fd;
@@ -1259,6 +1287,7 @@ static long mac_shmsys(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
             if (pwrite(fd, &m, sizeof m, 0) != (ssize_t)sizeof m) { close(fd); return -1; }
         } else if (a2 > m.size) { close(fd); errno = EINVAL; return -1; }
         close(fd);
+        note_private_shm(key, id);
         if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#x) = %d (arena)", key, a2, id);
         return id;
     }
@@ -1663,6 +1692,7 @@ restart:
     case 1:     /* exit */
         if (rt_trace) rt_log("exit(%d)", SA(0));
         rt_sync_shared(0, 0xffffffffu, 0);
+        rt_cleanup_ipc();
         fflush(NULL);
         _exit(SA(0));
     case 2: case 143: case 119: {   /* fork, fork1, vfork */
@@ -1861,6 +1891,7 @@ restart:
         }
         case 3: {   /* shmget(key, size, flg) */
             long r = shmget(SA(1), A(2), SA(3));
+            if (r >= 0) note_private_shm(SA(1), (int)r);
             if (rt_trace & TR_MMAP) rt_log("shmget(key=%#x, size=%#x, flg=%#o) = %ld", A(1), A(2), A(3), r);
             CHK(r);
         }

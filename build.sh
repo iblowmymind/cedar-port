@@ -122,7 +122,7 @@ if [ -n "$RELEASE" ]; then
 
     find "$CD" -type f -path '*/release/*.mob' | LC_ALL=C sort | while IFS= read -r MOB; do
         BASE=${MOB##*/}
-        if [ ! -e "$DIST/share/cedar-port/mobs/$BASE" ]; then
+        if [ ! -e "$DIST/share/cedar-port/mobs/$BASE" ] && [ ! -L "$DIST/share/cedar-port/mobs/$BASE" ]; then
             REL=${MOB#"$CD"/}
             ln -s "../../cedar/csl-93-16/$REL" "$DIST/share/cedar-port/mobs/$BASE"
         fi

@@ -54,6 +54,7 @@ void rt_init_cpu(CPU *C);
 
 /* syscalls / signals */
 uint32_t sol_syscall(CPU *C, uint32_t pc);
+void rt_cleanup_ipc(void);
 uint32_t rt_sigreturn4(CPU *C, uint32_t scp);
 extern int rt_sunos4_trap;
 extern int rt_sunos4_abi;

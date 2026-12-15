@@ -57,6 +57,8 @@ The runtime is a Solaris 2.x/PCR compatibility layer, not a full machine emulato
 - system calls use Linux/macOS facilities directly, with Solaris errno, flags, stat, termios,
   socket, mmap and signal conversions;
 - PCR virtual processors are host processes sharing guest memory through SysV shared memory;
+  IPC_PRIVATE segments created by the initial process are marked for removal on normal exit so
+  quitting Cedar does not leak them;
 - signal delivery and setcontext semantics are reproduced closely because PCR threads depend
   on them;
 - the brk/mmap/mprotect/mincore calls operate on the translated guest address space;
