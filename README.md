@@ -131,6 +131,7 @@ Useful environment variables:
 - `tools/run-cedarcd.sh` — Cedar launcher
 - `packages/` — replacement Cedar packages overlaid into the release tree (`packages/DES` restores the CD's omitted `DES.require` module)
 - `examples/` — runtime test/load examples, including `test_des_runtime.sh`
+- `tools/scan_cedar_deps.py` — Cedar release dependency/missing-file scanner used for reconstruction triage
 - `tools/dist/bin/` — prefix-style distribution launchers
 - `tools/dist/libexec/cedar/suncc` — clang-based SPARC/a.out compiler driver for Mimosa output
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy with the TCP endpoint Cedar expects
