@@ -34,7 +34,7 @@ conversion does not change a module's identity.
 The normal build scans only `Cedar/cdpackage`, the small boot-time set.  The
 `build.sh --all-modules` mode scans the entire Cedar tree and translates every distinct
 loadable object, including the `sun4` and `sun4-debug` package objects.  That complete cache
-is what `tools/build-dist.sh` bundles.  Missing modules can still be translated on demand
+is what `build.sh --release` bundles.  Missing modules can still be translated on demand
 through the same code path when the prebuilt translator, its small runtime-header set, and a host
 compiler are available.  `PCR_ExecServer`
 is a separate SPARC executable rather than a loadable object and is not translated; the Cedar

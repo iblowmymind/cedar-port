@@ -8,7 +8,7 @@ X11 display protocol to a contemporary X server.
 Unlike the GlobalView port this tree was derived from, there is no product installer,
 XNS/SDS networking stack, licensing machinery, printing pipeline, or relocatable installation
 root here.  Cedar is run directly out of the extracted CD tree under `build/.work`; a simple
-host-specific binary distribution can be produced with `tools/build-dist.sh`.
+host-specific binary distribution can be produced with `./build.sh --release`.
 
 ## Requirements
 
@@ -53,18 +53,17 @@ need a compiler or translator run when it loads additional packages.
 ## Binary distribution
 
 ```sh
-tools/build-dist.sh
+./build.sh --release
 ```
 
-This performs the `--all-modules` build and writes `dist/cedar-csl93-<os>-<arch>/` plus a
-tar archive.  The distribution uses a prefix-style layout: `bin/cedar` is the launcher,
+This performs the `--all-modules` build and writes the exact release tree to
+`build/cedar-csl93-<os>-<arch>/`.  Archiving is deliberately separate: tar that directory when a
+release archive is needed.  The distribution uses a prefix-style layout: `bin/cedar` is the launcher,
 architecture-specific executables live under `libexec/cedar`, the complete pretranslated module
-cache lives under `lib/cedar/modcache`, the CD tree can live under `share/cedar/csl-93-16`, and
+cache lives under `lib/cedar/modcache`, the CD tree lives under `share/cedar/csl-93-16`, and
 documentation plus the small headers needed by the translator live under `share/`.  It does not
 include the port's implementation source tree.  It is specific to the operating system,
-architecture, and C runtime on which it was built.  The CD tree is not copied by default; pass
-`--include-cd` for a self-contained local distribution after checking the CD's redistribution
-terms.
+architecture, and C runtime on which it was built.
 
 In the distribution the launcher uses prebuilt binaries and needs no compiler for the bundled
 modules.  A prebuilt `gvxtranslate` remains available for new SPARC loadable modules, including
@@ -103,7 +102,7 @@ Useful environment variables:
 - `runtime/` — Solaris syscall/PCR support runtime used by the translated code
 - `tools/fetch_cedarcd.py` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
-- `tools/build-dist.sh` — host-specific binary distribution builder with full module cache
+- `tools/build-dist.sh` — compatibility wrapper that archives the `build.sh --release` tree
 - `tools/dist/bin/` — prefix-style distribution launchers
 - `tools/xtcpproxy.py` — TCP-to-Unix-socket X11 endpoint Cedar expects
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy

@@ -78,17 +78,17 @@ jobs:
             build/.work/cedar-modcache
           key: cedar-aot-${{ matrix.platform }}-${{ hashFiles('translator/**', 'runtime/**', 'build.sh') }}
 
-      - name: Build the standalone distribution
+      - name: Build the standalone release tree
         env:
           CC: clang
-        run: ./tools/build-dist.sh --include-cd
+        run: ./build.sh --release
 
-      - name: Check and checksum the package
+      - name: Archive, check, and checksum the package
         run: |
           name=cedar-csl93-${{ matrix.platform }}
-          tree=dist/$name
-          archive=dist/$name.tar.gz
-          [ -s "$archive" ]
+          tree=build/$name
+          archive=$name.tar.gz
+          [ -d "$tree" ]
           [ -x "$tree/bin/cedar" ]
           [ -x "$tree/bin/cedar-translate" ]
           [ -x "$tree/libexec/cedar/xrpcr" ]
@@ -102,15 +102,16 @@ jobs:
           [ ! -e "$tree/x8proxy/x8proxy.c" ]
           modules=$(find "$tree/lib/cedar/modcache" -name '*.so' | wc -l | tr -d ' ')
           [ "$modules" = 2039 ] || { echo "$modules cached modules, expected 2039"; exit 1; }
-          (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
+          COPYFILE_DISABLE=1 tar -C build -czf "$archive" "$name"
+          if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi > "$archive.sha256"
           ls -lh "$archive" "$archive.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
           name: cedar-csl93-${{ matrix.platform }}
           path: |
-            dist/cedar-csl93-${{ matrix.platform }}.tar.gz
-            dist/cedar-csl93-${{ matrix.platform }}.tar.gz.sha256
+            cedar-csl93-${{ matrix.platform }}.tar.gz
+            cedar-csl93-${{ matrix.platform }}.tar.gz.sha256
           compression-level: 0
           retention-days: 1
 
