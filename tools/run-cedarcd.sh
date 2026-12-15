@@ -89,10 +89,11 @@ if command -v xrandr >/dev/null 2>&1; then
 fi
 
 cd "$PKG"
-export XeroxCedar=$XC
-export GVX_MODCACHE=${GVX_MODCACHE:-$REPO/build/.work/cedar-modcache}
-export GVX_MODPORT=${GVX_MODPORT:-$GVXT}
-export GVX_RUNTIME=${GVX_RUNTIME:-$REPO}
-export GVX_CASEFOLD=1
+export CEDAR_CDROOT=$XC
+export XeroxCedar=${CEDAR_VIRTUAL_CDROOT:-/tmp/cedar-cd}
+export CEDAR_MODCACHE=${CEDAR_MODCACHE:-$REPO/build/.work/cedar-modcache}
+export CEDAR_MODPORT=${CEDAR_MODPORT:-$GVXT}
+export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$REPO}
+export CEDAR_CASEFOLD=1
 # argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
 exec -a ./xrpcr "$BUILD/xrpcr" -vp "${CEDAR_VP:-2}" -noexec -initial_command "@ ../common/x11v.pcr" "$@"

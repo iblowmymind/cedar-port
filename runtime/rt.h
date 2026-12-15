@@ -98,6 +98,7 @@ void rt_apply_nofile(void);
 /* file system path mapping */
 const char *rt_path(uint32_t guest_ptr, char *buf, size_t n);
 const char *rt_hpath(const char *sol_path, char *buf, size_t n);
+const char *rt_guest_hpath(const char *host_path, char *buf, size_t n);
 const char *rt_accounts(int group);   /* synthesized /etc/passwd (0), /etc/group (1) */
 int rt_host_exec(const char *path, char **argv, char **envp);
 

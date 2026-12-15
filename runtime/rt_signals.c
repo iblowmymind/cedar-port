@@ -29,8 +29,8 @@
 #include <sys/mman.h>
 
 #define NSOLSIG 46
-static int nbrk;   /* GVX_BREAK breakpoints (see below) */
-static int nwatch; /* GVX_WATCH watchpoints */
+static int nbrk;   /* CEDAR_BREAK breakpoints (see below) */
+static int nwatch; /* CEDAR_WATCH watchpoints */
 /* Solaris -> Linux signal numbers */
 static const int s2l[NSOLSIG] = {
     0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, 0 /*EMT*/, SIGFPE, SIGKILL, SIGBUS, SIGSEGV,
@@ -101,7 +101,7 @@ static int wakefd[2] = {-1, -1};
 static void wake_init(void)
 {
     if (wakefd[0] >= 0) { close(wakefd[0]); close(wakefd[1]); wakefd[0] = wakefd[1] = -1; }
-    const char *e = getenv("GVX_WAKE_PIPE");   /* GVX_WAKE_PIPE=0: none (for comparison) */
+    const char *e = getenv("CEDAR_WAKE_PIPE");   /* CEDAR_WAKE_PIPE=0: none (for comparison) */
     if (e && *e == '0') return;
     int p[2];
     if (pipe(p) < 0) return;
@@ -562,7 +562,7 @@ static uint32_t deliver(CPU *C, int s, siginfo_t *si, uint32_t resume_pc, uint32
     return rt_sync_target;
 }
 
-/* GVX_BREAK=sym|0xaddr[,...]: log a guest backtrace whenever execution reaches one of
+/* CEDAR_BREAK=sym|0xaddr[,...]: log a guest backtrace whenever execution reaches one of
  * these addresses at a translated safe point (function entries, loop heads). */
 #define MAXBRK 16
 static uint32_t brk_pc[MAXBRK];
@@ -570,7 +570,7 @@ static void break_init(void)
 {
     extern const uint32_t rt_nsym;
     extern const struct rt_sym rt_syms[];
-    const char *b = getenv("GVX_BREAK");
+    const char *b = getenv("CEDAR_BREAK");
     if (!b) return;
     char buf[1024];
     snprintf(buf, sizeof buf, "%s", b);
@@ -583,7 +583,7 @@ static void break_init(void)
     if (nbrk) rt_cpu.sigpending = 1;
 }
 
-/* GVX_BREAK_PEEK="chain[;chain...]": at a breakpoint, follow pointer chains and log
+/* CEDAR_BREAK_PEEK="chain[;chain...]": at a breakpoint, follow pointer chains and log
  * each word.  A chain is START:off:off..., START a hex address or a register name
  * (o0-o7, l0-l7, i0-i7, g1-g7); each step loads the word at (value + off).  A trailing
  * "+N" dumps N words at the final address. */
@@ -606,7 +606,7 @@ static uint32_t reg_by_name(CPU *C, const char *t, int *ok)
 }
 static void break_peek(CPU *C)
 {
-    const char *spec = getenv("GVX_BREAK_PEEK");
+    const char *spec = getenv("CEDAR_BREAK_PEEK");
     if (!spec) return;
     char buf[1024];
     snprintf(buf, sizeof buf, "%s", spec);
@@ -639,13 +639,13 @@ static void break_peek(CPU *C)
     }
 }
 
-/* GVX_WATCH=0xaddr[,0xaddr...]: check guest words at every safe point and log a
+/* CEDAR_WATCH=0xaddr[,0xaddr...]: check guest words at every safe point and log a
  * backtrace whenever one changes (cheap data watchpoints for heap corruption hunts). */
 #define MAXWATCH 8
 static uint32_t watch_a[MAXWATCH], watch_v[MAXWATCH];
 static void watch_init(void)
 {
-    const char *w = getenv("GVX_WATCH");
+    const char *w = getenv("CEDAR_WATCH");
     if (!w) return;
     char buf[256];
     snprintf(buf, sizeof buf, "%s", w);
@@ -682,7 +682,7 @@ uint32_t rt_deliver_signals(CPU *C, uint32_t resume_pc)
         for (int i = 0; i < nbrk; i++)
             if (resume_pc == brk_pc[i]) {
                 C->pc = resume_pc;
-                const char *filt = getenv("GVX_BREAK_STR");
+                const char *filt = getenv("CEDAR_BREAK_STR");
                 uint32_t a = C->w[0];
                 int printable = a > 0x10000 && rt_is_mapped(a, 1);
                 for (int k = 0; printable && k < 64 && LDU8(a + k); k++) if (LDU8(a + k) < 32 || LDU8(a + k) > 126) printable = 0;

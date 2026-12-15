@@ -57,11 +57,19 @@ tools/build-dist.sh
 ```
 
 This performs the `--all-modules` build and writes `dist/cedar-csl93-<os>-<arch>/` plus a
-tar archive.  The distribution contains the translated `xrpcr`, `x8proxy`, launcher, translator
-fallback, and complete pretranslated module cache.  It is specific to the operating system,
+tar archive.  The distribution uses a prefix-style layout: `bin/cedar` is the launcher,
+architecture-specific executables live under `libexec/cedar`, the complete pretranslated module
+cache lives under `lib/cedar/modcache`, the CD tree can live under `share/cedar/csl-93-16`, and
+documentation plus the small headers needed by the translator live under `share/`.  It does not
+include the port's implementation source tree.  It is specific to the operating system,
 architecture, and C runtime on which it was built.  The CD tree is not copied by default; pass
 `--include-cd` for a self-contained local distribution after checking the CD's redistribution
-terms.  In the distribution the launcher uses the prebuilt binaries and does not require a C compiler.
+terms.
+
+In the distribution the launcher uses prebuilt binaries and needs no compiler for the bundled
+modules.  A prebuilt `gvxtranslate` remains available for new SPARC loadable modules, including
+Mimosa output: they are translated automatically on first use into a per-user cache, or explicitly
+with `bin/cedar-translate`.  Translating new modules requires a host compiler.
 
 Cedar has a fixed table of 512 icon positions.  Very large displays make `ViewerOps` exceed
 that table while opening icons, so use a smaller screen geometry such as 1024x768.  For a
@@ -81,11 +89,13 @@ Useful environment variables:
 | `CEDAR_REAL_DISPLAY=display` | real display behind `x8proxy` |
 | `CEDAR_X8DISPLAY=n` | display number used by `x8proxy` (default 20) |
 | `CEDAR_VP=n` | number of PCR virtual processors (default 2) |
-| `GVX_TRACE=calls,syscalls,signals,mmap,thunks,all` | runtime tracing |
-| `GVX_LOG=file` | write runtime logs to a file |
-
-The `GVX_*` names are inherited internal runtime knobs; they do not imply that GlobalView
-is installed or required.
+| `CEDAR_TRACE=calls,syscalls,signals,mmap,thunks,all` | runtime tracing |
+| `CEDAR_LOG=file` | write runtime logs to a file |
+| `CEDAR_MODCACHE=dir` | writable translated-module cache |
+| `CEDAR_MODCACHE_BUNDLED=dir` | additional read-only bundled module cache |
+| `CEDAR_MODPORT=path` | translator used for uncached modules |
+| `CEDAR_RUNTIME=dir` | root containing runtime headers for module translation |
+| `CEDAR_VIRTUAL_CDROOT=path` | short virtual Cedar root (default `/tmp/cedar-cd`) |
 
 ## Layout
 
@@ -94,6 +104,7 @@ is installed or required.
 - `tools/fetch_cedarcd.py` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
 - `tools/build-dist.sh` — host-specific binary distribution builder with full module cache
+- `tools/dist/bin/` — prefix-style distribution launchers
 - `tools/xtcpproxy.py` — TCP-to-Unix-socket X11 endpoint Cedar expects
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy
 

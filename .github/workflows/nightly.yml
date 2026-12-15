@@ -48,7 +48,7 @@ jobs:
           fi
           {
             echo "CCACHE_DIR=$HOME/.ccache"
-            echo GVX_CC_LAUNCHER=ccache
+            echo CEDAR_CC_LAUNCHER=ccache
             echo CCACHE_NOHASHDIR=1
             echo CCACHE_COMPILERCHECK=content
             echo CCACHE_MAXSIZE=4G
@@ -89,10 +89,18 @@ jobs:
           tree=dist/$name
           archive=dist/$name.tar.gz
           [ -s "$archive" ]
-          [ -x "$tree/build/.work/cedar-build/xrpcr" ]
-          [ -x "$tree/build/.work/cedar-build/x8proxy" ]
-          [ -d "$tree/build/.work/csl-93-16-cdrom/Cedar" ]
-          modules=$(find "$tree/build/.work/cedar-modcache" -name '*.so' | wc -l | tr -d ' ')
+          [ -x "$tree/bin/cedar" ]
+          [ -x "$tree/bin/cedar-translate" ]
+          [ -x "$tree/libexec/cedar/xrpcr" ]
+          [ -x "$tree/libexec/cedar/x8proxy" ]
+          [ -x "$tree/libexec/cedar/gvxtranslate" ]
+          [ -f "$tree/share/cedar-port/runtime/cpu.h" ]
+          [ -f "$tree/share/doc/cedar-port/build-info.txt" ]
+          [ -d "$tree/share/cedar/csl-93-16/Cedar" ]
+          [ ! -e "$tree/runtime/rt_core.c" ]
+          [ ! -e "$tree/translator/sparc2c.c" ]
+          [ ! -e "$tree/x8proxy/x8proxy.c" ]
+          modules=$(find "$tree/lib/cedar/modcache" -name '*.so' | wc -l | tr -d ' ')
           [ "$modules" = 2039 ] || { echo "$modules cached modules, expected 2039"; exit 1; }
           (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           ls -lh "$archive" "$archive.sha256"

@@ -6,7 +6,7 @@
  *  - builds the initial Solaris process stack (argc/argv/envp/auxv),
  *  - dispatches guest PCs to translated functions,
  *  - implements register-window spill/fill, multiply/divide, FPU compare, traps,
- *  - diagnostics: GVX_TRACE=calls,syscalls,signals,mmap,thunks,all ; GVX_LOG=file
+ *  - diagnostics: CEDAR_TRACE=calls,syscalls,signals,mmap,thunks,all ; CEDAR_LOG=file
  */
 #include "host.h"
 #include "cpu.h"
@@ -120,7 +120,7 @@ void rt_fatal(CPU *C, const char *fmt, ...)
  * writable only if every readable piece is.  A write that faults only because a neighbour
  * is read-only is turned into write faults on those neighbours (rt_split_fault: the guest's
  * write barrier unprotects them; a page marked dirty without a write is harmless), then
- * retried.  GVX_TEST_PAGESIZE=16384 exercises this on any host. */
+ * retried.  CEDAR_TEST_PAGESIZE=16384 exercises this on any host. */
 static uint8_t gmap[1u << 20];    /* per 4 KB: 0 free, 1 mapped */
 static uint8_t gprot[1u << 20];   /* per 4 KB: the guest's protection (PROT_*) */
 uint32_t rt_hps = 4096, rt_gps = 8192;
@@ -128,7 +128,7 @@ uint32_t rt_hps = 4096, rt_gps = 8192;
 static void pagesize_init(void)
 {
     long p = sysconf(_SC_PAGESIZE);
-    const char *t = getenv("GVX_TEST_PAGESIZE");
+    const char *t = getenv("CEDAR_TEST_PAGESIZE");
     if (t && atol(t) > p) p = atol(t);
     rt_hps = p < 4096 ? 4096 : (uint32_t)p;
     rt_gps = 8192;
@@ -924,7 +924,7 @@ void rt_init_cpu(CPU *C)
 
 static void parse_trace(void)
 {
-    const char *t = getenv("GVX_TRACE");
+    const char *t = getenv("CEDAR_TRACE");
     if (!t) return;
     char tb[256];
     snprintf(tb, sizeof tb, ",%s,", t);
@@ -1031,7 +1031,7 @@ int main(int argc, char **argv, char **envp)
         nrl.rlim_cur = nrl.rlim_max;
         setrlimit(RLIMIT_NOFILE, &nrl);
     }
-    const char *lf = getenv("GVX_LOG");
+    const char *lf = getenv("CEDAR_LOG");
     if (lf) {
         /* keep the runtime's log on a descriptor the guest cannot see or close */
         int fd = open(lf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);

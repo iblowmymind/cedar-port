@@ -111,11 +111,26 @@ static size_t elf_extent(const uint8_t *d, size_t avail)
 
 static const char *cache_dir(void)
 {
-    const char *d = getenv("GVX_MODCACHE");
+    const char *d = getenv("CEDAR_MODCACHE");
     static char b[4096];
     if (d && *d) return d;
     snprintf(b, sizeof b, "/tmp/.cedar-modcache.%u", (unsigned)getuid());
     return b;
+}
+
+/* Find KEY in the writable cache or the bundled read-only cache.  On a miss OUT is
+   the writable-cache path, which is where translate_module puts the new module. */
+static int module_cache_path(char *out, size_t n, const char *key)
+{
+    snprintf(out, n, "%s/%s.so", cache_dir(), key);
+    if (!access(out, R_OK)) return 1;
+    const char *b = getenv("CEDAR_MODCACHE_BUNDLED");
+    if (b && *b) {
+        snprintf(out, n, "%s/%s.so", b, key);
+        if (!access(out, R_OK)) return 1;
+    }
+    snprintf(out, n, "%s/%s.so", cache_dir(), key);
+    return 0;
 }
 
 /* ------------------------------------------------------------------ registry (shared by VPs) */
@@ -133,7 +148,7 @@ static int nmods, amods;
 static const struct rt_modinfo *open_module(const char *key, const uint32_t *bases, int nsec, int *made_new)
 {
     char so[512];
-    snprintf(so, sizeof so, "%s/%s.so", cache_dir(), key);
+    module_cache_path(so, sizeof so, key);
     /* the same module loaded again at other addresses needs its own copy of MODSEC */
     for (int i = 0; i < nmods; i++) {
         if (strcmp(mods[i].key, key)) continue;
@@ -334,8 +349,8 @@ void rt_hook_aout_loaded(CPU *C, uint32_t pc)
 /* translate a module that is not in the cache yet (ahead-of-time translation, done once) */
 static int translate_module(const char *elfpath, long off, size_t size, const char *key)
 {
-    const char *tool = getenv("GVX_MODPORT");
-    if (!tool || !*tool || access(tool, X_OK)) { rt_log("module %s: not translated and GVX_MODPORT is not a translator", key); return -1; }
+    const char *tool = getenv("CEDAR_MODPORT");
+    if (!tool || !*tool || access(tool, X_OK)) { rt_log("module %s: not translated and CEDAR_MODPORT is not a translator", key); return -1; }
     char out[512];
     snprintf(out, sizeof out, "%s/%s.so", cache_dir(), key);
     rt_log("module %s: translating %s (offset %ld, %zu bytes) -> %s", key, elfpath, off, size, out);
@@ -371,8 +386,7 @@ int rt_module_register_image(const uint8_t *img, size_t n, const uint32_t *bases
     char key[40];
     snprintf(key, sizeof key, "%016llx-%zx", (unsigned long long)fnv64(img, n), n);
     char so[512];
-    snprintf(so, sizeof so, "%s/%s.so", cache_dir(), key);
-    if (access(so, R_OK)) {
+    if (!module_cache_path(so, sizeof so, key)) {
         char tmp[] = "/tmp/.gvxmodimg-XXXXXX";
         int fd = mkstemp(tmp);
         if (fd < 0) return -1;
@@ -429,8 +443,7 @@ void rt_hook_il_loaded(CPU *C, uint32_t pc)
     snprintf(key, sizeof key, "%016llx-%zx", (unsigned long long)fnv64(d, n), n);
     free(d);
     char so[512];
-    snprintf(so, sizeof so, "%s/%s.so", cache_dir(), key);
-    if (access(so, R_OK) && translate_module(hpath, foff, n, key)) {
+    if (!module_cache_path(so, sizeof so, key) && translate_module(hpath, foff, n, key)) {
         rt_log("module load: NO NATIVE CODE for %s (%s); calls into it will fail", gpath, key);
         return;
     }

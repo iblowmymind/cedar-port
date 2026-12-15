@@ -14,7 +14,7 @@ permissions, dotfiles, `YMTRANS.TBL` files and symlinks.
 
 The launch tree is the capitalized `Cedar/` directory.  Cedar nevertheless performs some
 lower-case or differently capitalized lookups, so the runtime has an opt-in case-insensitive
-path fallback (`GVX_CASEFOLD=1`, set by `tools/run-cedarcd.sh`).  The fallback first tries the
+path fallback (`CEDAR_CASEFOLD=1`, set by `tools/run-cedarcd.sh`).  The fallback first tries the
 exact path and only searches case-insensitively when that path does not exist.
 
 ## Translation pipeline
@@ -35,7 +35,8 @@ The normal build scans only `Cedar/cdpackage`, the small boot-time set.  The
 `build.sh --all-modules` mode scans the entire Cedar tree and translates every distinct
 loadable object, including the `sun4` and `sun4-debug` package objects.  That complete cache
 is what `tools/build-dist.sh` bundles.  Missing modules can still be translated on demand
-through the same code path when the translator and runtime sources are available.  `PCR_ExecServer`
+through the same code path when the prebuilt translator, its small runtime-header set, and a host
+compiler are available.  `PCR_ExecServer`
 is a separate SPARC executable rather than a loadable object and is not translated; the Cedar
 launcher runs PCR with `-noexec`, so that helper is unused.
 
@@ -92,17 +93,24 @@ or another small geometry.
 
 ## Debugging knobs
 
-The runtime's inherited diagnostic environment variables still use the `GVX_` prefix:
+Runtime diagnostic environment variables:
 
-- `GVX_TRACE=calls,syscalls,signals,mmap,thunks,all`
-- `GVX_LOG=file`
-- `GVX_BREAK=sym|0xaddr,...`
-- `GVX_BREAK_PEEK="chain[;chain...]"`
-- `GVX_WATCH=0xaddr,...`
-- `GVX_PRECALL="fn(args);..."` and `GVX_PRECALL_EXIT=1`
-- `GVX_FILE_SHM=1` to exercise the file-backed shared-memory implementation
-- `GVX_DIR_SNAPSHOT=1` to exercise the directory snapshot path
-- `GVX_TEST_PAGESIZE=16384` to exercise non-4K host-page handling
+- `CEDAR_TRACE=calls,syscalls,signals,mmap,thunks,all`
+- `CEDAR_LOG=file`
+- `CEDAR_BREAK=sym|0xaddr,...`
+- `CEDAR_BREAK_PEEK="chain[;chain...]"`
+- `CEDAR_WATCH=0xaddr,...`
+- `CEDAR_PRECALL="fn(args);..."` and `CEDAR_PRECALL_EXIT=1`
+- `CEDAR_FILE_SHM=1` to exercise the file-backed shared-memory implementation
+- `CEDAR_DIR_SNAPSHOT=1` to exercise the directory snapshot path
+- `CEDAR_TEST_PAGESIZE=16384` to exercise non-4K host-page handling
 
-`GVX_MODCACHE` and `GVX_MODPORT` locate the module cache and translator; the launcher sets
-both.  `GVX_EXECNAME` controls the Solaris exec name presented to the guest.
+`CEDAR_MODCACHE` is the writable translated-module cache and `CEDAR_MODCACHE_BUNDLED` is an
+optional read-only bundled cache searched after it.  `CEDAR_MODPORT` and `CEDAR_RUNTIME` locate
+the fallback translator and the root containing its runtime headers; the distribution launcher
+sets all four.  `CEDAR_EXECNAME` controls the Solaris exec name presented to the guest.
+
+The launchers present the Cedar tree to the guest through the short virtual root `/tmp/cedar-cd`
+(`CEDAR_VIRTUAL_CDROOT` overrides it) and the runtime maps that root back to the real tree.  This
+avoids fixed-size path-buffer failures in PCR and its symbol-table code when the distribution is
+extracted under a long directory name.

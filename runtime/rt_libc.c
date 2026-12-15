@@ -138,7 +138,8 @@ static uint32_t t_getcwd(CPU *C)
 {
     char b[4096];
     if (!getcwd(b, sizeof b)) return fail_null(C, errno);
-    const char *r = b;
+    char v[4096];
+    const char *r = rt_guest_hpath(b, v, sizeof v);
     if (strlen(r) + 1 > A(1)) return fail_null(C, ERANGE);
     strcpy((char *)G2H(A(0)), r);
     RETURN(A(0));
@@ -240,11 +241,11 @@ static uint32_t heap_cur, heap_end;
 static uint32_t freelist[32];
 static struct { uint32_t lo, hi; } heaps[256];   /* chunks the guest heap was carved from */
 static int nheaps;
-/* GVX_HEAPWATCH=addr: log allocation and release of that block with the guest caller */
+/* CEDAR_HEAPWATCH=addr: log allocation and release of that block with the guest caller */
 static uint32_t heapwatch = 1;
 static void hw(const char *what, uint32_t p, uint32_t n)
 {
-    if (heapwatch == 1) { const char *e = getenv("GVX_HEAPWATCH"); heapwatch = e ? strtoul(e, NULL, 16) : 0; }
+    if (heapwatch == 1) { const char *e = getenv("CEDAR_HEAPWATCH"); heapwatch = e ? strtoul(e, NULL, 16) : 0; }
     if (heapwatch && p == heapwatch) {
         uint32_t off = 0;
         const char *fn = rt_symname(rt_cpu.w[15], &off);
@@ -1785,7 +1786,8 @@ static uint32_t t_realpath(CPU *C)
 {
     char b[4096], r[PATH_MAX];
     if (!realpath(rt_path(A(0), b, sizeof b), r)) return fail_null(C, errno);
-    snprintf((char *)G2H(A(1)), 1024, "%s", r);
+    char v[4096];
+    snprintf((char *)G2H(A(1)), 1024, "%s", rt_guest_hpath(r, v, sizeof v));
     RETURN(A(1));
 }
 /* sbrk: the program break of the brk system call */

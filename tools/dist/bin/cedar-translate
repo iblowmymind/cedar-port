@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# cedar-translate FILE-OR-DIRECTORY...: pretranslate loadable SPARC modules into the user cache.
+set -e
+SELF=$0
+while [ -L "$SELF" ]; do
+    LINK=$(readlink "$SELF")
+    case $LINK in
+        /*) SELF=$LINK ;;
+        *) SELF=$(dirname "$SELF")/$LINK ;;
+    esac
+done
+PREFIX=$(cd "$(dirname "$SELF")/.." && pwd -P)
+
+if [ $# -eq 0 ]; then
+    sed -n '2p' "$0" >&2
+    exit 2
+fi
+
+if [ -z "${CEDAR_MODCACHE:-}" ]; then
+    if [ "$(uname -s)" = Darwin ]; then
+        CEDAR_MODCACHE=${XDG_CACHE_HOME:-$HOME/Library/Caches}/cedar-port/modcache
+    else
+        CEDAR_MODCACHE=${XDG_CACHE_HOME:-$HOME/.cache}/cedar-port/modcache
+    fi
+fi
+mkdir -p "$CEDAR_MODCACHE"
+export CEDAR_MODCACHE
+export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$PREFIX/share/cedar-port}
+exec "$PREFIX/libexec/cedar/gvxtranslate" --runtime "$CEDAR_RUNTIME" modules --cache "$CEDAR_MODCACHE" --jobs "${CEDAR_TRANSLATE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" "$@"

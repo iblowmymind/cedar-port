@@ -519,7 +519,7 @@ static const char *acct_file(int group)
 static const char *casefold_path(const char *hp, char *buf, size_t n)
 {
     static int enabled = -1;
-    if (enabled < 0) enabled = getenv("GVX_CASEFOLD") != 0;
+    if (enabled < 0) enabled = getenv("CEDAR_CASEFOLD") != 0;
     if (!enabled) return hp;
     struct stat st;
     if (lstat(hp, &st) == 0) return hp;
@@ -562,9 +562,43 @@ static const char *casefold_path(const char *hp, char *buf, size_t n)
     return buf;
 }
 
+static int rooted_at(const char *p, const char *root)
+{
+    size_t l;
+    if (!root || !*root) return 0;
+    l = strlen(root);
+    return !strncmp(p, root, l) && (p[l] == '/' || p[l] == 0);
+}
+
+/* The Cedar root is presented to the guest through a short virtual path.  PCR
+   and its symbol-table code use fixed-size path buffers; long extraction
+   directories otherwise make perfectly valid installations fail to boot. */
+static int cd_root_map(const char **virt, const char **real)
+{
+    const char *v = getenv("XeroxCedar"), *r = getenv("CEDAR_CDROOT");
+    if (!v || !*v || !r || !*r || !strcmp(v, r)) return 0;
+    *virt = v;
+    *real = r;
+    return 1;
+}
+
+/* a host path inside the Cedar tree -> the guest's short virtual path */
+const char *rt_guest_hpath(const char *p, char *buf, size_t n)
+{
+    const char *v, *r;
+    if (!cd_root_map(&v, &r) || !rooted_at(p, r)) return p;
+    snprintf(buf, n, "%s%s", v, p + strlen(r));
+    return buf;
+}
+
 /* a Solaris path (host string) -> the host path to use */
 const char *rt_hpath(const char *p, char *buf, size_t n)
 {
+    const char *v, *r;
+    if (cd_root_map(&v, &r) && rooted_at(p, v)) {
+        snprintf(buf, n, "%s%s", r, p + strlen(v));
+        p = buf;
+    }
     if (!strcmp(p, "/etc/passwd")) return acct_file(0);
     if (!strcmp(p, "/etc/group")) return acct_file(1);
     /* Solaris file locations that differ on the host */
@@ -764,7 +798,7 @@ static void put_stat64(uint32_t a, struct stat *st)
     strcpy((char *)G2H(a + 104), "ufs");
 }
 
-/* Directory listing without getdents64 (macOS), or with GVX_DIR_SNAPSHOT=1 to test it
+/* Directory listing without getdents64 (macOS), or with CEDAR_DIR_SNAPSHOT=1 to test it
    elsewhere.  A DIR stream on a duplicate descriptor shares the descriptor's offset and
    reads ahead, so resuming from that offset can skip entries.  Instead the directory is
    listed once, when it is read from the start, and later calls continue in that snapshot:
@@ -776,7 +810,7 @@ static int dir_snapshot_mode(void)
     return 1;
 #else
     static int on = -1;
-    if (on < 0) { const char *e = getenv("GVX_DIR_SNAPSHOT"); on = e && *e == '1'; }
+    if (on < 0) { const char *e = getenv("CEDAR_DIR_SNAPSHOT"); on = e && *e == '1'; }
     return on;
 #endif
 }
@@ -1039,14 +1073,14 @@ static int fix_status(int st)
 static const char *scname(int n);
 
 /* SysV shared memory as files: on macOS always (RT_FILE_SHM), elsewhere with
-   GVX_FILE_SHM=1 (to test it).  PCR shares its heap and its data segment between its VP
+   CEDAR_FILE_SHM=1 (to test it).  PCR shares its heap and its data segment between its VP
    processes through SysV segments of up to 32 MB; macOS's SysV limits are a few MB in all,
    and its shmat() cannot map into the guest window.
    PCR attaches its segments back to back on 8 KB boundaries (the data segment at the end
    of its text, say 0xb2a000), so with 16 KB host pages one host page can hold the ends of
    two segments, or of a segment and private memory.  So the segments of a session live
    in one file, the arena, at the offsets of their guest addresses
-   ($TMPDIR/.cedar-shm.<uid>/arena.<pid>, named by GVX_SHM_ARENA for the session's later
+   ($TMPDIR/.cedar-shm.<uid>/arena.<pid>, named by CEDAR_SHM_ARENA for the session's later
    programs): every process maps a host page of it from the same place, whatever segments
    share it.  A segment's metadata (size, address, the arena it lives in) is its own
    small file there; IPC_RMID removes it, and attached mappings (including those fork()
@@ -1105,7 +1139,7 @@ static int use_file_shm(void)
     return 1;
 #else
     static int on = -1;
-    if (on < 0) { const char *e = getenv("GVX_FILE_SHM"); on = e && *e == '1'; }
+    if (on < 0) { const char *e = getenv("CEDAR_FILE_SHM"); on = e && *e == '1'; }
     return on;
 #endif
 }
@@ -1114,7 +1148,7 @@ static int shm_arena(void)
     if (arena_fd >= 0) return arena_fd;
     char p[700], b[600];
     shm_path(0, b, sizeof b);
-    const char *e = getenv("GVX_SHM_ARENA");
+    const char *e = getenv("CEDAR_SHM_ARENA");
     if (e && *e) snprintf(p, sizeof p, "%s", e);
     else {
         /* a new session: remove the arenas of sessions that are gone, unless a segment
@@ -1139,7 +1173,7 @@ static int shm_arena(void)
             }
         if (d) closedir(d);
         snprintf(p, sizeof p, "%s/arena.%d", shm_dir, (int)getpid());
-        setenv("GVX_SHM_ARENA", p, 1);
+        setenv("CEDAR_SHM_ARENA", p, 1);
     }
     int fd = open(p, O_RDWR | O_CREAT, 0600);
     if (fd < 0) { rt_log("shared memory arena %s: %s", p, strerror(errno)); return -1; }
@@ -2306,7 +2340,7 @@ ok2:
 
 void rt_host_init(int argc, char **argv)
 {
-    rt_guest_execname = getenv("GVX_EXECNAME");
+    rt_guest_execname = getenv("CEDAR_EXECNAME");
     (void)argc; (void)argv;
 }
 

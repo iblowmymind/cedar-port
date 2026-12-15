@@ -1,8 +1,8 @@
 /*
  * rt_debug.c - developer aids that run guest code under controlled conditions.
  *
- * GVX_PRECALL="fn(arg,...);fn2(...)"   call guest functions before the program's entry
- *     point and log their results; with GVX_PRECALL_EXIT=1 the process exits afterwards.
+ * CEDAR_PRECALL="fn(arg,...);fn2(...)"   call guest functions before the program's entry
+ *     point and log their results; with CEDAR_PRECALL_EXIT=1 the process exits afterwards.
  *     Arguments: decimal or 0x-hex integers, "strings" (copied to the guest heap),
  *     @symbol (address of a guest symbol), d<number> (a double, occupying two argument
  *     words as in the SPARC calling convention).  Arguments past the sixth are passed on
@@ -59,7 +59,7 @@ static int parse_args(char *s, uint32_t *w, int max)
 
 void rt_precall(CPU *C)
 {
-    const char *spec = getenv("GVX_PRECALL");
+    const char *spec = getenv("CEDAR_PRECALL");
     if (!spec || !*spec) return;
     char *buf = strdup(spec), *save;
     for (char *call = strtok_r(buf, ";", &save); call; call = strtok_r(NULL, ";", &save)) {
@@ -81,5 +81,5 @@ void rt_precall(CPU *C)
         fprintf(stderr, "precall %s = %#x (%d)\n", call, r, (int32_t)r);
     }
     free(buf);
-    if (getenv("GVX_PRECALL_EXIT")) { fflush(NULL); _exit(0); }
+    if (getenv("CEDAR_PRECALL_EXIT")) { fflush(NULL); _exit(0); }
 }

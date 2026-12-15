@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# cedar [CD-TREE] [PCR-ARG...]: run the bundled CSL-93-16 Cedar environment.
+set -e
+SELF=$0
+while [ -L "$SELF" ]; do
+    LINK=$(readlink "$SELF")
+    case $LINK in
+        /*) SELF=$LINK ;;
+        *) SELF=$(dirname "$SELF")/$LINK ;;
+    esac
+done
+PREFIX=$(cd "$(dirname "$SELF")/.." && pwd -P)
+
+CD=${1:-$PREFIX/share/cedar/csl-93-16}
+[ $# -gt 0 ] && shift
+if [ -d "$CD/cedar" ]; then XC=$CD/cedar; else XC=$CD/Cedar; fi
+XC=$(cd "$XC" 2>/dev/null && pwd -P) || { echo "cedar: no Cedar tree at $CD" >&2; exit 2; }
+PKG=$XC/cdpackage/solaris2
+[ -f "$PKG/xrpcr" ] || { echo "cedar: no xrpcr under $CD" >&2; exit 2; }
+chmod +x "$PKG/xrpcr" "$PKG/x11v" "$PKG"/exec/* 2>/dev/null || true
+
+LIBEXEC=$PREFIX/libexec/cedar
+XRPCR=$LIBEXEC/xrpcr
+X8P=$LIBEXEC/x8proxy
+GVXT=$LIBEXEC/gvxtranslate
+[ -x "$XRPCR" ] || { echo "cedar: no translated xrpcr at $XRPCR" >&2; exit 1; }
+[ -x "$X8P" ] || { echo "cedar: no x8proxy at $X8P" >&2; exit 1; }
+
+if [ -z "${CEDAR_MODCACHE:-}" ]; then
+    if [ "$(uname -s)" = Darwin ]; then
+        CEDAR_MODCACHE=${XDG_CACHE_HOME:-$HOME/Library/Caches}/cedar-port/modcache
+    else
+        CEDAR_MODCACHE=${XDG_CACHE_HOME:-$HOME/.cache}/cedar-port/modcache
+    fi
+fi
+mkdir -p "$CEDAR_MODCACHE" 2>/dev/null || true
+export CEDAR_MODCACHE
+export CEDAR_MODCACHE_BUNDLED=${CEDAR_MODCACHE_BUNDLED:-$PREFIX/lib/cedar/modcache}
+export CEDAR_MODPORT=${CEDAR_MODPORT:-$GVXT}
+export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$PREFIX/share/cedar-port}
+export CEDAR_CASEFOLD=1
+
+# Cedar speaks TCP X11 (port 6000+display) and expects Sun's MSBFirst bitmaps.
+# x8proxy presents an 8-bit PseudoColor, MSBFirst display on top of the real server;
+# xtcpproxy gives that Unix-socket display the TCP endpoint Cedar wants.  Set
+# CEDAR_DIRECT_X=1 to bypass x8proxy (useful only for debugging: modern servers are LSBFirst).
+if [ "$(uname -s)" = Darwin ]; then
+    PATH="/opt/X11/bin:$PATH"
+    if [ -z "${CEDAR_REAL_DISPLAY:-}" ] && { [ -z "${DISPLAY:-}" ] || ! xdpyinfo >/dev/null 2>&1; }; then
+        open -a XQuartz 2>/dev/null || true
+        DISPLAY=:0
+        export DISPLAY
+        i=0; while ! xdpyinfo >/dev/null 2>&1 && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+    fi
+fi
+REALDISPLAY=${CEDAR_REAL_DISPLAY:-${DISPLAY:-:0}}
+if [ -z "${CEDAR_DIRECT_X:-}" ]; then
+    X8N=${CEDAR_X8DISPLAY:-20}
+    XSOCK=/tmp/.X11-unix/X$X8N
+    if ! python3 - "$XSOCK" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+sys.exit(0 if s.connect_ex(sys.argv[1]) == 0 else 1)
+PY
+    then
+        rm -f "$XSOCK"
+        "$X8P" -display "$REALDISPLAY" -n "$X8N" >/tmp/.cedar-x8proxy.$X8N.out 2>/tmp/.cedar-x8proxy.$X8N.log &
+        for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$XSOCK" ] && break; sleep 0.2; done
+    fi
+    XPORT=$((6000 + X8N))
+    if ! python3 - "$XPORT" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket()
+sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)
+PY
+    then
+        python3 "$LIBEXEC/xtcpproxy.py" "$XPORT" "$XSOCK" >/dev/null 2>&1 &
+    fi
+    export DISPLAY=:$X8N
+fi
+
+# Cedar 10.1 has 512 icon slots.  Very large modern displays make rows*columns
+# exceed that fixed table and ViewerOps raises BoundsFault while opening icons.
+if command -v xrandr >/dev/null 2>&1; then
+    eval "$(xrandr -display "$REALDISPLAY" 2>/dev/null | awk '/^Screen 0:/ {for(i=1;i<=NF;i++) {if($i=="current"){print "CW="$(i+1)" CH="$(i+3); exit}}}')"
+    CW=${CW//[^0-9]/}; CH=${CH//[^0-9]/}
+    if [ -n "${CW:-}" ] && [ $(( ((CH-16)/68) * ((CW+4)/68) )) -gt 512 ]; then
+        echo "cedar: ${CW}x${CH} is too large for Cedar's 512 icon slots; use xrandr to choose 1024x768 (for example)" >&2
+        exit 1
+    fi
+fi
+
+cd "$PKG"
+export CEDAR_CDROOT=$XC
+export XeroxCedar=${CEDAR_VIRTUAL_CDROOT:-/tmp/cedar-cd}
+# argv[0] must remain ./xrpcr: PPCR's base export reads the SPARC executable by that name.
+exec -a ./xrpcr "$XRPCR" -vp "${CEDAR_VP:-2}" -noexec -initial_command "@ ../common/x11v.pcr" "$@"

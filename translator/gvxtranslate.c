@@ -14,10 +14,10 @@
  *   gvxtranslate flags x11|xau          compiler and linker flags for X11 / libXau
  *   gvxtranslate images PATH...         the relocatables in files: path, offset, size, key
  *
- * The runtime's sources (runtime/) are found under --runtime DIR or GVX_RUNTIME, by
+ * The runtime's sources (runtime/) are found under --runtime DIR or CEDAR_RUNTIME, by
  * default the directory above the one this program is in.  When a runtime source is not
- * there, its prebuilt object in the shared object directory (GVX_RTOBJ, or DIR/rtobj) is
- * used.  The compiler is $CC (default clang), behind $GVX_CC_LAUNCHER (e.g. ccache) when
+ * there, its prebuilt object in the shared object directory (CEDAR_RTOBJ, or DIR/rtobj) is
+ * used.  The compiler is $CC (default clang), behind $CEDAR_CC_LAUNCHER (e.g. ccache) when
  * that is installed.
  *
  * Module cache key (also computed by runtime/rt_modules.c): FNV-1a 64 of the original
@@ -268,11 +268,11 @@ static const char *cc_name(void)
     return on_path("clang") || !on_path("cc") ? "clang" : "cc";
 }
 
-/* a compiler cache for the compile steps ($GVX_CC_LAUNCHER, e.g. ccache), if installed */
+/* a compiler cache for the compile steps ($CEDAR_CC_LAUNCHER, e.g. ccache), if installed */
 static void launcher(strv *a)
 {
     strv l = {0};
-    sv_words(&l, getenv("GVX_CC_LAUNCHER"));
+    sv_words(&l, getenv("CEDAR_CC_LAUNCHER"));
     if (l.n && on_path(l.v[0])) sv_addv(a, &l);
     sv_free(&l);
 }
@@ -545,11 +545,11 @@ static void headers_in(const char *dir, strv *out)
     closedir(dp);
 }
 
-/* the shared directory of the runtime's objects: GVX_RTOBJ, or RUNTIME/rtobj when it is there */
+/* the shared directory of the runtime's objects: CEDAR_RTOBJ, or RUNTIME/rtobj when it is there */
 static const char *rtobj_dir(void)
 {
     static char d[PATH_MAX + 8];
-    const char *e = getenv("GVX_RTOBJ");
+    const char *e = getenv("CEDAR_RTOBJ");
     if (e && *e) { mkdirs(e); return e; }
     snprintf(d, sizeof d, "%s/rtobj", RUNTIME);
     return exists(d) ? d : NULL;
@@ -568,9 +568,9 @@ static int build_and_link(strv *srcs, const char *gen, const char *objdir, const
     sv_add(&cflags, "-fno-stack-protector");
     sv_add(&cflags, "-fomit-frame-pointer");
     mpfr_cflags(&cflags);
-    sv_words(&cflags, getenv("GVX_CFLAGS"));
+    sv_words(&cflags, getenv("CEDAR_CFLAGS"));
     headers_in(RT, &libh);
-    /* the runtime's objects are the same for every program: with GVX_RTOBJ (or a shared
+    /* the runtime's objects are the same for every program: with CEDAR_RTOBJ (or a shared
        rtobj directory) they are compiled once there and reused */
     const char *shared = rtobj_dir();
     cjobs J = {xmalloc((size_t)(srcs->n + 1) * sizeof(cjob)), 0};
@@ -770,7 +770,7 @@ static int build_module(const uint8_t *img, size_t n, const char *out, const cha
     }
     sv_free(&cs);
     int mj = 0;
-    const char *mjs = getenv("GVX_MODULE_JOBS");
+    const char *mjs = getenv("CEDAR_MODULE_JOBS");
     if (!mjs || !*mjs) mjs = getenv("MODPORT_JOBS");
     if (mjs && *mjs) mj = atoi(mjs);
     if (mj < 1) mj = ncpu() < 4 ? ncpu() : 4;
@@ -956,7 +956,7 @@ static int cmd_images(int argc, char **argv)
 
 static void find_runtime(const char *argv0)
 {
-    const char *e = getenv("GVX_RUNTIME");
+    const char *e = getenv("CEDAR_RUNTIME");
     if (e && *e) { snprintf(RUNTIME, sizeof RUNTIME, "%s", e); return; }
     char self[PATH_MAX] = "";
 #ifdef __APPLE__
