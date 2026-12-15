@@ -9,13 +9,13 @@ Networking is not implemented. Unix subprocess execution through PCR_ExecServer 
 ## Requirements
 
 **For running the release:**
-- `clang` with SPARC target support (Homebrew LLVM on macOS; Xcode clang does not include SPARC) if you want to use Mimosa
+- `clang` with SPARC target support (Homebrew LLVM on macOS as Xcode clang does not include SPARC) if you want to use Mimosa
 - An X server (such as XQuartz on Mac)
 
 **For compiling from source:**
 On top of the runtime dependencies, compiling cedar-port requires:
 - `curl` and `xorriso` for the ISO download
-- `clang` with SPARC target support (Homebrew LLVM on macOS; `gcc` does not work with Mimosa or building stand-in packages, such as DES) and standard C development tools
+- `clang` with SPARC target support (ie. Homebrew LLVM on macOS). `gcc` does not work with Mimosa or building stand-in packages, such as DES. Standard C development tools must also be present.
 - X11 development headers/libraries
 - (optional) `ccache` for speeding up build times
 
