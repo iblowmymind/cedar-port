@@ -102,7 +102,6 @@ Useful environment variables:
 - `runtime/` — Solaris syscall/PCR support runtime used by the translated code
 - `tools/fetch_cedarcd.py` — verified CSL-93-16 ISO downloader/extractor
 - `tools/run-cedarcd.sh` — Cedar launcher
-- `tools/build-dist.sh` — compatibility wrapper that archives the `build.sh --release` tree
 - `tools/dist/bin/` — prefix-style distribution launchers
 - `tools/xtcpproxy.py` — TCP-to-Unix-socket X11 endpoint Cedar expects
 - `x8proxy/` — 8-bit PseudoColor/MSBFirst X protocol proxy
