@@ -24,8 +24,10 @@
  *   - depth-8 pixmaps become server-depth pixmaps; PutImage of 8-bit ZPixmap/XYPixmap
  *     data is expanded through the colormap; GetImage replies are mapped back to cells;
  *     GetGeometry and GetImage report depth 8;
- *   - MIT-SHM, BIG-REQUESTS, RENDER, Composite and GLX are hidden (QueryExtension says
- *     absent): their pixel data and picture formats would bypass the 8-bit illusion.
+ *   - MIT-SHM shared pixmaps are emulated from the guest segment and expanded on
+ *     CopyArea/CopyPlane; BIG-REQUESTS, RENDER, Composite and GLX are hidden
+ *     (QueryExtension says absent): their pixel data and picture formats would
+ *     bypass the 8-bit illusion.
  *
  * The client's byte order is used on both legs (the server answers in the order the
  * client chose), so one set of accessors serves both directions.
@@ -47,6 +49,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ipc.h>
+#include <sys/mman.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -78,14 +83,18 @@ static void die(const char *fmt, ...)
 
 /* ------------------------------------------------------------------ buffers */
 typedef struct { uint8_t *p; size_t n, cap; } buf_t;
-static void bput(buf_t *b, const void *d, size_t n)
+static uint8_t *breserve(buf_t *b, size_t n)
 {
     if (b->n + n > b->cap) {
         b->cap = (b->n + n) * 2 + 4096;
         b->p = realloc(b->p, b->cap);
         if (!b->p) die("out of memory");
     }
-    memcpy(b->p + b->n, d, n);
+    return b->p + b->n;
+}
+static void bput(buf_t *b, const void *d, size_t n)
+{
+    memcpy(breserve(b, n), d, n);
     b->n += n;
 }
 static void bdrop(buf_t *b, size_t n) { memmove(b->p, b->p + n, b->n - n); b->n -= n; }
@@ -114,6 +123,22 @@ typedef struct cmap { uint32_t id; cell_t c[256]; struct cmap *next; } cmap_t;
 
 typedef struct gcst { uint32_t id; uint32_t func, fg, bg; int mono; struct gcst *next; } gcst_t;
 /* (mono: made for a depth-1 drawable, a bitmap: its pixels are bits, not colours) */
+
+typedef struct shmseg {
+    uint32_t shmid, xshmid;
+    uint8_t *mem, *mapbase;
+    size_t size, maplen;
+    int refs, detached, mapped, filemap;
+    struct shmseg *next;
+} shmseg_t;
+typedef struct shmpix {
+    uint32_t id;
+    shmseg_t *seg;
+    uint32_t w, h, offset;
+    int depth;
+    size_t rowbytes;
+    struct shmpix *next;
+} shmpix_t;
 
 typedef struct winstate {
     uint32_t id;
@@ -146,9 +171,16 @@ typedef struct conn {
     cmap_t *cmaps;
     gcst_t *gcs;
     idset_t pixdepth;        /* pixmap id -> client depth */
+    shmseg_t *shmsegs;
+    shmpix_t *shmpix;
+    int shmop, shmerr;
     uint32_t defcmap, rootwin, rootvis;
     int sdepth, sbpp;        /* server root depth and bits per pixel for it */
+    int spad;                /* scanline pad of its images */
+    uint32_t smaxreq;        /* the server's maximum request length, in 4-byte units */
     uint32_t rmask, gmask, bmask;
+    uint8_t palmem[256][4];  /* default-colormap cells as server image bytes */
+    int pal_ok;
     int img_msb;             /* server image byte order */
     int bits_lsb;            /* the server's bitmap bit order is LSBFirst (the client is shown MSBFirst) */
     int big_ok;
@@ -451,10 +483,16 @@ static uint32_t spix(conn_t *c, uint32_t p)
     cell_t *e = &m->c[p & 255];
     return rgb_pixel(c, e->r, e->g, e->b);
 }
-static void pixel_lut(conn_t *c, uint32_t lut[256])
+static void palette(conn_t *c)
 {
+    if (c->pal_ok) return;
     cmap_t *m = cmap_find(c, c->defcmap);
-    for (int i = 0; i < 256; i++) lut[i] = rgb_pixel(c, m->c[i].r, m->c[i].g, m->c[i].b);
+    int n = c->sbpp / 8;
+    for (int i = 0; i < 256; i++) {
+        uint32_t sp = rgb_pixel(c, m->c[i].r, m->c[i].g, m->c[i].b);
+        for (int j = 0; j < n; j++) c->palmem[i][c->img_msb ? n - 1 - j : j] = sp >> (8 * j);
+    }
+    c->pal_ok = 1;
 }
 static int alloc_ro(cmap_t *m, uint16_t r, uint16_t g, uint16_t b)
 {
@@ -631,6 +669,89 @@ static int drawable_depth8(conn_t *c, uint32_t d)
     return dp == 8;
 }
 
+static size_t padded(size_t bits, int pad) { return (bits + pad - 1) / pad * (pad / 8); }
+
+/* Expand 8-bit image data through the default colormap straight into the upstream
+   output buffer.  The first strip is the client's request; later strips are extra
+   upstream requests mapped to the same client sequence number. */
+static int expanded_image(conn_t *c, uint32_t drawable, uint32_t gc, const uint8_t *src, size_t crow,
+                          int fmt, int left, uint32_t w, uint32_t h, int16_t dstx, int16_t dsty)
+{
+    palette(c);
+    size_t srow = padded((size_t)w * c->sbpp, c->spad);
+    size_t rows = ((size_t)c->smaxreq * 4 - 24) / srow;
+    if (!rows) return 0;
+    if (rows > h) rows = h;
+    int bpp = c->sbpp / 8;
+    size_t rowpix = (size_t)w * bpp, rowpad = srow - rowpix;
+    for (uint32_t y0 = 0; y0 < h; y0 += rows) {
+        uint32_t nr = h - y0 < rows ? h - y0 : (uint32_t)rows;
+        size_t data = srow * nr, aligned = (data + 3) & ~(size_t)3;
+        size_t n = 24 + aligned;
+        if (n / 4 > 0xffff) return 0;
+        if (y0) note_upstream_request(c);
+        uint8_t *o = breserve(&c->sout, n);
+        memset(o, 0, 24);
+        o[0] = 72; o[1] = 2;   /* PutImage, ZPixmap */
+        w16(c, o + 2, n / 4);
+        w32(c, o + 4, drawable);
+        w32(c, o + 8, gc);
+        w16(c, o + 12, w);
+        w16(c, o + 14, nr);
+        w16(c, o + 16, dstx);
+        w16(c, o + 18, (uint16_t)(dsty + (int)y0));
+        o[20] = 0; o[21] = c->sdepth;
+        for (uint32_t y = y0; y < y0 + nr; y++) {
+            uint8_t *row = o + 24 + (size_t)(y - y0) * srow;
+            if (fmt == 2) {   /* ZPixmap */
+                const uint8_t *s = src + (size_t)y * crow;
+                if (bpp == 4) {
+                    for (uint32_t x = 0; x < w; x++) memcpy(row + 4 * x, c->palmem[s[x]], 4);
+                } else {
+                    uint8_t *d = row;
+                    for (uint32_t x = 0; x < w; x++, d += bpp) memcpy(d, c->palmem[s[x]], bpp);
+                }
+            } else {   /* XYPixmap: 8 bitmaps, most significant plane first */
+                uint32_t x = 0;
+                for (; x + 8 <= w; x += 8) {
+                    /* the eight planes as rows of an 8x8 bit matrix, then its transpose:
+                       one byte for every pixel, its bits in the planes' order */
+                    uint64_t m = 0;
+                    uint32_t bx = x + left;
+                    for (int pl = 0; pl < 8; pl++) {
+                        const uint8_t *plane = src + ((size_t)pl * h + y) * crow + (bx >> 3);
+                        int sh = bx & 7;
+                        uint8_t bits = plane[0];
+                        if (sh) bits = (bits << sh) | (plane[1] >> (8 - sh));
+                        m |= (uint64_t)bits << (56 - 8 * pl);
+                    }
+                    uint64_t t = (m ^ (m >> 7)) & 0x00aa00aa00aa00aaULL; m ^= t ^ (t << 7);
+                    t = (m ^ (m >> 14)) & 0x0000cccc0000ccccULL; m ^= t ^ (t << 14);
+                    t = (m ^ (m >> 28)) & 0x00000000f0f0f0f0ULL; m ^= t ^ (t << 28);
+                    uint8_t *d = row + (size_t)x * bpp;
+                    for (int i = 0; i < 8; i++, d += bpp) {
+                        uint8_t px = m >> (56 - 8 * i);
+                        memcpy(d, c->palmem[px], bpp);
+                    }
+                }
+                for (; x < w; x++) {
+                    uint8_t px = 0;
+                    uint32_t bx = x + left;
+                    for (int pl = 0; pl < 8; pl++) {
+                        const uint8_t *plane = src + ((size_t)pl * h + y) * crow;
+                        px |= ((plane[bx >> 3] >> (7 - (bx & 7))) & 1) << (7 - pl);
+                    }
+                    memcpy(row + (size_t)x * bpp, c->palmem[px], bpp);
+                }
+            }
+            if (rowpad) memset(row + rowpix, 0, rowpad);
+        }
+        if (aligned != data) memset(o + 24 + data, 0, aligned - data);
+        c->sout.n += n;
+    }
+    return 1;
+}
+
 static void put_image(conn_t *c, uint8_t *req, size_t len)
 {
     int fmt = req[1];
@@ -642,50 +763,266 @@ static void put_image(conn_t *c, uint8_t *req, size_t len)
         bput(&c->sout, req, len);
         return;
     }
-    uint32_t cin = (w + 3) & ~3u;   /* client: 8 bpp, pad 32 */
-    int bpp = c->sbpp;
-    uint32_t sline = ((w * bpp + 31) / 32) * 4;
-    size_t nlen = 24 + (size_t)sline * h;
-    uint8_t *o = calloc(1, nlen);
-    memcpy(o, req, 24);
-    o[1] = 2; o[20] = 0; o[21] = c->sdepth;
-    const uint8_t *src = req + 24;
-    uint32_t lut[256];
-    pixel_lut(c, lut);
-    for (uint32_t y = 0; y < h; y++) {
-        uint8_t *d = o + 24 + (size_t)y * sline;
-        for (uint32_t x = 0; x < w; x++) {
-            uint8_t px;
-            if (fmt == 2) px = src[(size_t)y * cin + x];
-            else {   /* XYPixmap: 8 bitmaps, most significant plane first */
-                uint32_t bl = ((w + left + 31) / 32) * 4;
-                px = 0;
-                for (int pl = 0; pl < 8; pl++) {
-                    const uint8_t *row = src + (size_t)pl * bl * h + (size_t)y * bl;
-                    uint32_t bx = x + left;
-                    int bit = (row[bx >> 3] >> (7 - (bx & 7))) & 1;   /* MSBFirst, as presented */
-                    px |= bit << (7 - pl);
-                }
-            }
-            uint32_t sp = lut[px];
-            if (bpp == 32) {
-                uint32_t v = c->img_msb ? __builtin_bswap32(sp) : sp;
-                memcpy(d, &v, 4);
-                d += 4;
-            } else if (bpp == 16) {
-                uint16_t v = c->img_msb ? __builtin_bswap16((uint16_t)sp) : (uint16_t)sp;
-                memcpy(d, &v, 2);
-                d += 2;
-            } else if (bpp == 24) {
-                if (c->img_msb) { d[0] = sp >> 16; d[1] = sp >> 8; d[2] = sp; } else { d[0] = sp; d[1] = sp >> 8; d[2] = sp >> 16; }
-                d += 3;
-            }
+    if (!w || !h) { put_noop(c); return; }
+    size_t crow = fmt == 2 ? padded((size_t)w * 8, 32) : padded((size_t)w + left, 32);
+    if (24 + crow * h * (fmt == 2 ? 1 : 8) > len) {   /* short: the server will say so */
+        bput(&c->sout, req, len);
+        return;
+    }
+    if (!expanded_image(c, r32(c, req + 4), r32(c, req + 8), req + 24, crow, fmt, left, w, h,
+                        (int16_t)r16(c, req + 16), (int16_t)r16(c, req + 18)))
+        put_noop(c);
+}
+
+/* MIT-SHM shared pixmaps.  Cedar allocates its raster in guest SysV memory and
+   later blits it with CopyArea/CopyPlane; emulate the raster in the server-depth
+   surrogate pixmap while satisfying the small protocol locally.  Cedar uses real
+   SysV shared memory on Linux by default and the runtime's file-backed arena on
+   macOS (or when CEDAR_FILE_SHM=1). */
+static uint32_t file32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }   /* the runtime writes host-endian words */
+
+static uint8_t *cedar_file_shm_map(uint32_t shmid, size_t *sz, uint8_t **basep, size_t *lenp)
+{
+    const char *tmp = getenv("TMPDIR");
+    char dir[600], p[700];
+    snprintf(dir, sizeof dir, "%s/.cedar-shm.%u", tmp && *tmp ? tmp : "/tmp", (unsigned)getuid());
+    snprintf(p, sizeof p, "%s/%d", dir, (int)shmid);   /* runtime/sol_syscall.c's shm_path */
+    uint8_t meta[16];
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) return MAP_FAILED;
+    ssize_t n = read(fd, meta, sizeof meta);
+    close(fd);
+    if (n != (ssize_t)sizeof meta || file32(meta) != 0x47534d31u) return MAP_FAILED;
+    uint32_t size = file32(meta + 4), base = file32(meta + 8), arena = file32(meta + 12);
+    if (!size || !base || !arena) return MAP_FAILED;
+    snprintf(p, sizeof p, "%s/arena.%u", dir, arena);
+    fd = open(p, O_RDWR);
+    if (fd < 0) return MAP_FAILED;
+    long pg = sysconf(_SC_PAGESIZE);
+    if (pg <= 0) pg = 4096;
+    uint64_t lo = (uint64_t)base & ~((uint64_t)pg - 1);
+    size_t edge = (size_t)(base - lo), len = size + edge;
+    uint8_t *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)lo);
+    close(fd);
+    if (mem == MAP_FAILED) return MAP_FAILED;
+    *sz = size;
+    *basep = mem;
+    *lenp = len;
+    return mem + edge;
+}
+
+static uint8_t *cedar_shm_map(uint32_t shmid, size_t *sz, uint8_t **basep, size_t *lenp, int *filemap)
+{
+    uint8_t *p = shmat((int)shmid, NULL, 0);
+    if (p != (void *)-1) {
+        struct shmid_ds ds;
+        *sz = shmctl((int)shmid, IPC_STAT, &ds) == 0 ? ds.shm_segsz : 0;
+        if (*sz) {
+            *basep = p;
+            *lenp = *sz;
+            *filemap = 0;
+            return p;
+        }
+        shmdt(p);
+    }
+    p = cedar_file_shm_map(shmid, sz, basep, lenp);
+    *filemap = p != MAP_FAILED;
+    return p;
+}
+
+static shmseg_t *shmseg_find_xid(conn_t *c, uint32_t xid)
+{
+    for (shmseg_t *s = c->shmsegs; s; s = s->next) if (s->xshmid == xid) return s;
+    return NULL;
+}
+static shmseg_t *shmseg_get(conn_t *c, uint32_t xshmid, uint32_t shmid)
+{
+    shmseg_t *s;
+    for (s = c->shmsegs; s; s = s->next) if (s->shmid == shmid && !s->detached) {
+        if (!s->xshmid) s->xshmid = xshmid;
+        s->refs++;
+        return s;
+    }
+    s = calloc(1, sizeof *s);
+    s->shmid = shmid;
+    s->xshmid = xshmid;
+    s->refs = 1;
+    s->mem = cedar_shm_map(shmid, &s->size, &s->mapbase, &s->maplen, &s->filemap);
+    s->mapped = s->mem != MAP_FAILED;
+    if (!s->mapped) { free(s); return NULL; }
+    if (s->size < 64 || s->size > 64 * 1024 * 1024) {
+        if (s->filemap) munmap(s->mapbase, s->maplen);
+        else shmdt(s->mem);
+        free(s);
+        return NULL;
+    }
+    s->next = c->shmsegs;
+    c->shmsegs = s;
+    return s;
+}
+static void shmseg_release(conn_t *c, shmseg_t *s)
+{
+    if (!s || --s->refs > 0) return;
+    shmseg_t **pp = &c->shmsegs;
+    while (*pp && *pp != s) pp = &(*pp)->next;
+    if (*pp) *pp = s->next;
+    if (s->filemap) munmap(s->mapbase, s->maplen);
+    else shmdt(s->mem);
+    free(s);
+}
+static shmpix_t *shmpix_find(conn_t *c, uint32_t id)
+{
+    for (shmpix_t *p = c->shmpix; p; p = p->next) if (p->id == id) return p;
+    return NULL;
+}
+static void shmpix_free(conn_t *c, uint32_t id)
+{
+    shmpix_t **pp = &c->shmpix;
+    while (*pp) {
+        shmpix_t *p = *pp;
+        if (p->id == id) {
+            *pp = p->next;
+            shmseg_release(c, p->seg);
+            free(p);
+            return;
+        }
+        pp = &p->next;
+    }
+}
+
+static void shm_error(conn_t *c, uint8_t err, uint8_t minor, uint32_t value)
+{
+    uint8_t e[32] = {0};
+    e[1] = err;
+    w16(c, e + 2, c->seq);
+    w32(c, e + 4, value);
+    e[10] = c->shmop;
+    e[11] = minor;
+    bput(&c->cout, e, sizeof e);
+    put_noop(c);
+}
+
+static int clip_shared_copy(shmpix_t *sp, int *sx, int *sy, int *dx, int *dy, int *w, int *h)
+{
+    if (*sx < 0) { *w += *sx; *dx -= *sx; *sx = 0; }
+    if (*sy < 0) { *h += *sy; *dy -= *sy; *sy = 0; }
+    if (*sx + *w > (int)sp->w) *w = (int)sp->w - *sx;
+    if (*sy + *h > (int)sp->h) *h = (int)sp->h - *sy;
+    if (*dx < 0) { int d = -*dx; *sx += d; *w -= d; *dx = 0; }
+    if (*dy < 0) { int d = -*dy; *sy += d; *h -= d; *dy = 0; }
+    return *w > 0 && *h > 0;
+}
+
+static void copy_shm_area(conn_t *c, shmpix_t *sp, uint8_t *req)
+{
+    int sx = (int16_t)r16(c, req + 16), sy = (int16_t)r16(c, req + 18);
+    int dx = (int16_t)r16(c, req + 20), dy = (int16_t)r16(c, req + 22);
+    int w = r16(c, req + 24), h = r16(c, req + 26);
+    if (!clip_shared_copy(sp, &sx, &sy, &dx, &dy, &w, &h)) { put_noop(c); return; }
+    const uint8_t *src = sp->seg->mem + sp->offset + (size_t)sy * sp->rowbytes + sx;
+    if (!expanded_image(c, r32(c, req + 8), r32(c, req + 12), src, sp->rowbytes, 2, 0, w, h, dx, dy))
+        put_noop(c);
+}
+
+static void copy_shm_plane(conn_t *c, shmpix_t *sp, uint8_t *req)
+{
+    int sx = (int16_t)r16(c, req + 16), sy = (int16_t)r16(c, req + 18);
+    int dx = (int16_t)r16(c, req + 20), dy = (int16_t)r16(c, req + 22);
+    int w = r16(c, req + 24), h = r16(c, req + 26);
+    if (!clip_shared_copy(sp, &sx, &sy, &dx, &dy, &w, &h)) { put_noop(c); return; }
+    gcst_t *g = NULL;
+    uint32_t gcid = r32(c, req + 12);
+    for (gcst_t *x = c->gcs; x; x = x->next) if (x->id == gcid) { g = x; break; }
+    uint8_t fg = g ? g->fg : 1, bg = g ? g->bg : 0;
+    int plane1 = r32(c, req + 28) == 1;
+    uint8_t *tmp = malloc((size_t)w * h);
+    if (!tmp) { put_noop(c); return; }
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = sp->seg->mem + sp->offset + (size_t)(sy + y) * sp->rowbytes;
+        uint8_t *out = tmp + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            int bx = sx + x;
+            out[x] = plane1 && ((row[bx >> 3] >> (7 - (bx & 7))) & 1) ? fg : bg;
         }
     }
-    if (nlen / 4 > 0xffff) die("PutImage too large after expansion (%zu bytes)", nlen);
-    w16(c, o + 2, nlen / 4);
-    bput(&c->sout, o, nlen);
-    free(o);
+    if (!expanded_image(c, r32(c, req + 8), gcid, tmp, w, 2, 0, w, h, dx, dy))
+        put_noop(c);
+    free(tmp);
+}
+
+/* handle a MIT-SHM request; nonzero means it was consumed locally */
+static int shm_request(conn_t *c, uint8_t *req, size_t len)
+{
+    if (!c->shmop || req[0] != c->shmop) return 0;
+    uint8_t minor = req[1];
+    if (minor == 0) {   /* QueryVersion */
+        pend_t *p = pend_add(c, RP_LOCAL);
+        p->local = reply_hdr(c, 0, &p->nlocal);
+        p->local[1] = 1;   /* shared pixmaps */
+        w16(c, p->local + 8, 1);
+        w16(c, p->local + 10, 2);
+        put_placeholder(c);
+        return 1;
+    }
+    if (minor == 1 && len >= 16) {   /* Attach */
+        uint32_t xid = r32(c, req + 4), shmid = r32(c, req + 8);
+        if (!shmseg_get(c, xid, shmid)) shm_error(c, c->shmerr, minor, shmid);
+        else put_noop(c);
+        return 1;
+    }
+    if (minor == 2 && len >= 8) {   /* Detach */
+        uint32_t xid = r32(c, req + 4);
+        shmseg_t *s = shmseg_find_xid(c, xid);
+        if (!s) shm_error(c, c->shmerr, minor, xid);
+        else {
+            s->detached = 1;
+            shmseg_release(c, s);
+            put_noop(c);
+        }
+        return 1;
+    }
+    if (minor == 5 && len >= 28) {   /* CreatePixmap */
+        uint32_t pid = r32(c, req + 4), xshmid = r32(c, req + 20), off = r32(c, req + 24);
+        uint32_t w = r16(c, req + 12), h = r16(c, req + 14);
+        int depth = req[16];
+        shmseg_t *s = shmseg_find_xid(c, xshmid);
+        size_t rowbytes = depth == 8 ? padded((size_t)w * 8, 32) : padded((size_t)w, 32);
+        if (!s || s->detached || (depth != 8 && depth != 1) || !w || !h ||
+            (uint64_t)off + (uint64_t)rowbytes * h > s->size) {
+            shm_error(c, 12 /* BadImplementation */, minor, xshmid);
+            return 1;
+        }
+        shmpix_free(c, pid);
+        shmpix_t *p = calloc(1, sizeof *p);
+        p->id = pid;
+        p->seg = s;
+        p->w = w; p->h = h; p->offset = off; p->depth = depth;
+        p->rowbytes = rowbytes;
+        s->refs++;
+        p->next = c->shmpix;
+        c->shmpix = p;
+        idput(&c->pixdepth, pid, depth);
+
+        /* the first upstream request already accounts for the client's sequence;
+           make it the server-depth surrogate pixmap, then add the no-op that
+           represents the consumed SHMCreatePixmap itself */
+        uint8_t cp[16];
+        memset(cp, 0, sizeof cp);
+        cp[0] = 53;   /* CreatePixmap */
+        cp[1] = c->sdepth;
+        w16(c, cp + 2, 4);
+        w32(c, cp + 4, pid);
+        w32(c, cp + 8, r32(c, req + 8));
+        w16(c, cp + 12, w);
+        w16(c, cp + 14, h);
+        bput(&c->sout, cp, sizeof cp);
+        note_upstream_request(c);
+        put_noop(c);
+        return 1;
+    }
+    /* PutImage/GetImage are not implemented by Cedar's XlShmPixmaps. */
+    shm_error(c, 12 /* BadImplementation */, minor, 0);
+    return 1;
 }
 
 static double trace_t0;
@@ -701,6 +1038,7 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     uint8_t op = q[0];
     c->seq++;
     note_upstream_request(c);
+    if (op >= 78 && op <= 97) c->pal_ok = 0;   /* colormap operations can change the default map */
     if (trace_req) {
         /* drawing requests carry the GC at +8 (+12 for CopyArea/CopyPlane) */
         uint32_t gcid = (op >= 64 && op <= 77) ? r32(c, q + 8) : (op == 62 || op == 63) ? r32(c, q + 12) : 0;
@@ -782,6 +1120,17 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         if (c->last_map_win == win) c->last_map_win = 0;
     }
 
+    if (shm_request(c, q, len)) return;
+    if ((op == 62 && len >= 28) || (op == 63 && len >= 32)) {
+        shmpix_t *sp = shmpix_find(c, r32(c, q + 4));
+        if (sp) {
+            if (op == 62 && sp->depth == 8) copy_shm_area(c, sp, q);
+            else if (op == 63 && sp->depth == 1) copy_shm_plane(c, sp, q);
+            else put_noop(c);
+            return;
+        }
+    }
+
     switch (op) {
     case 18: {   /* ChangeProperty */
         if (len >= 24) {
@@ -845,7 +1194,12 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
         idput(&c->pixdepth, r32(c, q + 4), q[1]);
         if (q[1] == 8) q[1] = c->sdepth;
         break;
-    case 54: iddel(&c->pixdepth, r32(c, q + 4)); break;   /* FreePixmap */
+    case 54: {  /* FreePixmap */
+        uint32_t pid = r32(c, q + 4);
+        iddel(&c->pixdepth, pid);
+        shmpix_free(c, pid);
+        break;
+    }
     case 55: {  /* CreateGC */
         uint32_t id = r32(c, q + 4);
         gc_del(c, id);
@@ -1011,9 +1365,10 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     case 98: {  /* QueryExtension */
         uint16_t nl = r16(c, q + 4);
         pend_t *p = pend_add(c, RP_QUERYEXT);
-        if ((nl == 7 && !memcmp(q + 8, "MIT-SHM", 7)) || (nl == 12 && !memcmp(q + 8, "BIG-REQUESTS", 12)) ||
-            (nl == 6 && !memcmp(q + 8, "RENDER", 6)) || (nl == 9 && !memcmp(q + 8, "Composite", 9)) ||
-            (nl == 3 && !memcmp(q + 8, "GLX", 3)))
+        if (nl == 7 && !memcmp(q + 8, "MIT-SHM", 7)) p->flags = 2;   /* expose it, but use our opcode */
+        else if ((nl == 12 && !memcmp(q + 8, "BIG-REQUESTS", 12)) ||
+                 (nl == 6 && !memcmp(q + 8, "RENDER", 6)) || (nl == 9 && !memcmp(q + 8, "Composite", 9)) ||
+                 (nl == 3 && !memcmp(q + 8, "GLX", 3)))
             p->flags = 1;
         break;
     }
@@ -1149,7 +1504,13 @@ static void handle_server_packet(conn_t *c, uint8_t *r, size_t len)
         bput(&c->cout, r, len);
         break;
     case RP_QUERYEXT:
-        if (p->flags) { r[8] = 0; r[9] = 0; r[10] = 0; r[11] = 0; }
+        if (p->flags == 1) { r[8] = 0; r[9] = 0; r[10] = 0; r[11] = 0; }
+        else if (p->flags == 2 && r[8]) {
+            if (!c->shmop) {
+                c->shmop = r[9];
+                c->shmerr = r[11];
+            } else r[9] = c->shmop;
+        }
         bput(&c->cout, r, len);
         break;
     case RP_ALLOCNAMED: {   /* LookupColor reply: exact rgb at 8, visual rgb at 14 */
@@ -1185,6 +1546,7 @@ static void rewrite_setup(conn_t *c, uint8_t *s, size_t len)
     if (s[0] != 1) { bput(&c->cout, s, len); return; }
     uint16_t vlen = r16(c, s + 24);
     uint16_t maxreq = r16(c, s + 26);
+    c->smaxreq = maxreq;
     int nscreens = s[28], nformats = s[29];
     c->img_msb = s[30] == 1;
     /* Bitmaps: Cedar builds its 1-bit images (cursors, icons, stipples) in Sun's
@@ -1208,8 +1570,8 @@ static void rewrite_setup(conn_t *c, uint8_t *s, size_t len)
     c->rootvis = r32(c, scr + 32);
     c->sdepth = scr[38];
     int ndepths = scr[39];
-    c->sbpp = 32;
-    for (int i = 0; i < nformats; i++) if (fmts[8 * i] == c->sdepth) c->sbpp = fmts[8 * i + 1];
+    c->sbpp = 32; c->spad = 32;
+    for (int i = 0; i < nformats; i++) if (fmts[8 * i] == c->sdepth) { c->sbpp = fmts[8 * i + 1]; c->spad = fmts[8 * i + 2]; }
     uint8_t *d = scr + 40;
     for (int i = 0; i < ndepths; i++) {
         int nv = r16(c, d + 2);
@@ -1321,6 +1683,14 @@ static void conn_close(conn_t *c)
     while (c->cmaps) { cmap_t *m = c->cmaps; c->cmaps = m->next; free(m); }
     while (c->gcs) { gcst_t *g = c->gcs; c->gcs = g->next; free(g); }
     while (c->pend) { pend_t *p = c->pend; c->pend = p->next; free(p->local); free(p); }
+    while (c->shmpix) shmpix_free(c, c->shmpix->id);
+    while (c->shmsegs) {
+        shmseg_t *s = c->shmsegs;
+        c->shmsegs = s->next;
+        if (s->filemap) munmap(s->mapbase, s->maplen);
+        else shmdt(s->mem);
+        free(s);
+    }
     while (c->winstates) { winstate_t *w = c->winstates; c->winstates = w->next; free(w->hints); free(w); }
     free(c->cin.p); free(c->sin.p); free(c->cout.p); free(c->sout.p);
     free(c->seqmap);
