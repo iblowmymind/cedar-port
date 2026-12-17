@@ -101,11 +101,11 @@ export CEDAR_RUNTIME=${CEDAR_RUNTIME:-$REPO}
 export CEDAR_CASEFOLD=1
 PATH=$BUILD:$PATH
 export PATH
-# x8proxy emulates MIT-SHM shared pixmaps, which lets Cedar use its color
-# shared-raster path.  Ask for color explicitly after startup as a fallback for
-# servers whose MIT-SHM extension is unavailable; users can still override it
-# with a later X11ViewersMode command in COMMANDER_INITIAL_COMMAND or from
-# Cedar's menu.
+# x8proxy hides MIT-SHM by default: its experimental shared-pixmap path is
+# available with X8PROXY_MIT_SHM=1, but the direct PutImage path is the
+# predictable default.  Ask for color explicitly after startup; users can still
+# override it with a later X11ViewersMode command in COMMANDER_INITIAL_COMMAND
+# or from Cedar's menu.
 case ${COMMANDER_INITIAL_COMMAND:-} in
     *X11ViewersMode*) ;;
     *)

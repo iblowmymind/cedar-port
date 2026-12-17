@@ -69,6 +69,7 @@ Run-time configuration is performed via environment variables:
 | `CEDAR_DIRECT_X=1` | connect directly to `$DISPLAY` instead of using `x8proxy` |
 | `CEDAR_REAL_DISPLAY=display` | real display behind `x8proxy` |
 | `CEDAR_X8DISPLAY=n` | display number used by `x8proxy` (default 20) |
+| `X8PROXY_MIT_SHM=1` | opt in to x8proxy's experimental MIT-SHM shared-pixmap path |
 | `CEDAR_VP=n` | number of PCR virtual processors (default 2) |
 | `CEDAR_TRACE=calls,syscalls,signals,mmap,thunks,all` | runtime tracing |
 | `CEDAR_LOG=file` | write runtime logs to a file |

@@ -24,10 +24,11 @@
  *   - depth-8 pixmaps become server-depth pixmaps; PutImage of 8-bit ZPixmap/XYPixmap
  *     data is expanded through the colormap; GetImage replies are mapped back to cells;
  *     GetGeometry and GetImage report depth 8;
- *   - MIT-SHM shared pixmaps are emulated from the guest segment and expanded on
- *     CopyArea/CopyPlane; BIG-REQUESTS, RENDER, Composite and GLX are hidden
- *     (QueryExtension says absent): their pixel data and picture formats would
- *     bypass the 8-bit illusion.
+ *   - MIT-SHM shared pixmaps can be emulated from the guest segment and expanded on
+ *     CopyArea/CopyPlane when X8PROXY_MIT_SHM=1; that experimental path is off by
+ *     default, making the direct PutImage path the predictable fallback.
+ *     BIG-REQUESTS, RENDER, Composite and GLX are hidden (QueryExtension says absent):
+ *     their pixel data and picture formats would bypass the 8-bit illusion.
  *
  * The client's byte order is used on both legs (the server answers in the order the
  * client chose), so one set of accessors serves both directions.
@@ -203,6 +204,7 @@ static Display *wm_dpy;        /* independent upstream connection for quartz-wm 
 static int quartz_wm;
 static Atom a_wm_transient_for;
 static int trace_req;   /* X8PROXY_TRACE: log the proxied protocol */
+static int shm_optin;   /* X8PROXY_MIT_SHM: expose the experimental shared-pixmap path */
 
 static uint64_t now_ms(void)
 {
@@ -1365,7 +1367,10 @@ static void handle_request(conn_t *c, uint8_t *q, size_t len)
     case 98: {  /* QueryExtension */
         uint16_t nl = r16(c, q + 4);
         pend_t *p = pend_add(c, RP_QUERYEXT);
-        if (nl == 7 && !memcmp(q + 8, "MIT-SHM", 7)) p->flags = 2;   /* expose it, but use our opcode */
+        if (nl == 7 && !memcmp(q + 8, "MIT-SHM", 7)) {
+            if (shm_optin) p->flags = 2;   /* expose it, but use our opcode */
+            else p->flags = 1;
+        }
         else if ((nl == 12 && !memcmp(q + 8, "BIG-REQUESTS", 12)) ||
                  (nl == 6 && !memcmp(q + 8, "RENDER", 6)) || (nl == 9 && !memcmp(q + 8, "Composite", 9)) ||
                  (nl == 3 && !memcmp(q + 8, "GLX", 3)))
@@ -1834,6 +1839,7 @@ int main(int argc, char **argv)
     int num = -1;
     upstream = getenv("DISPLAY");
     trace_req = getenv("X8PROXY_TRACE") != NULL;
+    shm_optin = getenv("X8PROXY_MIT_SHM") != NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-display") && i + 1 < argc) upstream = argv[++i];
         else if (!strcmp(argv[i], "-n") && i + 1 < argc) num = atoi(argv[++i]);
