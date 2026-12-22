@@ -91,6 +91,11 @@ Run-time configuration is performed via environment variables:
 - `translator/` — C SPARC-to-C translator (`gvxtranslate`) + SunOS a.out <-> ELF converter
 - `x8proxy/` — Modern X server proxy
 
+## Changelog
+
+**Unreleased**
+- Initial release
+
 ## License and Acknowledgments
 
 The port itself and the custom code in this repository is licensed under the MIT license, see [LICENSE](/LICENSE).
