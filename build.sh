@@ -223,6 +223,7 @@ if [ -n "$RELEASE" ]; then
     COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
     cat > "$DIST/share/doc/cedar-port/build-info.txt" <<EOF
 format=cedar-port-distribution-1
+version=$(cat "$REPO/VERSION")
 platform=$OS-$ARCH
 commit=$COMMIT
 built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)

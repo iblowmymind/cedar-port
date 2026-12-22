@@ -1,135 +1,34 @@
+# Every push to main builds the packages and replaces the "nightly" pre-release with them.
+# Pull requests, and runs started by hand on another branch, only build.
 name: nightly
 
 on:
   push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux-x86_64
-          - runner: ubuntu-24.04-arm
-            platform: linux-arm64
-          - runner: macos-15
-            platform: macos-arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 340
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q
-            sudo apt-get install -yq clang pkg-config libx11-dev libxau-dev ccache xorriso
-          else
-            command -v pkg-config >/dev/null || brew install pkg-config
-            command -v xorriso >/dev/null || brew install xorriso
-            brew list llvm >/dev/null 2>&1 || brew install llvm
-            echo "CLANG=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
-            curl -fsSL -o /tmp/ccache.tgz https://github.com/ccache/ccache/releases/download/v4.12.1/ccache-4.12.1-darwin.tar.gz
-            echo "4cc7353ecfb53102512c1affc09fd52600421c66b8abaeb071a3babd3bf8f530  /tmp/ccache.tgz" | shasum -a 256 -c -
-            mkdir -p "$HOME/ccache-bin"
-            tar -xzf /tmp/ccache.tgz -C "$HOME/ccache-bin" --strip-components 1
-            echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
-            brew install --cask xquartz
-            echo /opt/X11/bin >> "$GITHUB_PATH"
-            echo PKG_CONFIG_PATH=/opt/X11/lib/pkgconfig >> "$GITHUB_ENV"
-          fi
-          {
-            echo "CCACHE_DIR=$HOME/.ccache"
-            echo CEDAR_CC_LAUNCHER=ccache
-            echo CCACHE_NOHASHDIR=1
-            echo CCACHE_COMPILERCHECK=content
-            echo CCACHE_MAXSIZE=4G
-            echo CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
-          } >> "$GITHUB_ENV"
-
-      - name: Restore the compiler cache
-        uses: actions/cache@v4
         with:
-          path: ~/.ccache
-          key: ccache-nightly-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ccache-nightly-${{ matrix.platform }}-
-
-      - name: Restore the Cedar CD ISO
-        uses: actions/cache@v4
-        with:
-          path: build/.work/csl-93-16-cdrom.iso
-          key: cedar-cd-iso-v1-37fb2dbfc902a1364208a2b592e7a6c5ff8820ab3c7384db28af84e6b6ef5a69
-
-      - name: Restore the translated object cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/.work/cedar-build/xrpcr
-            build/.work/cedar-build/xrpcr.build
-            build/.work/cedar-build/PCR_ExecServer
-            build/.work/cedar-build/PCR_ExecServer.build
-            build/.work/cedar-build/elf2aout
-            build/.work/cedar-build/suncc
-            build/.work/cedar-modcache
-          key: cedar-aot-${{ matrix.platform }}-${{ hashFiles('translator/**', 'runtime/**', 'build.sh') }}
-
-      - name: Build the standalone release tree
-        env:
-          CC: clang
-        run: ./build.sh --release
-
-      - name: Archive, check, and checksum the package
-        run: |
-          name=cedar-csl93-${{ matrix.platform }}
-          tree=build/$name
-          archive=$name.tar.gz
-          [ -d "$tree" ]
-          [ -x "$tree/bin/cedar" ]
-          [ -x "$tree/bin/cedar-translate" ]
-          [ -x "$tree/libexec/cedar/xrpcr" ]
-          [ -x "$tree/libexec/cedar/x8proxy" ]
-          [ -x "$tree/libexec/cedar/gvxtranslate" ]
-          [ -x "$tree/libexec/cedar/PCR_ExecServer" ]
-          [ -x "$tree/libexec/cedar/LocalShell" ]
-          [ -x "$tree/libexec/cedar/elf2aout" ]
-          [ -x "$tree/libexec/cedar/suncc" ]
-          [ -f "$tree/share/cedar-port/runtime/cpu.h" ]
-          [ -L "$tree/share/cedar-port/mobs/Commander.mob" ]
-          [ -f "$tree/share/doc/cedar-port/build-info.txt" ]
-          [ -d "$tree/share/cedar/csl-93-16/Cedar" ]
-          [ ! -e "$tree/runtime/rt_core.c" ]
-          [ ! -e "$tree/translator/sparc2c.c" ]
-          [ ! -e "$tree/x8proxy/x8proxy.c" ]
-          modules=$(find "$tree/lib/cedar/modcache" -name '*.so' | wc -l | tr -d ' ')
-          expected=$(sed -n 's/^bundled_modules=//p' "$tree/share/doc/cedar-port/build-info.txt")
-          [ -n "$expected" ] && [ "$modules" = "$expected" ] || { echo "$modules cached modules, expected $expected"; exit 1; }
-          COPYFILE_DISABLE=1 tar -C build -czf "$archive" "$name"
-          if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi > "$archive.sha256"
-          ls -lh "$archive" "$archive.sha256"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cedar-csl93-${{ matrix.platform }}
-          path: |
-            cedar-csl93-${{ matrix.platform }}.tar.gz
-            cedar-csl93-${{ matrix.platform }}.tar.gz.sha256
-          compression-level: 0
-          retention-days: 1
-
-  release:
-    needs: build
-    runs-on: ubuntu-24.04
-    steps:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -142,10 +41,15 @@ jobs:
           ls -lh out/*/
           packages=$(ls out/*/*.tar.gz | wc -l)
           [ "$packages" -eq 3 ] || { echo "$packages packages, expected 3"; exit 1; }
+          {
+            echo "Build from commit $GITHUB_SHA. Follow README.md for instructions."
+            echo
+            sh tools/release-notes.sh nightly
+          } > notes.md
           gh release delete nightly -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
           gh release create nightly -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title nightly \
-            --latest=true \
-            --notes "Build from commit $GITHUB_SHA. Follow README.md for instructions." \
+            --prerelease --latest=false \
+            --notes-file notes.md \
             out/*/*.tar.gz out/*/*.tar.gz.sha256

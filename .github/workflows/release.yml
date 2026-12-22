@@ -1,0 +1,65 @@
+# Releases: a tag vMAJOR.MINOR.PATCH (equal to v$(cat VERSION)) builds the three packages and
+# publishes them as a GitHub release named after the tag, with the commits since the previous
+# version as its notes.
+#
+# Making a release: a commit "release: vX.Y.Z" on main sets VERSION and adds the README
+# changelog entry, then that commit is tagged and the tag pushed:
+#   git tag vX.Y.Z COMMIT && git push origin vX.Y.Z
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is vMAJOR.MINOR.PATCH and names VERSION
+        run: |
+          tag=${GITHUB_REF_NAME}
+          echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag $tag is not vMAJOR.MINOR.PATCH"; exit 1; }
+          [ "$tag" = "v$(cat VERSION)" ] || { echo "tag $tag is not v$(cat VERSION) (the VERSION file)"; exit 1; }
+
+  build:
+    needs: check-tag
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -lh out/*/
+          packages=$(ls out/*/*.tar.gz | wc -l)
+          [ "$packages" -eq 3 ] || { echo "$packages packages, expected 3"; exit 1; }
+          {
+            echo "Download the package for your computer, extract it and run \`bin/cedar\`. See README.md for the requirements."
+            echo
+            sh tools/release-notes.sh "$TAG"
+          } > notes.md
+          cat notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --latest --title "$TAG" --notes-file notes.md
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/*/*.tar.gz out/*/*.tar.gz.sha256
